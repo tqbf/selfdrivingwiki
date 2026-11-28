@@ -1,5 +1,7 @@
 import Foundation
 import WikiDaemonContract
+import WikiDaemonGRPC
+import WikiDaemonGRPCContract
 import WikiFSCore
 #if canImport(WikiFSMLX)
 import WikiFSMLX
@@ -964,7 +966,46 @@ case .ready:
             containerDirectory: containerDirectory,
             listWikisHandler: { [daemon] in
                 try GRPCRegistryMapping.listWikisReply(fromJSON: daemon.listWikis())
-            })
+            },
+            registryMutations: .init(
+                createWiki: { name in
+                    let data = await daemon.createWikiOverSocket(name: name)
+                    guard let data else {
+                        throw AppDaemonFailure(code: .unavailable, message: "createWiki failed")
+                    }
+                    let descriptor = try JSONDecoder().decode(WikiDescriptor.self, from: data)
+                    return AppDaemonCreateWikiReply.with {
+                        $0.descriptor = GRPCRegistryMapping.descriptor(descriptor)
+                    }
+                },
+                deleteWiki: { wikiID in
+                    let ok = await daemon.deleteWikiOverSocket(id: WikiID(rawValue: wikiID.value))
+                    guard ok else {
+                        throw AppDaemonFailure(code: .wikiNotFound, message: "wiki not found")
+                    }
+                    return AppDaemonDeleteWikiReply()
+                },
+                renameWiki: { wikiID, name in
+                    let ok = daemon.renameWiki(id: WikiID(rawValue: wikiID.value), name: name)
+                    guard ok else {
+                        throw AppDaemonFailure(code: .wikiNotFound, message: "wiki not found")
+                    }
+                    return AppDaemonRenameWikiReply()
+                },
+                resolveWiki: { selector in
+                    let selectorText: String
+                    switch selector {
+                    case .id(let id): selectorText = id.value
+                    case .displayName(let name): selectorText = name
+                    }
+                    guard let data = daemon.resolveWiki(selector: selectorText) else {
+                        throw AppDaemonFailure(code: .wikiNotFound, message: "no wiki matches")
+                    }
+                    let descriptor = try JSONDecoder().decode(WikiDescriptor.self, from: data)
+                    return AppDaemonResolveWikiReply.with {
+                        $0.descriptor = GRPCRegistryMapping.descriptor(descriptor)
+                    }
+                }))
         daemon.installGRPCAdmissionCoordinator(grpcCoordinator)
         DebugLog.store("wikid: gRPC listener installed, serving first-slice surface")
     } catch {

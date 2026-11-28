@@ -47,14 +47,22 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
     /// second live listener must surface here, not vanish into a log).
     init(
         containerDirectory: URL,
-        listWikisHandler: @escaping @Sendable () async throws -> AppDaemonListWikisReply
+        listWikisHandler: @escaping @Sendable () async throws -> AppDaemonListWikisReply,
+        registryMutations: AppDaemonServiceProvider.Handlers? = nil
     ) throws {
         let store = DaemonSessionStore()
         let hub = DaemonRegistryEventHub()
+        var handlers = AppDaemonServiceProvider.Handlers(listWikis: listWikisHandler)
+        if let mutations = registryMutations {
+            handlers.createWiki = mutations.createWiki
+            handlers.deleteWiki = mutations.deleteWiki
+            handlers.renameWiki = mutations.renameWiki
+            handlers.resolveWiki = mutations.resolveWiki
+        }
         let provider = AppDaemonServiceProvider(
             store: store,
             hub: hub,
-            handlers: .init(listWikis: listWikisHandler))
+            handlers: handlers)
         let listener = try DaemonGRPCListener(
             containerDirectory: containerDirectory,
             provider: provider,

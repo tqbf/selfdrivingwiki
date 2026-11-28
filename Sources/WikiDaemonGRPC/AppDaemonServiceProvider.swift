@@ -33,11 +33,37 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
     public struct Handlers: Sendable {
         /// The wiki registry, MRU-ordered — the authoritative read.
         public var listWikis: @Sendable () async throws -> AppDaemonListWikisReply
+        /// Create a wiki; returns the assigned descriptor.
+        public var createWiki: @Sendable (String) async throws -> AppDaemonCreateWikiReply
+        /// Delete a wiki by identity.
+        public var deleteWiki: @Sendable (AppDaemonWikiId) async throws -> AppDaemonDeleteWikiReply
+        /// Rename a wiki (display name only).
+        public var renameWiki: @Sendable (AppDaemonWikiId, String) async throws -> AppDaemonRenameWikiReply
+        /// Resolve a selector (ID or display name); returns descriptor or throws CODE_WIKI_NOT_FOUND.
+        public var resolveWiki: @Sendable (AppDaemonResolveWikiRequest.OneOf_Selector) async throws -> AppDaemonResolveWikiReply
 
         public init(
-            listWikis: @escaping @Sendable () async throws -> AppDaemonListWikisReply
+            listWikis: @escaping @Sendable () async throws -> AppDaemonListWikisReply = {
+                throw AppDaemonFailure(code: .unavailable, message: "listWikis not wired")
+            },
+            createWiki: @escaping @Sendable (String) async throws -> AppDaemonCreateWikiReply = { _ in
+                throw AppDaemonFailure(code: .unavailable, message: "createWiki not wired")
+            },
+            deleteWiki: @escaping @Sendable (AppDaemonWikiId) async throws -> AppDaemonDeleteWikiReply = { _ in
+                throw AppDaemonFailure(code: .unavailable, message: "deleteWiki not wired")
+            },
+            renameWiki: @escaping @Sendable (AppDaemonWikiId, String) async throws -> AppDaemonRenameWikiReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "renameWiki not wired")
+            },
+            resolveWiki: @escaping @Sendable (AppDaemonResolveWikiRequest.OneOf_Selector) async throws -> AppDaemonResolveWikiReply = { _ in
+                throw AppDaemonFailure(code: .unavailable, message: "resolveWiki not wired")
+            }
         ) {
             self.listWikis = listWikis
+            self.createWiki = createWiki
+            self.deleteWiki = deleteWiki
+            self.renameWiki = renameWiki
+            self.resolveWiki = resolveWiki
         }
     }
 
@@ -221,28 +247,47 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         request: GRPCCore.ServerRequest<AppDaemonCreateWikiRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonCreateWikiReply> {
-        try await wire { throw step2Stub("CreateWiki") }
+        try await wire {
+            _ = try authenticate(request.metadata)
+            let reply = try await handlers.createWiki(request.message.name)
+            return GRPCCore.ServerResponse(message: reply)
+        }
     }
 
     public func deleteWiki(
         request: GRPCCore.ServerRequest<AppDaemonDeleteWikiRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonDeleteWikiReply> {
-        try await wire { throw step2Stub("DeleteWiki") }
+        try await wire {
+            _ = try authenticate(request.metadata)
+            let reply = try await handlers.deleteWiki(request.message.id)
+            return GRPCCore.ServerResponse(message: reply)
+        }
     }
 
     public func renameWiki(
         request: GRPCCore.ServerRequest<AppDaemonRenameWikiRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonRenameWikiReply> {
-        try await wire { throw step2Stub("RenameWiki") }
+        try await wire {
+            _ = try authenticate(request.metadata)
+            let reply = try await handlers.renameWiki(request.message.id, request.message.displayName)
+            return GRPCCore.ServerResponse(message: reply)
+        }
     }
 
     public func resolveWiki(
         request: GRPCCore.ServerRequest<AppDaemonResolveWikiRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonResolveWikiReply> {
-        try await wire { throw step2Stub("ResolveWiki") }
+        try await wire {
+            _ = try authenticate(request.metadata)
+            guard let selector = request.message.selector else {
+                throw AppDaemonFailure(code: .invalidRequest, message: "resolveWiki requires a selector")
+            }
+            let reply = try await handlers.resolveWiki(selector)
+            return GRPCCore.ServerResponse(message: reply)
+        }
     }
 
     public func openStore(
