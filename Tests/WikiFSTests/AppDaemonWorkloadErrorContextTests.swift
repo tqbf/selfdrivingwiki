@@ -171,5 +171,41 @@ struct AppDaemonWorkloadErrorContextTests {
             code: status.code, message: status.message, metadata: metadata))
         #expect(decoded.context == nil)
     }
+
+    @Test("non-workload codes validate without context")
+    func nonWorkloadWithoutContextIsValid() {
+        let decoded = Self.roundTrip(
+            AppDaemonFailure(code: .unauthenticated, message: "no credential"))
+        #expect(decoded.code == .unauthenticated)
+        #expect(decoded.message == "no credential")
+        #expect(decoded.context == nil)
+    }
+
+    @Test("non-workload code carrying an arm decodes conservatively")
+    func nonWorkloadWithArmIsConservative() throws {
+        let plain = AppDaemonFailure(code: .unauthenticated, message: "no credential")
+        let status = plain.googleRPCStatus(instanceID: "instance-test")
+        guard let any = status.details[0].any else {
+            Issue.record("details must carry an Any")
+            return
+        }
+        var details = try AppDaemonErrorDetails(unpackingAny: any)
+        details.context = AppDaemonWorkloadErrorContext.with {
+            $0.context = .page(.with { $0.value = "p-x" })  // arm on a code that needs none
+        }
+        let repacked = try Google_Protobuf_Any.with {
+            $0.typeURL = "type.googleapis.com/\(AppDaemonErrorDetails.protoMessageName)"
+            $0.value = try details.serializedBytes()
+        }
+        let rpcStatus = GoogleRPCStatus(
+            code: status.code, message: status.message, details: [.any(repacked)])
+        let bytes: Data = try rpcStatus.serializedBytes()
+        var metadata = GRPCCore.Metadata()
+        metadata.addBinary([UInt8](bytes), forKey: "grpc-status-details-bin")
+        let decoded = AppDaemonFailure.error(from: RPCError(
+            code: status.code, message: status.message, metadata: metadata))
+        #expect(decoded.context == nil)
+        #expect(decoded.daemonInstanceID == nil)
+    }
 }
 #endif

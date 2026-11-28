@@ -61,26 +61,31 @@ struct AppDaemonAuthFirstContractTests {
         let skips: Set<String> = [
             // Non-RPC members the parse window sweeps over: helpers that
             // never see request metadata. `authenticate` itself is the
-            // checker; `wire` only wraps responses.
+            // checker; `wire` only wraps responses; `admitSession` is the
+            // XPC admission bridge, not a gRPC RPC handler.
             "authenticate",
             "bearerCredential",
             "credentialBytes",
             "wire",
             "step2Stub",
+            "admitSession",
         ]
 
         for (name, body) in bodies where skips.contains(name) == false {
             let authAt = body.range(of: "authenticate(request.metadata)")
             let workloadAt = body
                 .range(of: "handlers\\.") ?? body.range(of: "step2Stub\\(")
-            if let auth = authAt, let workload = workloadAt {
+            // EVERY non-exempt RPC handler must carry the authenticate call;
+            // a body with neither auth nor workload (an exotic future
+            // dispatch expression) fails the contract rather than passing.
+            guard let auth = authAt else {
+                Issue.record("\(name): no authenticate(request.metadata) call found")
+                continue
+            }
+            if let workload = workloadAt {
                 #expect(
                     auth.lowerBound < workload.lowerBound,
                     "\(name): authenticate must precede workload dispatch")
-            } else {
-                #expect(
-                    authAt != nil || workloadAt == nil,
-                    "\(name): neither authenticated nor workload-free — inspect manually")
             }
         }
     }

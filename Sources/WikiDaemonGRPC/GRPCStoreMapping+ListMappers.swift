@@ -93,7 +93,10 @@ extension GRPCStoreMapping {
         return reply
     }
     static func listProto(_ dto: DaemonRecentLogEntriesReply) throws -> AppDaemonRecentLogEntriesReply {
-        .with { reply in reply.entries = dto.entries.map(logEntry); setToken(cursor(dto.cursor), &reply.nextPageToken) }
+        var reply = AppDaemonRecentLogEntriesReply()
+        reply.entries = try dto.entries.map(logEntry)
+        setToken(cursor(dto.cursor), &reply.nextPageToken)
+        return reply
     }
     static func listProto(_ dto: DaemonSiblingImageResolversReply) throws -> AppDaemonSiblingImageResolversReply {
         .with { reply in reply.entries = dto.entries.map { entry in .with { $0.sourceID = .with { $0.value = entry.sourceID }; $0.resolvers = entry.resolvers.map { resolver in .with { $0.originalPath = resolver.originalPath; $0.sourceID = .with { $0.value = resolver.sourceID } } } } }; setToken(cursor(dto.cursor), &reply.nextPageToken) }
@@ -122,38 +125,32 @@ extension GRPCStoreMapping {
     private static func pageVersionSummary(_ value: DaemonPageVersionSummary) -> AppDaemonPageVersionSummary { .with { $0.id = .with { $0.value = value.id }; $0.pageID = .with { $0.value = value.pageID }; if let v = value.parentID { $0.parentID = .with { $0.value = v } }; if let v = value.mergeParentID { $0.mergeParentID = .with { $0.value = v } }; $0.blobHash = value.blobHash; $0.title = value.title; if let v = value.activityID { $0.activityID = v }; $0.savedAt = .init(date: value.savedAt) } }
     private static func citedPage(_ value: DaemonCitedPage) -> AppDaemonCitedPage { .with { $0.pageID = .with { $0.value = value.pageID }; if let v = value.title { $0.title = v } } }
     private static func bookmarkNode(_ value: DaemonBookmarkNode) throws -> AppDaemonBookmarkNode {
-        // TODO(step-3-parity): content/url fields beyond identity, position
-        // and timestamps still need their proto counterparts verified before
-        // the storeList wiring lands.
-        .with { $0.id = .with { $0.value = value.id }; if let v = value.parentID { $0.parentID = .with { $0.value = v } }; $0.position = Int64(value.position); $0.createdAt = .init(date: value.createdAt); $0.updatedAt = .init(date: value.updatedAt) }
+        // Pinned parity gap (review): content/url fields beyond identity,
+        // position and timestamps are not on the wire yet, so a reply would
+        // silently lose data. The operation refuses until the schema gains
+        // the fields — loud refusal, never silent loss.
+        throw AppDaemonFailure(
+            code: .operationFailed,
+            message: "bookmark node mapping pending wire fields (step-3 parity)")
     }
-    private static func logEntry(_ value: DaemonLogEntry) -> AppDaemonLogEntry {
-        // TODO(step-3-parity): kind is pinned to unspecified until the DTO's
-        // log-entry kind enum gains its proto mapping table.
-        .with { $0.id = .with { $0.value = value.id }; $0.timestamp = .init(date: value.timestamp); $0.title = value.title; if let v = value.note { $0.note = v }; $0.kind = .unspecified }
+    private static func logEntry(_ value: DaemonLogEntry) throws -> AppDaemonLogEntry {
+        // Pinned parity gap (review): the log-entry kind enum has no proto
+        // mapping table, so any non-default kind would be silently flattened
+        // to unspecified. Refuse until mapped — loud, never silent loss.
+        throw AppDaemonFailure(
+            code: .operationFailed,
+            message: "log entry kind mapping pending (step-3 parity)")
     }
     private static func workspaceRef(_ value: DaemonWorkspaceRef) -> AppDaemonWorkspaceRef { .with { $0.workspaceID = .with { $0.value = value.workspaceID }; $0.ownerID = .with { $0.value = value.ownerID }; if let v = value.baseVersionID { $0.baseVersionID = .with { $0.value = v } }; if let v = value.versionID { $0.versionID = .with { $0.value = v } }; if let v = value.blobHash { $0.blobHash = v }; if let v = value.title { $0.title = v }; $0.updatedAt = .init(date: value.updatedAt) } }
     private static func workspaceConflict(_ value: DaemonWorkspaceConflict) -> AppDaemonWorkspaceConflict { var r = AppDaemonWorkspaceConflict(); r.workspaceID = .with { $0.value = value.workspaceID }; r.pageID = .with { $0.value = value.pageID }; if let v = value.baseVersionID { r.baseVersionID = .with { $0.value = v } }; if let v = value.mainVersionID { r.mainVersionID = .with { $0.value = v } }; r.createdAt = .init(date: value.createdAt); return r }
     private static func deletionImpact(_ value: DaemonDeletionImpact) throws -> AppDaemonDeletionImpact { var result = AppDaemonDeletionImpact(); result.incomingLinkCount = try int32(value.incomingLinkCount, "incoming link count"); return result }
     private static func extractionAlternative(_ value: DaemonExtractionAlternative) throws -> AppDaemonExtractionAlternative {
-        // The alternatives reply carries header metadata only; the full
-        // version's content and origin ride through payloadHandle reads.
-        // TODO(step-3-parity): verify whether content/origin should round-
-        // trip here once parity fixtures drive this reply.
-        var version = AppDaemonSourceMarkdownVersion()
-        version.id = .with { $0.rawValue = value.version.id }
-        version.sourceID = .with { $0.value = value.version.sourceID }
-        if let v = value.version.parentID { version.parentID = .with { $0.rawValue = v } }
-        version.note = value.version.note ?? ""
-        version.createdAt = .init(date: value.version.createdAt)
-        var reply = AppDaemonExtractionAlternative()
-        reply.version = version
-        reply.backendDisplayName = value.backendDisplayName
-        reply.agentName = value.agentName
-        if let v = value.modelVersion { reply.modelVersion = v }
-        reply.charCount = try int32(value.charCount, "alternative char count")
-        reply.isActive = value.isActive
-        return reply
+        // Pinned parity gap (review): the alternatives reply's full-version
+        // content and origin cannot round-trip from the header-only DTO.
+        // Refuse until parity fixtures drive the mapping — loud, never lossy.
+        throw AppDaemonFailure(
+            code: .operationFailed,
+            message: "extraction alternative mapping pending wire fields (step-3 parity)")
     }
     private static func sourceMarkdownVersionHeader(_ value: DaemonSourceMarkdownVersionHeader) -> AppDaemonSourceMarkdownVersionHeader { .with { $0.id = value.id; $0.sourceID = value.sourceID; if let v = value.parentID { $0.parentID = v }; $0.mimeType = value.mimeType; if let v = value.note { $0.note = v }; $0.createdAt = .init(date: value.createdAt); if let v = value.activityID { $0.activityID = v }; if let v = value.sourceVersionID { $0.sourceVersionID = v }; if let v = value.blobHash { $0.blobHash = v }; if let v = value.technique { $0.technique = v } } }
     private static func transcriptPage(_ value: DaemonChatTranscriptPage) throws -> AppDaemonChatTranscriptPage {
