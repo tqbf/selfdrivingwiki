@@ -4,6 +4,31 @@ import WikiDaemonContract
 import WikiDaemonGRPCContract
 
 extension GRPCStoreMapping {
+    /// Full-request entry: extracts the arm and merges the envelope's
+    /// continuation token into the payload JSON object. The executor probes
+    /// each list payload for a flat `pageToken` key (its ListContinuationKey),
+    /// while the wire carries the token at the envelope level — this merge
+    /// is the bridge between the two.
+    public static func listRequest(
+        from request: AppDaemonStoreListRequest
+    ) throws -> (operation: String, payload: Data?) {
+        guard let arm = request.operation else {
+            throw AppDaemonFailure(
+                code: .invalidRequest, message: "StoreList carries no operation")
+        }
+        var (operation, payload) = try listRequest(from: arm)
+        if let token = listRequestPageToken(from: request) {
+            let object = try JSONSerialization.jsonObject(with: payload ?? Data())
+            guard var fields = object as? [String: Any] else {
+                throw AppDaemonFailure(
+                    code: .invalidRequest, message: "list payload is not a JSON object")
+            }
+            fields["pageToken"] = token
+            payload = try JSONSerialization.data(withJSONObject: fields)
+        }
+        return (operation, payload)
+    }
+
     public static func listRequest(
         from arm: AppDaemonStoreListRequest.OneOf_Operation
     ) throws -> (operation: String, payload: Data?) {

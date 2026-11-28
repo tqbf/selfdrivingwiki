@@ -1050,12 +1050,8 @@ case .ready:
                     }
                 },
                 storeList: { session, request in
-                    guard let arm = request.operation else {
-                        throw AppDaemonFailure(
-                            code: .invalidRequest, message: "StoreList carries no operation")
-                    }
                     let wikiID = request.wikiID.value
-                    let (operation, payload) = try GRPCStoreMapping.listRequest(from: arm)
+                    let (operation, payload) = try GRPCStoreMapping.listRequest(from: request)
                     let envelope = try GRPCStoreMapping.storeEnvelope(
                         wikiID: wikiID, operation: operation, stamp: nil, payload: payload)
                     let replyData = await daemon.storeOperationData(
@@ -1075,7 +1071,16 @@ case .ready:
                             code: .invalidRequest, message: "StoreBlob carries no operation")
                     }
                     let wikiID = request.wikiID.value
-                    let (operation, payload) = try GRPCStoreMapping.blobRequest(from: arm)
+                    // Resolve wire handle references through the calling
+                    // session's staging scope: the wire carries only the id,
+                    // the executor DTO needs the full handle (byte count +
+                    // digest), and a session can never materialize another
+                    // session's staged bytes.
+                    let (operation, payload) = try GRPCStoreMapping.blobRequest(from: arm) { refID in
+                        try daemon.storeCommandExecutor().payloadStaging.resolve(
+                            id: String(decoding: refID, as: UTF8.self),
+                            connectionID: session.connectionID)
+                    }
                     let envelope = try GRPCStoreMapping.storeEnvelope(
                         wikiID: wikiID, operation: operation, stamp: nil, payload: payload)
                     let replyData = await daemon.storeOperationData(

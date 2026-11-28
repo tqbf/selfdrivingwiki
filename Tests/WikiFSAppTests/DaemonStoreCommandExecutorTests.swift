@@ -1545,5 +1545,39 @@ struct DaemonStoreCommandExecutorTests {
         #expect(firstOutcome.events.count == 1)
         #expect(firstOutcome.events == secondOutcome.events)
     }
+
+    // MARK: staged-handle resolution (gRPC adapter seam)
+
+    @Test func stagedHandleResolvesForItsOwnerAndRefusesOthers() async throws {
+        let daemon = try makeDaemon()
+        let staging = daemon.storeCommandExecutor().payloadStaging
+        let handle = staging.stashCommitted(Data("staged-bytes".utf8), connectionID: "conn-a")
+
+        // The owning connection resolves the full stored handle.
+        let resolved = try staging.resolve(id: handle.id, connectionID: "conn-a")
+        #expect(resolved.id == handle.id)
+        #expect(resolved.declaredByteCount == handle.declaredByteCount)
+        #expect(resolved.sha256Hex == handle.sha256Hex)
+
+        // A foreign connection gets a typed rejection — never another
+        // session's bytes.
+        #expect(throws: DaemonStoreError.self) {
+            _ = try staging.resolve(id: handle.id, connectionID: "conn-b")
+        }
+
+        // An unknown id is a typed rejection too.
+        #expect(throws: DaemonStoreError.self) {
+            _ = try staging.resolve(id: "no-such-handle", connectionID: nil)
+        }
+
+        // Resolution does not consume: the owner can resolve again, and the
+        // executor's consume() still materializes the bytes exactly once.
+        _ = try staging.resolve(id: handle.id, connectionID: "conn-a")
+        let bytes = try staging.consume(matching: handle)
+        #expect(bytes == Data("staged-bytes".utf8))
+        #expect(throws: DaemonStoreError.self) {
+            _ = try staging.resolve(id: handle.id, connectionID: "conn-a")
+        }
+    }
 }
 #endif

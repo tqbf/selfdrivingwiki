@@ -3561,6 +3561,31 @@ final class DaemonPayloadStagingStore: @unchecked Sendable {
         }
     }
 
+    /// Resolve a committed handle for the calling connection WITHOUT
+    /// consuming it — the gRPC adapter's staged-handle lookup. The wire
+    /// reference carries only the id; this returns the full stored handle
+    /// (declared byte count + SHA-256) so `consume(matching:)`'s integrity
+    /// checks stay intact. Ownership: a connection may only resolve handles
+    /// it staged itself; records staged without a connection id (internal
+    /// oversized-reply promotion) resolve for any authenticated session.
+    /// An unknown, expired or consumed id throws typed — never a guess.
+    func resolve(id: String, connectionID: String?) throws -> DaemonPayloadHandle {
+        let now = clock()
+        return try state.sync {
+            sweepExpiredLocked(now: now)
+            guard let entry = committed[id] else {
+                throw DaemonStoreError.unexpected(
+                    "payload handle not found, expired, or already "
+                        + "consumed: \(id)")
+            }
+            if let owner = entry.connectionID, owner != connectionID {
+                throw DaemonStoreError.unexpected(
+                    "payload handle \(id) was staged by another session")
+            }
+            return entry.handle
+        }
+    }
+
     // MARK: oversized-item promotion (plan 2a byte-budgeted replies)
 
     /// Commit ALREADY-COMPLETE bytes as a payload handle without the chunk
