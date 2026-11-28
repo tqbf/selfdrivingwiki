@@ -41,6 +41,12 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         public var renameWiki: @Sendable (AppDaemonWikiId, String) async throws -> AppDaemonRenameWikiReply
         /// Resolve a selector (ID or display name); returns descriptor or throws CODE_WIKI_NOT_FOUND.
         public var resolveWiki: @Sendable (AppDaemonResolveWikiRequest.OneOf_Selector) async throws -> AppDaemonResolveWikiReply
+        /// Prepare (open) a wiki's store; throws CODE_WIKI_NOT_FOUND when unknown.
+        public var openStore: @Sendable (AppDaemonWikiId) async throws -> AppDaemonOpenStoreReply
+        /// Close a wiki's store. Idempotent.
+        public var closeStore: @Sendable (AppDaemonWikiId) async throws -> AppDaemonCloseStoreReply
+        /// The whole-database change token; token is absent when unavailable.
+        public var getStoreChangeToken: @Sendable (AppDaemonWikiId) async throws -> AppDaemonGetStoreChangeTokenReply
 
         public init(
             listWikis: @escaping @Sendable () async throws -> AppDaemonListWikisReply = {
@@ -57,6 +63,15 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             },
             resolveWiki: @escaping @Sendable (AppDaemonResolveWikiRequest.OneOf_Selector) async throws -> AppDaemonResolveWikiReply = { _ in
                 throw AppDaemonFailure(code: .unavailable, message: "resolveWiki not wired")
+            },
+            openStore: @escaping @Sendable (AppDaemonWikiId) async throws -> AppDaemonOpenStoreReply = { _ in
+                throw AppDaemonFailure(code: .unavailable, message: "openStore not wired")
+            },
+            closeStore: @escaping @Sendable (AppDaemonWikiId) async throws -> AppDaemonCloseStoreReply = { _ in
+                throw AppDaemonFailure(code: .unavailable, message: "closeStore not wired")
+            },
+            getStoreChangeToken: @escaping @Sendable (AppDaemonWikiId) async throws -> AppDaemonGetStoreChangeTokenReply = { _ in
+                throw AppDaemonFailure(code: .unavailable, message: "getStoreChangeToken not wired")
             }
         ) {
             self.listWikis = listWikis
@@ -64,6 +79,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             self.deleteWiki = deleteWiki
             self.renameWiki = renameWiki
             self.resolveWiki = resolveWiki
+            self.openStore = openStore
+            self.closeStore = closeStore
+            self.getStoreChangeToken = getStoreChangeToken
         }
     }
 
@@ -294,21 +312,33 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         request: GRPCCore.ServerRequest<AppDaemonOpenStoreRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonOpenStoreReply> {
-        try await wire { throw step2Stub("OpenStore") }
+        try await wire {
+            _ = try authenticate(request.metadata)
+            let reply = try await handlers.openStore(request.message.wikiID)
+            return GRPCCore.ServerResponse(message: reply)
+        }
     }
 
     public func closeStore(
         request: GRPCCore.ServerRequest<AppDaemonCloseStoreRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonCloseStoreReply> {
-        try await wire { throw step2Stub("CloseStore") }
+        try await wire {
+            _ = try authenticate(request.metadata)
+            let reply = try await handlers.closeStore(request.message.wikiID)
+            return GRPCCore.ServerResponse(message: reply)
+        }
     }
 
     public func getStoreChangeToken(
         request: GRPCCore.ServerRequest<AppDaemonGetStoreChangeTokenRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonGetStoreChangeTokenReply> {
-        try await wire { throw step2Stub("GetStoreChangeToken") }
+        try await wire {
+            _ = try authenticate(request.metadata)
+            let reply = try await handlers.getStoreChangeToken(request.message.wikiID)
+            return GRPCCore.ServerResponse(message: reply)
+        }
     }
 
     public func getPage(

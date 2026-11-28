@@ -1005,6 +1005,26 @@ case .ready:
                     return AppDaemonResolveWikiReply.with {
                         $0.descriptor = GRPCRegistryMapping.descriptor(descriptor)
                     }
+                },
+                openStore: { wikiID in
+                    let ok = await daemon.openStore(wikiID: WikiID(rawValue: wikiID.value))
+                    guard ok else {
+                        throw AppDaemonFailure(code: .wikiNotFound, message: "wiki not found")
+                    }
+                    return AppDaemonOpenStoreReply()
+                },
+                closeStore: { wikiID in
+                    await daemon.closeStore(wikiID: WikiID(rawValue: wikiID.value))
+                    return AppDaemonCloseStoreReply()
+                },
+                getStoreChangeToken: { wikiID in
+                    let token = await daemon.changeToken(wikiID: WikiID(rawValue: wikiID.value))
+                    // "" = unknown wiki; the sentinel = token read failed. Both
+                    // leave the optional token absent per the wire contract.
+                    if !token.isEmpty && token != WikiDaemon.errorTokenSentinel {
+                        return AppDaemonGetStoreChangeTokenReply.with { $0.token = token }
+                    }
+                    return AppDaemonGetStoreChangeTokenReply()
                 }))
         daemon.installGRPCAdmissionCoordinator(grpcCoordinator)
         DebugLog.store("wikid: gRPC listener installed, serving first-slice surface")

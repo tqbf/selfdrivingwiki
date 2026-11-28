@@ -58,6 +58,9 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
             handlers.deleteWiki = mutations.deleteWiki
             handlers.renameWiki = mutations.renameWiki
             handlers.resolveWiki = mutations.resolveWiki
+            handlers.openStore = mutations.openStore
+            handlers.closeStore = mutations.closeStore
+            handlers.getStoreChangeToken = mutations.getStoreChangeToken
         }
         let provider = AppDaemonServiceProvider(
             store: store,
