@@ -1007,11 +1007,14 @@ case .ready:
                     }
                 },
                 openStore: { wikiID in
-                    let ok = await daemon.openStore(wikiID: WikiID(rawValue: wikiID.value))
-                    guard ok else {
+                    switch await daemon.openStoreTyped(wikiID: WikiID(rawValue: wikiID.value)) {
+                    case .success:
+                        return AppDaemonOpenStoreReply()
+                    case .failure(.wikiNotFound):
                         throw AppDaemonFailure(code: .wikiNotFound, message: "wiki not found")
+                    case .failure(.store(let storeError)):
+                        throw AppDaemonFailure(storeError: storeError)
                     }
-                    return AppDaemonOpenStoreReply()
                 },
                 closeStore: { wikiID in
                     await daemon.closeStore(wikiID: WikiID(rawValue: wikiID.value))
