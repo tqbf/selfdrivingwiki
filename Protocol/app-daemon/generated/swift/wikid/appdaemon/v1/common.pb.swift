@@ -109,6 +109,473 @@ public nonisolated struct AppDaemonChatId: Sendable {
   public init() {}
 }
 
+/// Typed associated values for workload failures. The oneof arm is selected by
+/// the stable ErrorDetails.Code and MUST be validated by decoders; message text
+/// is never a substitute for this context. Arm numbers are stable after
+/// acceptance and only append.
+public nonisolated struct AppDaemonWorkloadErrorContext: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var context: AppDaemonWorkloadErrorContext.OneOf_Context? = nil
+
+  public var page: AppDaemonWorkloadErrorContext.ErrorIdentifier {
+    get {
+      if case .page(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.ErrorIdentifier()
+    }
+    set {context = .page(newValue)}
+  }
+
+  public var chat: AppDaemonWorkloadErrorContext.ErrorIdentifier {
+    get {
+      if case .chat(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.ErrorIdentifier()
+    }
+    set {context = .chat(newValue)}
+  }
+
+  public var source: AppDaemonWorkloadErrorContext.ErrorIdentifier {
+    get {
+      if case .source(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.ErrorIdentifier()
+    }
+    set {context = .source(newValue)}
+  }
+
+  public var sourceVersion: AppDaemonWorkloadErrorContext.ErrorIdentifier {
+    get {
+      if case .sourceVersion(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.ErrorIdentifier()
+    }
+    set {context = .sourceVersion(newValue)}
+  }
+
+  public var sourceMarkdownVersion: AppDaemonWorkloadErrorContext.ErrorIdentifier {
+    get {
+      if case .sourceMarkdownVersion(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.ErrorIdentifier()
+    }
+    set {context = .sourceMarkdownVersion(newValue)}
+  }
+
+  public var noProcessedMarkdownSource: AppDaemonWorkloadErrorContext.ErrorIdentifier {
+    get {
+      if case .noProcessedMarkdownSource(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.ErrorIdentifier()
+    }
+    set {context = .noProcessedMarkdownSource(newValue)}
+  }
+
+  public var deletionBlockers: AppDaemonWorkloadErrorContext.DeletionBlockers {
+    get {
+      if case .deletionBlockers(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.DeletionBlockers()
+    }
+    set {context = .deletionBlockers(newValue)}
+  }
+
+  public var invalidBookmarkRow: AppDaemonWorkloadErrorContext.InvalidBookmarkRow {
+    get {
+      if case .invalidBookmarkRow(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.InvalidBookmarkRow()
+    }
+    set {context = .invalidBookmarkRow(newValue)}
+  }
+
+  public var invalidRendererEventID: AppDaemonWorkloadErrorContext.InvalidRendererEventID {
+    get {
+      if case .invalidRendererEventID(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.InvalidRendererEventID()
+    }
+    set {context = .invalidRendererEventID(newValue)}
+  }
+
+  public var duplicateSource: AppDaemonWorkloadErrorContext.SourceSummaryContext {
+    get {
+      if case .duplicateSource(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.SourceSummaryContext()
+    }
+    set {context = .duplicateSource(newValue)}
+  }
+
+  public var pageConflict: AppDaemonWorkloadErrorContext.PageConflict {
+    get {
+      if case .pageConflict(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.PageConflict()
+    }
+    set {context = .pageConflict(newValue)}
+  }
+
+  public var pageCreateConflict: AppDaemonWorkloadErrorContext.PageCreateConflict {
+    get {
+      if case .pageCreateConflict(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.PageCreateConflict()
+    }
+    set {context = .pageCreateConflict(newValue)}
+  }
+
+  public var pageExpectedTargetMissing: AppDaemonWorkloadErrorContext.PageExpectedTargetMissing {
+    get {
+      if case .pageExpectedTargetMissing(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.PageExpectedTargetMissing()
+    }
+    set {context = .pageExpectedTargetMissing(newValue)}
+  }
+
+  public var strategyRevisionConflict: AppDaemonWorkloadErrorContext.StrategyRevisionConflict {
+    get {
+      if case .strategyRevisionConflict(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.StrategyRevisionConflict()
+    }
+    set {context = .strategyRevisionConflict(newValue)}
+  }
+
+  public var sourceMarkdownConflict: AppDaemonWorkloadErrorContext.SourceMarkdownConflict {
+    get {
+      if case .sourceMarkdownConflict(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.SourceMarkdownConflict()
+    }
+    set {context = .sourceMarkdownConflict(newValue)}
+  }
+
+  public var epochMismatch: AppDaemonWorkloadErrorContext.EpochMismatch {
+    get {
+      if case .epochMismatch(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.EpochMismatch()
+    }
+    set {context = .epochMismatch(newValue)}
+  }
+
+  public var sqlite: AppDaemonWorkloadErrorContext.SQLite {
+    get {
+      if case .sqlite(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.SQLite()
+    }
+    set {context = .sqlite(newValue)}
+  }
+
+  public var `open`: AppDaemonWorkloadErrorContext.Diagnostic {
+    get {
+      if case .open(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.Diagnostic()
+    }
+    set {context = .open(newValue)}
+  }
+
+  public var unexpected: AppDaemonWorkloadErrorContext.Diagnostic {
+    get {
+      if case .unexpected(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.Diagnostic()
+    }
+    set {context = .unexpected(newValue)}
+  }
+
+  public var outcomeUnknown: AppDaemonWorkloadErrorContext.Diagnostic {
+    get {
+      if case .outcomeUnknown(let v)? = context {return v}
+      return AppDaemonWorkloadErrorContext.Diagnostic()
+    }
+    set {context = .outcomeUnknown(newValue)}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum OneOf_Context: Equatable, Sendable {
+    case page(AppDaemonWorkloadErrorContext.ErrorIdentifier)
+    case chat(AppDaemonWorkloadErrorContext.ErrorIdentifier)
+    case source(AppDaemonWorkloadErrorContext.ErrorIdentifier)
+    case sourceVersion(AppDaemonWorkloadErrorContext.ErrorIdentifier)
+    case sourceMarkdownVersion(AppDaemonWorkloadErrorContext.ErrorIdentifier)
+    case noProcessedMarkdownSource(AppDaemonWorkloadErrorContext.ErrorIdentifier)
+    case deletionBlockers(AppDaemonWorkloadErrorContext.DeletionBlockers)
+    case invalidBookmarkRow(AppDaemonWorkloadErrorContext.InvalidBookmarkRow)
+    case invalidRendererEventID(AppDaemonWorkloadErrorContext.InvalidRendererEventID)
+    case duplicateSource(AppDaemonWorkloadErrorContext.SourceSummaryContext)
+    case pageConflict(AppDaemonWorkloadErrorContext.PageConflict)
+    case pageCreateConflict(AppDaemonWorkloadErrorContext.PageCreateConflict)
+    case pageExpectedTargetMissing(AppDaemonWorkloadErrorContext.PageExpectedTargetMissing)
+    case strategyRevisionConflict(AppDaemonWorkloadErrorContext.StrategyRevisionConflict)
+    case sourceMarkdownConflict(AppDaemonWorkloadErrorContext.SourceMarkdownConflict)
+    case epochMismatch(AppDaemonWorkloadErrorContext.EpochMismatch)
+    case sqlite(AppDaemonWorkloadErrorContext.SQLite)
+    case `open`(AppDaemonWorkloadErrorContext.Diagnostic)
+    case unexpected(AppDaemonWorkloadErrorContext.Diagnostic)
+    case outcomeUnknown(AppDaemonWorkloadErrorContext.Diagnostic)
+
+  }
+
+  public nonisolated struct ErrorIdentifier: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    /// Raw identifier in the namespace named by the enclosing arm.
+    public var value: String = String()
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+  }
+
+  public nonisolated struct DeletionBlocker: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var sourceID: String = String()
+
+    public var pageVersionID: String = String()
+
+    public var pageID: String = String()
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+  }
+
+  public nonisolated struct DeletionBlockers: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var blockers: [AppDaemonWorkloadErrorContext.DeletionBlocker] = []
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+  }
+
+  public nonisolated struct InvalidBookmarkRow: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var id: String = String()
+
+    public var reason: String = String()
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+  }
+
+  public nonisolated struct InvalidRendererEventID: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var value: String = String()
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+  }
+
+  public nonisolated struct SourceSummaryContext: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var id: String = String()
+
+    public var filename: String = String()
+
+    public var ext: String = String()
+
+    public var mimeType: String {
+      get {_mimeType ?? String()}
+      set {_mimeType = newValue}
+    }
+    /// Returns true if `mimeType` has been explicitly set.
+    public var hasMimeType: Bool {self._mimeType != nil}
+    /// Clears the value of `mimeType`. Subsequent reads from it will return its default value.
+    public mutating func clearMimeType() {self._mimeType = nil}
+
+    public var byteSize: Int64 = 0
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+
+    fileprivate var _mimeType: String? = nil
+  }
+
+  public nonisolated struct PageConflict: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var pageID: String = String()
+
+    public var expectedVersionID: String = String()
+
+    public var actualVersionID: String {
+      get {_actualVersionID ?? String()}
+      set {_actualVersionID = newValue}
+    }
+    /// Returns true if `actualVersionID` has been explicitly set.
+    public var hasActualVersionID: Bool {self._actualVersionID != nil}
+    /// Clears the value of `actualVersionID`. Subsequent reads from it will return its default value.
+    public mutating func clearActualVersionID() {self._actualVersionID = nil}
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+
+    fileprivate var _actualVersionID: String? = nil
+  }
+
+  public nonisolated struct PageCreateConflict: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var pageID: String = String()
+
+    public var title: String = String()
+
+    public var actualVersionID: String {
+      get {_actualVersionID ?? String()}
+      set {_actualVersionID = newValue}
+    }
+    /// Returns true if `actualVersionID` has been explicitly set.
+    public var hasActualVersionID: Bool {self._actualVersionID != nil}
+    /// Clears the value of `actualVersionID`. Subsequent reads from it will return its default value.
+    public mutating func clearActualVersionID() {self._actualVersionID = nil}
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+
+    fileprivate var _actualVersionID: String? = nil
+  }
+
+  public nonisolated struct PageExpectedTargetMissing: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var pageID: String {
+      get {_pageID ?? String()}
+      set {_pageID = newValue}
+    }
+    /// Returns true if `pageID` has been explicitly set.
+    public var hasPageID: Bool {self._pageID != nil}
+    /// Clears the value of `pageID`. Subsequent reads from it will return its default value.
+    public mutating func clearPageID() {self._pageID = nil}
+
+    public var expectedHeadVersionID: String = String()
+
+    public var title: String = String()
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+
+    fileprivate var _pageID: String? = nil
+  }
+
+  public nonisolated struct StrategyRevisionConflict: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var expectedRevision: Int64 {
+      get {_expectedRevision ?? 0}
+      set {_expectedRevision = newValue}
+    }
+    /// Returns true if `expectedRevision` has been explicitly set.
+    public var hasExpectedRevision: Bool {self._expectedRevision != nil}
+    /// Clears the value of `expectedRevision`. Subsequent reads from it will return its default value.
+    public mutating func clearExpectedRevision() {self._expectedRevision = nil}
+
+    public var currentRevision: Int64 {
+      get {_currentRevision ?? 0}
+      set {_currentRevision = newValue}
+    }
+    /// Returns true if `currentRevision` has been explicitly set.
+    public var hasCurrentRevision: Bool {self._currentRevision != nil}
+    /// Clears the value of `currentRevision`. Subsequent reads from it will return its default value.
+    public mutating func clearCurrentRevision() {self._currentRevision = nil}
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+
+    fileprivate var _expectedRevision: Int64? = nil
+    fileprivate var _currentRevision: Int64? = nil
+  }
+
+  public nonisolated struct SourceMarkdownConflict: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var sourceID: String = String()
+
+    public var expectedHead: String = String()
+
+    public var currentHead: String {
+      get {_currentHead ?? String()}
+      set {_currentHead = newValue}
+    }
+    /// Returns true if `currentHead` has been explicitly set.
+    public var hasCurrentHead: Bool {self._currentHead != nil}
+    /// Clears the value of `currentHead`. Subsequent reads from it will return its default value.
+    public mutating func clearCurrentHead() {self._currentHead = nil}
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+
+    fileprivate var _currentHead: String? = nil
+  }
+
+  public nonisolated struct EpochMismatch: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var expectedEpoch: UInt64 = 0
+
+    public var actualEpoch: UInt64 = 0
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+  }
+
+  public nonisolated struct SQLite: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var code: Int32 = 0
+
+    public var diagnostic: String = String()
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+  }
+
+  public nonisolated struct Diagnostic: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var diagnostic: String = String()
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+  }
+
+  public init() {}
+}
+
 /// Versioned error details carried in gRPC status details on every failure
 /// this contract produces. Stable enum codes: the NUMERIC values are the
 /// compatibility contract — never renumber, never reuse a retired code, only
@@ -120,6 +587,7 @@ public nonisolated struct AppDaemonErrorDetails: Sendable {
 
   /// Semantics version of this message itself (bump on an additive,
   /// non-breaking change; mint a new details type for a breaking one).
+  /// Version 2 adds the typed WorkloadErrorContext at field 6.
   public var version: UInt32 = 0
 
   public var code: AppDaemonErrorDetails.Code = .unspecified
@@ -133,6 +601,17 @@ public nonisolated struct AppDaemonErrorDetails: Sendable {
   /// The daemon instance id that produced the failure. Lets a client detect
   /// that the instance it authenticated against is not the one answering.
   public var daemonInstanceID: String = String()
+
+  /// Typed associated values for workload-family failures. Decoders validate
+  /// the arm against code and never parse message.
+  public var context: AppDaemonWorkloadErrorContext {
+    get {_context ?? AppDaemonWorkloadErrorContext()}
+    set {_context = newValue}
+  }
+  /// Returns true if `context` has been explicitly set.
+  public var hasContext: Bool {self._context != nil}
+  /// Clears the value of `context`. Subsequent reads from it will return its default value.
+  public mutating func clearContext() {self._context = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -324,6 +803,8 @@ public nonisolated struct AppDaemonErrorDetails: Sendable {
   }
 
   public init() {}
+
+  fileprivate var _context: AppDaemonWorkloadErrorContext? = nil
 }
 
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
@@ -450,9 +931,916 @@ nonisolated extension AppDaemonChatId: SwiftProtobuf.Message, SwiftProtobuf._Mes
   }
 }
 
+nonisolated extension AppDaemonWorkloadErrorContext: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".WorkloadErrorContext"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}page\0\u{1}chat\0\u{1}source\0\u{3}source_version\0\u{3}source_markdown_version\0\u{3}no_processed_markdown_source\0\u{3}deletion_blockers\0\u{3}invalid_bookmark_row\0\u{3}invalid_renderer_event_id\0\u{3}duplicate_source\0\u{3}page_conflict\0\u{3}page_create_conflict\0\u{3}page_expected_target_missing\0\u{3}strategy_revision_conflict\0\u{3}source_markdown_conflict\0\u{3}epoch_mismatch\0\u{1}sqlite\0\u{1}open\0\u{1}unexpected\0\u{3}outcome_unknown\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try {
+        var v: AppDaemonWorkloadErrorContext.ErrorIdentifier?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .page(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .page(v)
+        }
+      }()
+      case 2: try {
+        var v: AppDaemonWorkloadErrorContext.ErrorIdentifier?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .chat(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .chat(v)
+        }
+      }()
+      case 3: try {
+        var v: AppDaemonWorkloadErrorContext.ErrorIdentifier?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .source(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .source(v)
+        }
+      }()
+      case 4: try {
+        var v: AppDaemonWorkloadErrorContext.ErrorIdentifier?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .sourceVersion(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .sourceVersion(v)
+        }
+      }()
+      case 5: try {
+        var v: AppDaemonWorkloadErrorContext.ErrorIdentifier?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .sourceMarkdownVersion(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .sourceMarkdownVersion(v)
+        }
+      }()
+      case 6: try {
+        var v: AppDaemonWorkloadErrorContext.ErrorIdentifier?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .noProcessedMarkdownSource(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .noProcessedMarkdownSource(v)
+        }
+      }()
+      case 7: try {
+        var v: AppDaemonWorkloadErrorContext.DeletionBlockers?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .deletionBlockers(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .deletionBlockers(v)
+        }
+      }()
+      case 8: try {
+        var v: AppDaemonWorkloadErrorContext.InvalidBookmarkRow?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .invalidBookmarkRow(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .invalidBookmarkRow(v)
+        }
+      }()
+      case 9: try {
+        var v: AppDaemonWorkloadErrorContext.InvalidRendererEventID?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .invalidRendererEventID(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .invalidRendererEventID(v)
+        }
+      }()
+      case 10: try {
+        var v: AppDaemonWorkloadErrorContext.SourceSummaryContext?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .duplicateSource(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .duplicateSource(v)
+        }
+      }()
+      case 11: try {
+        var v: AppDaemonWorkloadErrorContext.PageConflict?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .pageConflict(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .pageConflict(v)
+        }
+      }()
+      case 12: try {
+        var v: AppDaemonWorkloadErrorContext.PageCreateConflict?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .pageCreateConflict(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .pageCreateConflict(v)
+        }
+      }()
+      case 13: try {
+        var v: AppDaemonWorkloadErrorContext.PageExpectedTargetMissing?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .pageExpectedTargetMissing(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .pageExpectedTargetMissing(v)
+        }
+      }()
+      case 14: try {
+        var v: AppDaemonWorkloadErrorContext.StrategyRevisionConflict?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .strategyRevisionConflict(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .strategyRevisionConflict(v)
+        }
+      }()
+      case 15: try {
+        var v: AppDaemonWorkloadErrorContext.SourceMarkdownConflict?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .sourceMarkdownConflict(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .sourceMarkdownConflict(v)
+        }
+      }()
+      case 16: try {
+        var v: AppDaemonWorkloadErrorContext.EpochMismatch?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .epochMismatch(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .epochMismatch(v)
+        }
+      }()
+      case 17: try {
+        var v: AppDaemonWorkloadErrorContext.SQLite?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .sqlite(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .sqlite(v)
+        }
+      }()
+      case 18: try {
+        var v: AppDaemonWorkloadErrorContext.Diagnostic?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .open(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .open(v)
+        }
+      }()
+      case 19: try {
+        var v: AppDaemonWorkloadErrorContext.Diagnostic?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .unexpected(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .unexpected(v)
+        }
+      }()
+      case 20: try {
+        var v: AppDaemonWorkloadErrorContext.Diagnostic?
+        var hadOneofValue = false
+        if let current = self.context {
+          hadOneofValue = true
+          if case .outcomeUnknown(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.context = .outcomeUnknown(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    switch self.context {
+    case .page?: try {
+      guard case .page(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    }()
+    case .chat?: try {
+      guard case .chat(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    }()
+    case .source?: try {
+      guard case .source(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    }()
+    case .sourceVersion?: try {
+      guard case .sourceVersion(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    }()
+    case .sourceMarkdownVersion?: try {
+      guard case .sourceMarkdownVersion(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    }()
+    case .noProcessedMarkdownSource?: try {
+      guard case .noProcessedMarkdownSource(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+    }()
+    case .deletionBlockers?: try {
+      guard case .deletionBlockers(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    }()
+    case .invalidBookmarkRow?: try {
+      guard case .invalidBookmarkRow(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+    }()
+    case .invalidRendererEventID?: try {
+      guard case .invalidRendererEventID(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+    }()
+    case .duplicateSource?: try {
+      guard case .duplicateSource(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+    }()
+    case .pageConflict?: try {
+      guard case .pageConflict(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
+    }()
+    case .pageCreateConflict?: try {
+      guard case .pageCreateConflict(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
+    }()
+    case .pageExpectedTargetMissing?: try {
+      guard case .pageExpectedTargetMissing(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 13)
+    }()
+    case .strategyRevisionConflict?: try {
+      guard case .strategyRevisionConflict(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 14)
+    }()
+    case .sourceMarkdownConflict?: try {
+      guard case .sourceMarkdownConflict(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 15)
+    }()
+    case .epochMismatch?: try {
+      guard case .epochMismatch(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 16)
+    }()
+    case .sqlite?: try {
+      guard case .sqlite(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
+    }()
+    case .open?: try {
+      guard case .open(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
+    }()
+    case .unexpected?: try {
+      guard case .unexpected(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 19)
+    }()
+    case .outcomeUnknown?: try {
+      guard case .outcomeUnknown(let v)? = self.context else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 20)
+    }()
+    case nil: break
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonWorkloadErrorContext, rhs: AppDaemonWorkloadErrorContext) -> Bool {
+    if lhs.context != rhs.context {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonWorkloadErrorContext.ErrorIdentifier: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonWorkloadErrorContext.protoMessageName + ".ErrorIdentifier"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}value\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.value) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.value.isEmpty {
+      try visitor.visitSingularStringField(value: self.value, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonWorkloadErrorContext.ErrorIdentifier, rhs: AppDaemonWorkloadErrorContext.ErrorIdentifier) -> Bool {
+    if lhs.value != rhs.value {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonWorkloadErrorContext.DeletionBlocker: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonWorkloadErrorContext.protoMessageName + ".DeletionBlocker"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}source_id\0\u{3}page_version_id\0\u{3}page_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sourceID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.pageVersionID) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.pageID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.sourceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sourceID, fieldNumber: 1)
+    }
+    if !self.pageVersionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.pageVersionID, fieldNumber: 2)
+    }
+    if !self.pageID.isEmpty {
+      try visitor.visitSingularStringField(value: self.pageID, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonWorkloadErrorContext.DeletionBlocker, rhs: AppDaemonWorkloadErrorContext.DeletionBlocker) -> Bool {
+    if lhs.sourceID != rhs.sourceID {return false}
+    if lhs.pageVersionID != rhs.pageVersionID {return false}
+    if lhs.pageID != rhs.pageID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonWorkloadErrorContext.DeletionBlockers: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonWorkloadErrorContext.protoMessageName + ".DeletionBlockers"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}blockers\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.blockers) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.blockers.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.blockers, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonWorkloadErrorContext.DeletionBlockers, rhs: AppDaemonWorkloadErrorContext.DeletionBlockers) -> Bool {
+    if lhs.blockers != rhs.blockers {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonWorkloadErrorContext.InvalidBookmarkRow: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonWorkloadErrorContext.protoMessageName + ".InvalidBookmarkRow"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}reason\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.reason) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
+    }
+    if !self.reason.isEmpty {
+      try visitor.visitSingularStringField(value: self.reason, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonWorkloadErrorContext.InvalidBookmarkRow, rhs: AppDaemonWorkloadErrorContext.InvalidBookmarkRow) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.reason != rhs.reason {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonWorkloadErrorContext.InvalidRendererEventID: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonWorkloadErrorContext.protoMessageName + ".InvalidRendererEventID"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}value\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.value) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.value.isEmpty {
+      try visitor.visitSingularStringField(value: self.value, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonWorkloadErrorContext.InvalidRendererEventID, rhs: AppDaemonWorkloadErrorContext.InvalidRendererEventID) -> Bool {
+    if lhs.value != rhs.value {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonWorkloadErrorContext.SourceSummaryContext: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonWorkloadErrorContext.protoMessageName + ".SourceSummaryContext"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}filename\0\u{1}ext\0\u{3}mime_type\0\u{3}byte_size\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.filename) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.ext) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self._mimeType) }()
+      case 5: try { try decoder.decodeSingularInt64Field(value: &self.byteSize) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
+    }
+    if !self.filename.isEmpty {
+      try visitor.visitSingularStringField(value: self.filename, fieldNumber: 2)
+    }
+    if !self.ext.isEmpty {
+      try visitor.visitSingularStringField(value: self.ext, fieldNumber: 3)
+    }
+    try { if let v = self._mimeType {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+    } }()
+    if self.byteSize != 0 {
+      try visitor.visitSingularInt64Field(value: self.byteSize, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonWorkloadErrorContext.SourceSummaryContext, rhs: AppDaemonWorkloadErrorContext.SourceSummaryContext) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.filename != rhs.filename {return false}
+    if lhs.ext != rhs.ext {return false}
+    if lhs._mimeType != rhs._mimeType {return false}
+    if lhs.byteSize != rhs.byteSize {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonWorkloadErrorContext.PageConflict: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonWorkloadErrorContext.protoMessageName + ".PageConflict"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}page_id\0\u{3}expected_version_id\0\u{3}actual_version_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.pageID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.expectedVersionID) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self._actualVersionID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.pageID.isEmpty {
+      try visitor.visitSingularStringField(value: self.pageID, fieldNumber: 1)
+    }
+    if !self.expectedVersionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.expectedVersionID, fieldNumber: 2)
+    }
+    try { if let v = self._actualVersionID {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonWorkloadErrorContext.PageConflict, rhs: AppDaemonWorkloadErrorContext.PageConflict) -> Bool {
+    if lhs.pageID != rhs.pageID {return false}
+    if lhs.expectedVersionID != rhs.expectedVersionID {return false}
+    if lhs._actualVersionID != rhs._actualVersionID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonWorkloadErrorContext.PageCreateConflict: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonWorkloadErrorContext.protoMessageName + ".PageCreateConflict"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}page_id\0\u{1}title\0\u{3}actual_version_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.pageID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.title) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self._actualVersionID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.pageID.isEmpty {
+      try visitor.visitSingularStringField(value: self.pageID, fieldNumber: 1)
+    }
+    if !self.title.isEmpty {
+      try visitor.visitSingularStringField(value: self.title, fieldNumber: 2)
+    }
+    try { if let v = self._actualVersionID {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonWorkloadErrorContext.PageCreateConflict, rhs: AppDaemonWorkloadErrorContext.PageCreateConflict) -> Bool {
+    if lhs.pageID != rhs.pageID {return false}
+    if lhs.title != rhs.title {return false}
+    if lhs._actualVersionID != rhs._actualVersionID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonWorkloadErrorContext.PageExpectedTargetMissing: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonWorkloadErrorContext.protoMessageName + ".PageExpectedTargetMissing"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}page_id\0\u{3}expected_head_version_id\0\u{1}title\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self._pageID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.expectedHeadVersionID) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.title) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._pageID {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 1)
+    } }()
+    if !self.expectedHeadVersionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.expectedHeadVersionID, fieldNumber: 2)
+    }
+    if !self.title.isEmpty {
+      try visitor.visitSingularStringField(value: self.title, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonWorkloadErrorContext.PageExpectedTargetMissing, rhs: AppDaemonWorkloadErrorContext.PageExpectedTargetMissing) -> Bool {
+    if lhs._pageID != rhs._pageID {return false}
+    if lhs.expectedHeadVersionID != rhs.expectedHeadVersionID {return false}
+    if lhs.title != rhs.title {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonWorkloadErrorContext.StrategyRevisionConflict: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonWorkloadErrorContext.protoMessageName + ".StrategyRevisionConflict"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}expected_revision\0\u{3}current_revision\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularInt64Field(value: &self._expectedRevision) }()
+      case 2: try { try decoder.decodeSingularInt64Field(value: &self._currentRevision) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._expectedRevision {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 1)
+    } }()
+    try { if let v = self._currentRevision {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 2)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonWorkloadErrorContext.StrategyRevisionConflict, rhs: AppDaemonWorkloadErrorContext.StrategyRevisionConflict) -> Bool {
+    if lhs._expectedRevision != rhs._expectedRevision {return false}
+    if lhs._currentRevision != rhs._currentRevision {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonWorkloadErrorContext.SourceMarkdownConflict: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonWorkloadErrorContext.protoMessageName + ".SourceMarkdownConflict"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}source_id\0\u{3}expected_head\0\u{3}current_head\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sourceID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.expectedHead) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self._currentHead) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.sourceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sourceID, fieldNumber: 1)
+    }
+    if !self.expectedHead.isEmpty {
+      try visitor.visitSingularStringField(value: self.expectedHead, fieldNumber: 2)
+    }
+    try { if let v = self._currentHead {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonWorkloadErrorContext.SourceMarkdownConflict, rhs: AppDaemonWorkloadErrorContext.SourceMarkdownConflict) -> Bool {
+    if lhs.sourceID != rhs.sourceID {return false}
+    if lhs.expectedHead != rhs.expectedHead {return false}
+    if lhs._currentHead != rhs._currentHead {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonWorkloadErrorContext.EpochMismatch: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonWorkloadErrorContext.protoMessageName + ".EpochMismatch"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}expected_epoch\0\u{3}actual_epoch\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.expectedEpoch) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.actualEpoch) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.expectedEpoch != 0 {
+      try visitor.visitSingularUInt64Field(value: self.expectedEpoch, fieldNumber: 1)
+    }
+    if self.actualEpoch != 0 {
+      try visitor.visitSingularUInt64Field(value: self.actualEpoch, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonWorkloadErrorContext.EpochMismatch, rhs: AppDaemonWorkloadErrorContext.EpochMismatch) -> Bool {
+    if lhs.expectedEpoch != rhs.expectedEpoch {return false}
+    if lhs.actualEpoch != rhs.actualEpoch {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonWorkloadErrorContext.SQLite: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonWorkloadErrorContext.protoMessageName + ".SQLite"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}code\0\u{1}diagnostic\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularInt32Field(value: &self.code) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.diagnostic) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.code != 0 {
+      try visitor.visitSingularInt32Field(value: self.code, fieldNumber: 1)
+    }
+    if !self.diagnostic.isEmpty {
+      try visitor.visitSingularStringField(value: self.diagnostic, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonWorkloadErrorContext.SQLite, rhs: AppDaemonWorkloadErrorContext.SQLite) -> Bool {
+    if lhs.code != rhs.code {return false}
+    if lhs.diagnostic != rhs.diagnostic {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonWorkloadErrorContext.Diagnostic: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonWorkloadErrorContext.protoMessageName + ".Diagnostic"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}diagnostic\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.diagnostic) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.diagnostic.isEmpty {
+      try visitor.visitSingularStringField(value: self.diagnostic, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonWorkloadErrorContext.Diagnostic, rhs: AppDaemonWorkloadErrorContext.Diagnostic) -> Bool {
+    if lhs.diagnostic != rhs.diagnostic {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension AppDaemonErrorDetails: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ErrorDetails"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{1}code\0\u{1}message\0\u{1}retryable\0\u{3}daemon_instance_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{1}code\0\u{1}message\0\u{1}retryable\0\u{3}daemon_instance_id\0\u{1}context\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -465,12 +1853,17 @@ nonisolated extension AppDaemonErrorDetails: SwiftProtobuf.Message, SwiftProtobu
       case 3: try { try decoder.decodeSingularStringField(value: &self.message) }()
       case 4: try { try decoder.decodeSingularBoolField(value: &self.retryable) }()
       case 5: try { try decoder.decodeSingularStringField(value: &self.daemonInstanceID) }()
+      case 6: try { try decoder.decodeSingularMessageField(value: &self._context) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if self.version != 0 {
       try visitor.visitSingularUInt32Field(value: self.version, fieldNumber: 1)
     }
@@ -486,6 +1879,9 @@ nonisolated extension AppDaemonErrorDetails: SwiftProtobuf.Message, SwiftProtobu
     if !self.daemonInstanceID.isEmpty {
       try visitor.visitSingularStringField(value: self.daemonInstanceID, fieldNumber: 5)
     }
+    try { if let v = self._context {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -495,6 +1891,7 @@ nonisolated extension AppDaemonErrorDetails: SwiftProtobuf.Message, SwiftProtobu
     if lhs.message != rhs.message {return false}
     if lhs.retryable != rhs.retryable {return false}
     if lhs.daemonInstanceID != rhs.daemonInstanceID {return false}
+    if lhs._context != rhs._context {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -103,7 +103,7 @@ extension GRPCStoreMapping {
         return reply
     }
 
-    private static func sourceSummary(_ dto: DaemonSourceSummary) throws -> AppDaemonSourceSummary {
+    static func sourceSummary(_ dto: DaemonSourceSummary) throws -> AppDaemonSourceSummary {
         var value = AppDaemonSourceSummary()
         value.id.value = dto.id
         value.filename = dto.filename
@@ -136,7 +136,7 @@ extension GRPCStoreMapping {
         return value
     }
 
-    private static func sourceOrigin(_ dto: DaemonSourceOrigin) -> AppDaemonSourceOrigin {
+    static func sourceOrigin(_ dto: DaemonSourceOrigin) -> AppDaemonSourceOrigin {
         var value = AppDaemonSourceOrigin()
         value.versionID = dto.versionID
         value.agentName = dto.agentName

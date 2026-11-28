@@ -63,6 +63,97 @@ message ChatId {
   string value = 1;
 }
 
+// Typed associated values for workload failures. The oneof arm is selected by
+// the stable ErrorDetails.Code and MUST be validated by decoders; message text
+// is never a substitute for this context. Arm numbers are stable after
+// acceptance and only append.
+message WorkloadErrorContext {
+  message ErrorIdentifier {
+    // Raw identifier in the namespace named by the enclosing arm.
+    string value = 1;
+  }
+  message DeletionBlocker {
+    string source_id = 1;
+    string page_version_id = 2;
+    string page_id = 3;
+  }
+  message DeletionBlockers {
+    repeated DeletionBlocker blockers = 1;
+  }
+  message InvalidBookmarkRow {
+    string id = 1;
+    string reason = 2;
+  }
+  message InvalidRendererEventID {
+    string value = 1;
+  }
+  message SourceSummaryContext {
+    string id = 1;
+    string filename = 2;
+    string ext = 3;
+    optional string mime_type = 4;
+    int64 byte_size = 5;
+  }
+  message PageConflict {
+    string page_id = 1;
+    string expected_version_id = 2;
+    optional string actual_version_id = 3;
+  }
+  message PageCreateConflict {
+    string page_id = 1;
+    string title = 2;
+    optional string actual_version_id = 3;
+  }
+  message PageExpectedTargetMissing {
+    optional string page_id = 1;
+    string expected_head_version_id = 2;
+    string title = 3;
+  }
+  message StrategyRevisionConflict {
+    optional int64 expected_revision = 1;
+    optional int64 current_revision = 2;
+  }
+  message SourceMarkdownConflict {
+    string source_id = 1;
+    string expected_head = 2;
+    optional string current_head = 3;
+  }
+  message EpochMismatch {
+    uint64 expected_epoch = 1;
+    uint64 actual_epoch = 2;
+  }
+  message SQLite {
+    int32 code = 1;
+    string diagnostic = 2;
+  }
+  message Diagnostic {
+    string diagnostic = 1;
+  }
+
+  oneof context {
+    ErrorIdentifier page = 1;
+    ErrorIdentifier chat = 2;
+    ErrorIdentifier source = 3;
+    ErrorIdentifier source_version = 4;
+    ErrorIdentifier source_markdown_version = 5;
+    ErrorIdentifier no_processed_markdown_source = 6;
+    DeletionBlockers deletion_blockers = 7;
+    InvalidBookmarkRow invalid_bookmark_row = 8;
+    InvalidRendererEventID invalid_renderer_event_id = 9;
+    SourceSummaryContext duplicate_source = 10;
+    PageConflict page_conflict = 11;
+    PageCreateConflict page_create_conflict = 12;
+    PageExpectedTargetMissing page_expected_target_missing = 13;
+    StrategyRevisionConflict strategy_revision_conflict = 14;
+    SourceMarkdownConflict source_markdown_conflict = 15;
+    EpochMismatch epoch_mismatch = 16;
+    SQLite sqlite = 17;
+    Diagnostic open = 18;
+    Diagnostic unexpected = 19;
+    Diagnostic outcome_unknown = 20;
+  }
+}
+
 // Versioned error details carried in gRPC status details on every failure
 // this contract produces. Stable enum codes: the NUMERIC values are the
 // compatibility contract — never renumber, never reuse a retired code, only
@@ -70,6 +161,7 @@ message ChatId {
 message ErrorDetails {
   // Semantics version of this message itself (bump on an additive,
   // non-breaking change; mint a new details type for a breaking one).
+  // Version 2 adds the typed WorkloadErrorContext at field 6.
   uint32 version = 1;
 
   // Stable machine-readable failure taxonomy. Maps from the daemon's typed
@@ -138,4 +230,8 @@ message ErrorDetails {
   // The daemon instance id that produced the failure. Lets a client detect
   // that the instance it authenticated against is not the one answering.
   string daemon_instance_id = 5;
+
+  // Typed associated values for workload-family failures. Decoders validate
+  // the arm against code and never parse message.
+  WorkloadErrorContext context = 6;
 }

@@ -151,7 +151,7 @@ extension GRPCStoreMapping {
         return value
     }
 
-    private static func pageOrigin(_ dto: DaemonPageOrigin) -> AppDaemonPageOrigin {
+    static func pageOrigin(_ dto: DaemonPageOrigin) -> AppDaemonPageOrigin {
         var value = AppDaemonPageOrigin()
         value.versionID = .with { $0.value = dto.versionID }
         value.title = dto.title

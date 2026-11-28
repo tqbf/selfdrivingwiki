@@ -1048,6 +1048,46 @@ case .ready:
                         $0.wikiID = request.wikiID
                         $0.operation = replyArm
                     }
+                },
+                storeList: { session, request in
+                    guard let arm = request.operation else {
+                        throw AppDaemonFailure(
+                            code: .invalidRequest, message: "StoreList carries no operation")
+                    }
+                    let wikiID = request.wikiID.value
+                    let (operation, payload) = try GRPCStoreMapping.listRequest(from: arm)
+                    let envelope = try GRPCStoreMapping.storeEnvelope(
+                        wikiID: wikiID, operation: operation, stamp: nil, payload: payload)
+                    let replyData = await daemon.storeOperationData(
+                        wikiID: wikiID, request: envelope,
+                        connectionID: session.connectionID)
+                    let resultJSON = try GRPCStoreMapping.decodedResult(from: replyData)
+                    let replyArm = try GRPCStoreMapping.listReply(
+                        operation: operation, resultJSON: resultJSON)
+                    return AppDaemonStoreListReply.with {
+                        $0.wikiID = request.wikiID
+                        $0.operation = replyArm
+                    }
+                },
+                storeBlob: { session, request in
+                    guard let arm = request.operation else {
+                        throw AppDaemonFailure(
+                            code: .invalidRequest, message: "StoreBlob carries no operation")
+                    }
+                    let wikiID = request.wikiID.value
+                    let (operation, payload) = try GRPCStoreMapping.blobRequest(from: arm)
+                    let envelope = try GRPCStoreMapping.storeEnvelope(
+                        wikiID: wikiID, operation: operation, stamp: nil, payload: payload)
+                    let replyData = await daemon.storeOperationData(
+                        wikiID: wikiID, request: envelope,
+                        connectionID: session.connectionID)
+                    let resultJSON = try GRPCStoreMapping.decodedResult(from: replyData)
+                    let replyArm = try GRPCStoreMapping.blobReply(
+                        operation: operation, resultJSON: resultJSON)
+                    return AppDaemonStoreBlobReply.with {
+                        $0.wikiID = request.wikiID
+                        $0.operation = replyArm
+                    }
                 }))
         daemon.installGRPCAdmissionCoordinator(grpcCoordinator)
         DebugLog.store("wikid: gRPC listener installed, serving first-slice surface")

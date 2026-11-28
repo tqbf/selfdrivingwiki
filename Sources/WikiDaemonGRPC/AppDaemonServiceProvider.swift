@@ -412,8 +412,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonStoreListReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("StoreList")
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.storeList(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
         }
     }
 
@@ -422,8 +423,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonStoreBlobReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("StoreBlob")
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.storeBlob(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
         }
     }
 
