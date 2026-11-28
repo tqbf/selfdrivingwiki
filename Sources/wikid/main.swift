@@ -1025,6 +1025,26 @@ case .ready:
                         return AppDaemonGetStoreChangeTokenReply.with { $0.token = token }
                     }
                     return AppDaemonGetStoreChangeTokenReply()
+                },
+                storeSmall: { session, request in
+                    guard let arm = request.operation else {
+                        throw AppDaemonFailure(
+                            code: .invalidRequest, message: "StoreSmall carries no operation")
+                    }
+                    let wikiID = request.wikiID.value
+                    let (operation, payload) = try GRPCStoreMapping.smallRequest(from: arm)
+                    let envelope = try GRPCStoreMapping.storeEnvelope(
+                        wikiID: wikiID, operation: operation, stamp: nil, payload: payload)
+                    let replyData = await daemon.storeOperationData(
+                        wikiID: wikiID, request: envelope,
+                        connectionID: session.connectionID)
+                    let resultJSON = try GRPCStoreMapping.decodedResult(from: replyData)
+                    let replyArm = try GRPCStoreMapping.smallReply(
+                        operation: operation, resultJSON: resultJSON)
+                    return AppDaemonStoreSmallReply.with {
+                        $0.wikiID = request.wikiID
+                        $0.operation = replyArm
+                    }
                 }))
         daemon.installGRPCAdmissionCoordinator(grpcCoordinator)
         DebugLog.store("wikid: gRPC listener installed, serving first-slice surface")

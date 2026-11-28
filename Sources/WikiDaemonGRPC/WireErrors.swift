@@ -3,6 +3,7 @@ import Foundation
 import GRPCCore
 import GRPCProtobuf
 import SwiftProtobuf
+import WikiDaemonContract
 import WikiDaemonGRPCContract
 
 /// The typed failure vocabulary of the app–daemon gRPC contract, mirrored
@@ -25,6 +26,34 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
         case unavailable
         case resourceExhausted
         case deadlineExceeded
+        // Workload-family codes (step 3): the typed producers the family
+        // migration wires carry these from DaemonStoreError through the
+        // stable ErrorDetails numeric codes (plans/app-daemon-wire-contract.md
+        // §"Typed failures").
+        case storeOpenFailed
+        case storeSqlite
+        case pageNotFound
+        case chatNotFound
+        case sourceNotFound
+        case sourceVersionNotFound
+        case sourceMarkdownVersionNotFound
+        case noProcessedMarkdown
+        case deletionRestricted
+        case invalidBookmarkRow
+        case invalidRendererEventID
+        case storeUnexpected
+        case duplicateContent
+        case duplicateURL
+        case pageConflict
+        case pageCreateConflict
+        case pageExpectedTargetMissing
+        case strategyRevisionConflict
+        case sourceMarkdownConflict
+        case storeEpochMismatch
+        case outcomeUnknown
+        case queueOwnershipTransition
+        case operationFailed
+        case invalidEnvelope
 
         var detailsCode: AppDaemonErrorDetails.Code {
             switch self {
@@ -36,6 +65,30 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
             case .unavailable: .unavailable
             case .resourceExhausted: .resourceExhausted
             case .deadlineExceeded: .deadlineExceeded
+            case .storeOpenFailed: .storeOpenFailed
+            case .storeSqlite: .storeSqlite
+            case .pageNotFound: .pageNotFound
+            case .chatNotFound: .chatNotFound
+            case .sourceNotFound: .sourceNotFound
+            case .sourceVersionNotFound: .sourceVersionNotFound
+            case .sourceMarkdownVersionNotFound: .sourceMarkdownVersionNotFound
+            case .noProcessedMarkdown: .noProcessedMarkdown
+            case .deletionRestricted: .deletionRestricted
+            case .invalidBookmarkRow: .invalidBookmarkRow
+            case .invalidRendererEventID: .invalidRendererEventID
+            case .storeUnexpected: .storeUnexpected
+            case .duplicateContent: .duplicateContent
+            case .duplicateURL: .duplicateURL
+            case .pageConflict: .pageConflict
+            case .pageCreateConflict: .pageCreateConflict
+            case .pageExpectedTargetMissing: .pageExpectedTargetMissing
+            case .strategyRevisionConflict: .strategyRevisionConflict
+            case .sourceMarkdownConflict: .sourceMarkdownConflict
+            case .storeEpochMismatch: .storeEpochMismatch
+            case .outcomeUnknown: .outcomeUnknown
+            case .queueOwnershipTransition: .queueOwnershipTransition
+            case .operationFailed: .operationFailed
+            case .invalidEnvelope: .invalidEnvelope
             }
         }
 
@@ -49,22 +102,32 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
             case .unavailable: self = .unavailable
             case .resourceExhausted: self = .resourceExhausted
             case .deadlineExceeded: self = .deadlineExceeded
-            // Workload-family codes (step 2): no AppDaemonFailure.Code
-            // equivalent yet. They surface as the conservative .unavailable
-            // family when received; the mapping gains cases as the family
-            // migration adds typed producers.
-            case .storeOpenFailed, .storeSqlite, .pageNotFound,
-                 .chatNotFound, .sourceNotFound, .sourceVersionNotFound,
-                 .sourceMarkdownVersionNotFound, .noProcessedMarkdown,
-                 .deletionRestricted, .invalidBookmarkRow,
-                 .invalidRendererEventID, .storeUnexpected,
-                 .duplicateContent, .duplicateURL, .pageConflict,
-                 .pageCreateConflict, .pageExpectedTargetMissing,
-                 .strategyRevisionConflict, .sourceMarkdownConflict,
-                 .storeEpochMismatch, .outcomeUnknown,
-                 .queueOwnershipTransition, .operationFailed,
-                 .invalidEnvelope:
-                return nil
+            case .storeOpenFailed: self = .storeOpenFailed
+            case .storeSqlite: self = .storeSqlite
+            case .pageNotFound: self = .pageNotFound
+            case .chatNotFound: self = .chatNotFound
+            case .sourceNotFound: self = .sourceNotFound
+            case .sourceVersionNotFound: self = .sourceVersionNotFound
+            case .sourceMarkdownVersionNotFound: self = .sourceMarkdownVersionNotFound
+            case .noProcessedMarkdown: self = .noProcessedMarkdown
+            case .deletionRestricted: self = .deletionRestricted
+            case .invalidBookmarkRow: self = .invalidBookmarkRow
+            case .invalidRendererEventID: self = .invalidRendererEventID
+            case .storeUnexpected: self = .storeUnexpected
+            case .duplicateContent: self = .duplicateContent
+            case .duplicateURL: self = .duplicateURL
+            case .pageConflict: self = .pageConflict
+            case .pageCreateConflict: self = .pageCreateConflict
+            case .pageExpectedTargetMissing: self = .pageExpectedTargetMissing
+            case .strategyRevisionConflict: self = .strategyRevisionConflict
+            case .sourceMarkdownConflict: self = .sourceMarkdownConflict
+            case .storeEpochMismatch: self = .storeEpochMismatch
+            case .outcomeUnknown: self = .outcomeUnknown
+            case .queueOwnershipTransition: self = .queueOwnershipTransition
+            case .operationFailed: self = .operationFailed
+            case .invalidEnvelope: self = .invalidEnvelope
+            // A code this build does not know (peer is newer) stays
+            // conservative — never a guessed family.
             case .unspecified, .UNRECOGNIZED: return nil
             }
         }
@@ -79,6 +142,30 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
             case .unavailable: .unavailable
             case .resourceExhausted: .resourceExhausted
             case .deadlineExceeded: .deadlineExceeded
+            case .storeOpenFailed: .internalError
+            case .storeSqlite: .internalError
+            case .pageNotFound: .notFound
+            case .chatNotFound: .notFound
+            case .sourceNotFound: .notFound
+            case .sourceVersionNotFound: .notFound
+            case .sourceMarkdownVersionNotFound: .notFound
+            case .noProcessedMarkdown: .failedPrecondition
+            case .deletionRestricted: .failedPrecondition
+            case .invalidBookmarkRow: .dataLoss
+            case .invalidRendererEventID: .invalidArgument
+            case .storeUnexpected: .internalError
+            case .duplicateContent: .alreadyExists
+            case .duplicateURL: .alreadyExists
+            case .pageConflict: .aborted
+            case .pageCreateConflict: .alreadyExists
+            case .pageExpectedTargetMissing: .failedPrecondition
+            case .strategyRevisionConflict: .aborted
+            case .sourceMarkdownConflict: .aborted
+            case .storeEpochMismatch: .failedPrecondition
+            case .outcomeUnknown: .failedPrecondition
+            case .queueOwnershipTransition: .failedPrecondition
+            case .operationFailed: .internalError
+            case .invalidEnvelope: .invalidArgument
             }
         }
 
@@ -102,6 +189,93 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
         self.message = message
         self.retryable = retryable ?? code.isRetryable
         self.daemonInstanceID = daemonInstanceID
+    }
+
+    /// Typed conversion from the store executor's error contract. The
+    /// stable numeric code rides in `ErrorDetails`; associated identifiers
+    /// (ULIDs, epochs, SQLite codes) ride in the bounded diagnostic message.
+    /// Payload-shaped data (summaries, blockers, snapshots) is intentionally
+    /// NOT inlined — the client reconciles through typed reads, never by
+    /// parsing error text.
+    public init(storeError: DaemonStoreError) {
+        switch storeError {
+        case .open(let reason):
+            self.init(code: .storeOpenFailed, message: Self.bounded(reason))
+        case .sqlite(let code, let message):
+            self.init(code: .storeSqlite, message: Self.bounded("sqlite \(code): \(message)"))
+        case .notFound(let id):
+            self.init(code: .pageNotFound, message: id)
+        case .chatNotFound(let id):
+            self.init(code: .chatNotFound, message: id)
+        case .sourceNotFound(let id):
+            self.init(code: .sourceNotFound, message: id)
+        case .sourceVersionNotFound(let id):
+            self.init(code: .sourceVersionNotFound, message: id)
+        case .sourceMarkdownVersionNotFound(let id):
+            self.init(code: .sourceMarkdownVersionNotFound, message: id)
+        case .noProcessedMarkdown(let id):
+            self.init(code: .noProcessedMarkdown, message: id)
+        case .deletionRestricted(let blockers):
+            self.init(
+                code: .deletionRestricted,
+                message: Self.bounded(
+                    "restricted by \(blockers.ordered.count) provenance citations"))
+        case .invalidBookmarkRow(let id, let reason):
+            self.init(code: .invalidBookmarkRow, message: Self.bounded("\(id): \(reason)"))
+        case .invalidRendererEventID(let raw):
+            self.init(code: .invalidRendererEventID, message: Self.bounded(raw))
+        case .unexpected(let reason):
+            self.init(code: .storeUnexpected, message: Self.bounded(reason))
+        case .duplicateContent(let existing):
+            self.init(code: .duplicateContent, message: existing.id)
+        case .duplicateURL(let existing):
+            self.init(code: .duplicateURL, message: existing.id)
+        case .pageConflict(let detail):
+            self.init(
+                code: .pageConflict,
+                message: Self.bounded(
+                    "\(detail.pageID) expected \(detail.expectedVersionID) "
+                        + "actual \(detail.actualVersionID ?? "?")"))
+        case .pageCreateConflict(let detail):
+            self.init(
+                code: .pageCreateConflict,
+                message: Self.bounded(
+                    "\(detail.pageID) title \(detail.title) head "
+                        + "\(detail.actualVersionID ?? "?")"))
+        case .pageExpectedTargetMissing(let detail):
+            self.init(
+                code: .pageExpectedTargetMissing,
+                message: Self.bounded(
+                    "\(detail.pageID ?? "?") title \(detail.title) head "
+                        + "\(detail.expectedHeadVersionID)"))
+        case .strategyRevisionConflict(let detail):
+            self.init(
+                code: .strategyRevisionConflict,
+                message: Self.bounded(
+                    "expected \(detail.expectedRevision.map(String.init) ?? "?") "
+                        + "current \(detail.currentRevision.map(String.init) ?? "?")"))
+        case .sourceMarkdownConflict(let detail):
+            self.init(
+                code: .sourceMarkdownConflict,
+                message: Self.bounded(
+                    "\(detail.sourceID) expected \(detail.expectedHead) "
+                        + "current \(detail.currentHead ?? "?")"))
+        case .epochMismatch(let expectedEpoch, let actualEpoch):
+            self.init(
+                code: .storeEpochMismatch,
+                message: "expected \(expectedEpoch) actual \(actualEpoch)")
+        case .daemonUnavailable(let reason):
+            self.init(code: .unavailable, message: Self.bounded(reason))
+        case .outcomeUnknown(let reason):
+            self.init(code: .outcomeUnknown, message: Self.bounded(reason))
+        }
+    }
+
+    /// Cap diagnostic text carried in ErrorDetails so a failure can never
+    /// balloon the status payload.
+    private static func bounded(_ text: String, limit: Int = 300) -> String {
+        guard text.count > limit else { return text }
+        return String(text.prefix(limit)) + "…"
     }
 
     // MARK: Server side

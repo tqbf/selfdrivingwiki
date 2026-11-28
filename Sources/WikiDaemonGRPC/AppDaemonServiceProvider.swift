@@ -48,6 +48,15 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         /// The whole-database change token; token is absent when unavailable.
         public var getStoreChangeToken: @Sendable (AppDaemonWikiId) async throws -> AppDaemonGetStoreChangeTokenReply
 
+        /// Dispatch a typed store Small-family operation through the executor seam.
+        public var storeSmall: @Sendable (DaemonSessionStore.SessionContext, AppDaemonStoreSmallRequest) async throws -> AppDaemonStoreSmallReply
+        /// Dispatch a typed store List-family operation through the executor seam.
+        public var storeList: @Sendable (DaemonSessionStore.SessionContext, AppDaemonStoreListRequest) async throws -> AppDaemonStoreListReply
+        /// Dispatch a typed store Blob-family operation through the executor seam.
+        public var storeBlob: @Sendable (DaemonSessionStore.SessionContext, AppDaemonStoreBlobRequest) async throws -> AppDaemonStoreBlobReply
+        /// Dispatch a typed stamped store mutation through the executor seam.
+        public var storeMutation: @Sendable (DaemonSessionStore.SessionContext, AppDaemonStoreMutationRequest) async throws -> AppDaemonStoreMutationReply
+
         public init(
             listWikis: @escaping @Sendable () async throws -> AppDaemonListWikisReply = {
                 throw AppDaemonFailure(code: .unavailable, message: "listWikis not wired")
@@ -72,6 +81,18 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             },
             getStoreChangeToken: @escaping @Sendable (AppDaemonWikiId) async throws -> AppDaemonGetStoreChangeTokenReply = { _ in
                 throw AppDaemonFailure(code: .unavailable, message: "getStoreChangeToken not wired")
+            },
+            storeSmall: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonStoreSmallRequest) async throws -> AppDaemonStoreSmallReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "storeSmall not wired")
+            },
+            storeList: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonStoreListRequest) async throws -> AppDaemonStoreListReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "storeList not wired")
+            },
+            storeBlob: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonStoreBlobRequest) async throws -> AppDaemonStoreBlobReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "storeBlob not wired")
+            },
+            storeMutation: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonStoreMutationRequest) async throws -> AppDaemonStoreMutationReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "storeMutation not wired")
             }
         ) {
             self.listWikis = listWikis
@@ -82,6 +103,10 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             self.openStore = openStore
             self.closeStore = closeStore
             self.getStoreChangeToken = getStoreChangeToken
+            self.storeSmall = storeSmall
+            self.storeList = storeList
+            self.storeBlob = storeBlob
+            self.storeMutation = storeMutation
         }
     }
 
@@ -366,7 +391,11 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         request: GRPCCore.ServerRequest<AppDaemonStoreSmallRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonStoreSmallReply> {
-        try await wire { throw step2Stub("StoreSmall") }
+        try await wire {
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.storeSmall(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
+        }
     }
 
     public func storeList(
