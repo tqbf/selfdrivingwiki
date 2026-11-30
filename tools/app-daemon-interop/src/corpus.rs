@@ -146,6 +146,7 @@ impl Corpus {
             message: case_error.message.clone(),
             retryable: case_error.retryable,
             daemon_instance_id: case_error.daemon_instance_id.clone(),
+            context: None,
         };
         let rpc_status = RpcStatus {
             code: code as i32,
