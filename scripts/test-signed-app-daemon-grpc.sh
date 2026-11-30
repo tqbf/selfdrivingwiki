@@ -16,9 +16,10 @@
 #   4. Audit: no daemon PID may hold a TCP listener (the contract forbids
 #      TCP), checked before and after the drive.
 #
-# NOTE: `make run` installs the app, which stops this machine's running
-# app instance (the documented behavior). Run this when replacing the
-# installed app is acceptable.
+# NOTE: `make run` installs the app and stops its running app instance
+# (the documented behavior). Its XPC daemon is managed by launchd; this
+# smoke does not sweep unrelated processes by command-line appearance.
+# Run this when replacing the installed app is acceptable.
 
 set -uo pipefail
 
@@ -39,25 +40,8 @@ fail() { printf 'test-signed-app-daemon-grpc: FAIL: %s\n' "$*" >&2; exit 1; }
 log "== building the signed app"
 (cd "$REPO_ROOT" && make build) || fail "make build failed"
 
-# Kill ALL Self Driving Wiki + daemon processes BEFORE launching: both the
-# build copy and the installed copy may have app/daemon instances running.
-# Two simultaneous instances compete for the same XPC service and the
-# daemon's socket flock — the surviving app gets error 4097.
-log "== killing all app + daemon instances (prevents instance conflicts)"
-pkill -f "wikid.xpc" 2>/dev/null || true
-pkill -f "Self Driving Wiki.app.*MacOS/Self Driving Wiki" 2>/dev/null || true
-pkill -f "WikiFSFileProvider.appex" 2>/dev/null || true
-for _ in $(seq 1 30); do
-  ! pgrep -f "wikid.xpc" 2>/dev/null && \
-    ! pgrep -f "Self Driving Wiki.app.*MacOS/Self Driving Wiki" 2>/dev/null || break
-  sleep 0.5
-done
-# Force-kill any survivors
-pkill -9 -f "wikid.xpc" 2>/dev/null || true
-pkill -9 -f "Self Driving Wiki.app.*MacOS/Self Driving Wiki" 2>/dev/null || true
-sleep 2
-log "== all app + daemon processes cleared"
-
+# `make run` owns stopping the installed app before it replaces the bundle.
+# Do not sweep app, extension, or launchd daemon processes here by name.
 # 3. Launch — REUSING make run for the default path.
 if [ "${SMOKE_SKIP_INSTALL:-0}" = "1" ]; then
   log "== SMOKE_SKIP_INSTALL=1: opening the existing /Applications copy"
