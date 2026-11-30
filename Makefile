@@ -183,7 +183,7 @@ test-app-daemon-interop: app-daemon-interop
 	WIKIFS_APP_TESTS=1 \
 	WIKIFS_INTEROP_PEER=$(APP_DAEMON_PEER) \
 	scripts/test-optin-app-tests-reconciled.sh \
-		--expect 'AppDaemonRustInteropTests passed both roles' \
+		--expect 'role A: typed error carries the versioned details|role B: rust probe verifies the typed error' \
 		--filter 'AppDaemonRustInteropTests'
 
 # Opt-in Swift gRPC suites (admission, session store contract). Run on a

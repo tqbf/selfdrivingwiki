@@ -419,7 +419,9 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
                    let decoded = try? AppDaemonErrorDetails(unpackingAny: any),
                    // A details VERSION this build does not understand is
                    // likewise skipped — its numeric codes mean nothing to us.
-                   decoded.version == AppDaemonFailure.errorDetailsVersion,
+                   // Version 1 is the legacy form of the same stable fields;
+                   // version 2 adds the optional typed workload context.
+                   (decoded.version == 1 || decoded.version == AppDaemonFailure.errorDetailsVersion),
                    let code = Code(detailsCode: decoded.code),
                     Self.contextIsValid(decoded.context, for: code) {
                     return AppDaemonFailure(

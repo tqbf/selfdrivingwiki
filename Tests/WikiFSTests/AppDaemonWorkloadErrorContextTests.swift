@@ -148,6 +148,33 @@ struct AppDaemonWorkloadErrorContextTests {
         #expect(decoded.daemonInstanceID == nil)
     }
 
+    @Test("legacy v1 details preserve stable fields")
+    func legacyV1DetailsPreserveStableFields() throws {
+        let details = AppDaemonErrorDetails.with {
+            $0.version = 1
+            $0.code = .wikiNotFound
+            $0.message = "no such wiki"
+            $0.retryable = false
+            $0.daemonInstanceID = "legacy-instance"
+        }
+        let packed = try Google_Protobuf_Any.with {
+            $0.typeURL = "type.googleapis.com/\(AppDaemonErrorDetails.protoMessageName)"
+            $0.value = try details.serializedBytes()
+        }
+        let status = GoogleRPCStatus(
+            code: .notFound, message: details.message, details: [.any(packed)])
+        let bytes: Data = try status.serializedBytes()
+        var metadata = GRPCCore.Metadata()
+        metadata.addBinary([UInt8](bytes), forKey: "grpc-status-details-bin")
+
+        let decoded = AppDaemonFailure.error(from: RPCError(
+            code: status.code, message: status.message, metadata: metadata))
+        #expect(decoded.code == AppDaemonFailure.Code.wikiNotFound)
+        #expect(decoded.message == "no such wiki")
+        #expect(decoded.daemonInstanceID == "legacy-instance")
+        #expect(decoded.context == nil)
+    }
+
     @Test("unknown details version decodes conservatively")
     func unknownVersionIsConservative() throws {
         let failure = AppDaemonFailure(storeError: .notFound("p-1"))
