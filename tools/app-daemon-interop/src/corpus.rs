@@ -81,6 +81,7 @@ pub struct EventCase {
 #[serde(rename_all = "camelCase")]
 pub struct ErrorCase {
     pub grpc_code: String,
+    pub details_version: u32,
     pub details_code: String,
     pub message: String,
     pub retryable: bool,
@@ -141,11 +142,12 @@ impl Corpus {
         let code = grpc_code(case_error.grpc_code.as_str())?;
         let details_code = details_code(case_error.details_code.as_str())?;
         let details = v1::ErrorDetails {
-            version: 1,
+            version: case_error.details_version,
             code: details_code,
             message: case_error.message.clone(),
             retryable: case_error.retryable,
             daemon_instance_id: case_error.daemon_instance_id.clone(),
+            context: None,
         };
         let rpc_status = RpcStatus {
             code: code as i32,
@@ -197,10 +199,10 @@ pub fn unpack_details(status: &tonic::Status) -> Option<v1::ErrorDetails> {
                     == "type.googleapis.com/wikid.appdaemon.v1.ErrorDetails"
                 {
                     if let Ok(details) = v1::ErrorDetails::decode(detail.value.as_slice()) {
-                        // Semantics version 1 is the only one this peer's
-                        // code mapping understands; skip foreign versions
-                        // rather than guessing their numeric codes.
-                        if details.version == 1 {
+                        // Versions 1 and 2 share the stable code and base
+                        // fields; v2 adds typed workload context. Reject all
+                        // other versions rather than guessing their meaning.
+                        if details.version == 1 || details.version == 2 {
                             return Some(details);
                         }
                     }

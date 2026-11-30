@@ -61,6 +61,7 @@
       "operation": "error",
       "error": {
         "grpcCode": "NotFound",
+        "detailsVersion": 2,
         "detailsCode": "WIKI_NOT_FOUND",
         "message": "no such wiki",
         "retryable": false,
@@ -72,6 +73,7 @@
       "operation": "error",
       "error": {
         "grpcCode": "InvalidArgument",
+        "detailsVersion": 2,
         "detailsCode": "INVALID_REQUEST",
         "message": "Event family not served by this contract version: 2",
         "retryable": false,

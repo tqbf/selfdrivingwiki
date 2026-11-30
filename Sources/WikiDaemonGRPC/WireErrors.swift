@@ -3,6 +3,7 @@ import Foundation
 import GRPCCore
 import GRPCProtobuf
 import SwiftProtobuf
+import WikiDaemonContract
 import WikiDaemonGRPCContract
 
 /// The typed failure vocabulary of the app–daemon gRPC contract, mirrored
@@ -25,6 +26,34 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
         case unavailable
         case resourceExhausted
         case deadlineExceeded
+        // Workload-family codes (step 3): the typed producers the family
+        // migration wires carry these from DaemonStoreError through the
+        // stable ErrorDetails numeric codes (plans/app-daemon-wire-contract.md
+        // §"Typed failures").
+        case storeOpenFailed
+        case storeSqlite
+        case pageNotFound
+        case chatNotFound
+        case sourceNotFound
+        case sourceVersionNotFound
+        case sourceMarkdownVersionNotFound
+        case noProcessedMarkdown
+        case deletionRestricted
+        case invalidBookmarkRow
+        case invalidRendererEventID
+        case storeUnexpected
+        case duplicateContent
+        case duplicateURL
+        case pageConflict
+        case pageCreateConflict
+        case pageExpectedTargetMissing
+        case strategyRevisionConflict
+        case sourceMarkdownConflict
+        case storeEpochMismatch
+        case outcomeUnknown
+        case queueOwnershipTransition
+        case operationFailed
+        case invalidEnvelope
 
         var detailsCode: AppDaemonErrorDetails.Code {
             switch self {
@@ -36,6 +65,30 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
             case .unavailable: .unavailable
             case .resourceExhausted: .resourceExhausted
             case .deadlineExceeded: .deadlineExceeded
+            case .storeOpenFailed: .storeOpenFailed
+            case .storeSqlite: .storeSqlite
+            case .pageNotFound: .pageNotFound
+            case .chatNotFound: .chatNotFound
+            case .sourceNotFound: .sourceNotFound
+            case .sourceVersionNotFound: .sourceVersionNotFound
+            case .sourceMarkdownVersionNotFound: .sourceMarkdownVersionNotFound
+            case .noProcessedMarkdown: .noProcessedMarkdown
+            case .deletionRestricted: .deletionRestricted
+            case .invalidBookmarkRow: .invalidBookmarkRow
+            case .invalidRendererEventID: .invalidRendererEventID
+            case .storeUnexpected: .storeUnexpected
+            case .duplicateContent: .duplicateContent
+            case .duplicateURL: .duplicateURL
+            case .pageConflict: .pageConflict
+            case .pageCreateConflict: .pageCreateConflict
+            case .pageExpectedTargetMissing: .pageExpectedTargetMissing
+            case .strategyRevisionConflict: .strategyRevisionConflict
+            case .sourceMarkdownConflict: .sourceMarkdownConflict
+            case .storeEpochMismatch: .storeEpochMismatch
+            case .outcomeUnknown: .outcomeUnknown
+            case .queueOwnershipTransition: .queueOwnershipTransition
+            case .operationFailed: .operationFailed
+            case .invalidEnvelope: .invalidEnvelope
             }
         }
 
@@ -49,22 +102,32 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
             case .unavailable: self = .unavailable
             case .resourceExhausted: self = .resourceExhausted
             case .deadlineExceeded: self = .deadlineExceeded
-            // Workload-family codes (step 2): no AppDaemonFailure.Code
-            // equivalent yet. They surface as the conservative .unavailable
-            // family when received; the mapping gains cases as the family
-            // migration adds typed producers.
-            case .storeOpenFailed, .storeSqlite, .pageNotFound,
-                 .chatNotFound, .sourceNotFound, .sourceVersionNotFound,
-                 .sourceMarkdownVersionNotFound, .noProcessedMarkdown,
-                 .deletionRestricted, .invalidBookmarkRow,
-                 .invalidRendererEventID, .storeUnexpected,
-                 .duplicateContent, .duplicateURL, .pageConflict,
-                 .pageCreateConflict, .pageExpectedTargetMissing,
-                 .strategyRevisionConflict, .sourceMarkdownConflict,
-                 .storeEpochMismatch, .outcomeUnknown,
-                 .queueOwnershipTransition, .operationFailed,
-                 .invalidEnvelope:
-                return nil
+            case .storeOpenFailed: self = .storeOpenFailed
+            case .storeSqlite: self = .storeSqlite
+            case .pageNotFound: self = .pageNotFound
+            case .chatNotFound: self = .chatNotFound
+            case .sourceNotFound: self = .sourceNotFound
+            case .sourceVersionNotFound: self = .sourceVersionNotFound
+            case .sourceMarkdownVersionNotFound: self = .sourceMarkdownVersionNotFound
+            case .noProcessedMarkdown: self = .noProcessedMarkdown
+            case .deletionRestricted: self = .deletionRestricted
+            case .invalidBookmarkRow: self = .invalidBookmarkRow
+            case .invalidRendererEventID: self = .invalidRendererEventID
+            case .storeUnexpected: self = .storeUnexpected
+            case .duplicateContent: self = .duplicateContent
+            case .duplicateURL: self = .duplicateURL
+            case .pageConflict: self = .pageConflict
+            case .pageCreateConflict: self = .pageCreateConflict
+            case .pageExpectedTargetMissing: self = .pageExpectedTargetMissing
+            case .strategyRevisionConflict: self = .strategyRevisionConflict
+            case .sourceMarkdownConflict: self = .sourceMarkdownConflict
+            case .storeEpochMismatch: self = .storeEpochMismatch
+            case .outcomeUnknown: self = .outcomeUnknown
+            case .queueOwnershipTransition: self = .queueOwnershipTransition
+            case .operationFailed: self = .operationFailed
+            case .invalidEnvelope: self = .invalidEnvelope
+            // A code this build does not know (peer is newer) stays
+            // conservative — never a guessed family.
             case .unspecified, .UNRECOGNIZED: return nil
             }
         }
@@ -79,6 +142,30 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
             case .unavailable: .unavailable
             case .resourceExhausted: .resourceExhausted
             case .deadlineExceeded: .deadlineExceeded
+            case .storeOpenFailed: .internalError
+            case .storeSqlite: .internalError
+            case .pageNotFound: .notFound
+            case .chatNotFound: .notFound
+            case .sourceNotFound: .notFound
+            case .sourceVersionNotFound: .notFound
+            case .sourceMarkdownVersionNotFound: .notFound
+            case .noProcessedMarkdown: .failedPrecondition
+            case .deletionRestricted: .failedPrecondition
+            case .invalidBookmarkRow: .dataLoss
+            case .invalidRendererEventID: .invalidArgument
+            case .storeUnexpected: .internalError
+            case .duplicateContent: .alreadyExists
+            case .duplicateURL: .alreadyExists
+            case .pageConflict: .aborted
+            case .pageCreateConflict: .alreadyExists
+            case .pageExpectedTargetMissing: .failedPrecondition
+            case .strategyRevisionConflict: .aborted
+            case .sourceMarkdownConflict: .aborted
+            case .storeEpochMismatch: .failedPrecondition
+            case .outcomeUnknown: .failedPrecondition
+            case .queueOwnershipTransition: .failedPrecondition
+            case .operationFailed: .internalError
+            case .invalidEnvelope: .invalidArgument
             }
         }
 
@@ -93,22 +180,192 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
     public let code: Code
     public let message: String
     public let retryable: Bool
+    /// Typed associated values for workload-family failures.
+    public let context: AppDaemonWorkloadErrorContext?
     /// The daemon instance that produced the failure (server-side fill;
     /// client-side copy from decoded details when present).
     public let daemonInstanceID: String?
 
-    public init(code: Code, message: String, retryable: Bool? = nil, daemonInstanceID: String? = nil) {
+    public init(
+        code: Code, message: String, retryable: Bool? = nil,
+        context: AppDaemonWorkloadErrorContext? = nil,
+        daemonInstanceID: String? = nil
+    ) {
         self.code = code
         self.message = message
         self.retryable = retryable ?? code.isRetryable
+        self.context = context
         self.daemonInstanceID = daemonInstanceID
+    }
+
+    /// Typed conversion from the store executor's error contract. Associated
+    /// values ride in WorkloadErrorContext; message is stable and non-payload.
+    public init(storeError: DaemonStoreError) {
+        switch storeError {
+        case .open(let reason):
+            self.init(code: .storeOpenFailed, message: "store open failed", context: Self.diagnosticContext(.open, reason))
+        case .sqlite(let code, let message):
+            self.init(code: .storeSqlite, message: "sqlite failure", context: Self.sqliteContext(code, message))
+        case .notFound(let id):
+            self.init(code: .pageNotFound, message: "page not found", context: Self.identifierContext(.page, id))
+        case .chatNotFound(let id):
+            self.init(code: .chatNotFound, message: "chat not found", context: Self.identifierContext(.chat, id))
+        case .sourceNotFound(let id):
+            self.init(code: .sourceNotFound, message: "source not found", context: Self.identifierContext(.source, id))
+        case .sourceVersionNotFound(let id):
+            self.init(code: .sourceVersionNotFound, message: "source version not found", context: Self.identifierContext(.sourceVersion, id))
+        case .sourceMarkdownVersionNotFound(let id):
+            self.init(code: .sourceMarkdownVersionNotFound, message: "source Markdown version not found", context: Self.identifierContext(.sourceMarkdownVersion, id))
+        case .noProcessedMarkdown(let id):
+            self.init(code: .noProcessedMarkdown, message: "processed Markdown unavailable", context: Self.identifierContext(.noProcessedMarkdownSource, id))
+        case .deletionRestricted(let blockers):
+            self.init(code: .deletionRestricted, message: "deletion restricted", context: Self.deletionContext(blockers))
+        case .invalidBookmarkRow(let id, let reason):
+            self.init(code: .invalidBookmarkRow, message: "invalid bookmark row", context: Self.invalidBookmarkContext(id, reason))
+        case .invalidRendererEventID(let raw):
+            self.init(code: .invalidRendererEventID, message: "invalid renderer event ID", context: Self.invalidRendererContext(raw))
+        case .unexpected(let reason):
+            self.init(code: .storeUnexpected, message: "unexpected store failure", context: Self.diagnosticContext(.unexpected, reason))
+        case .duplicateContent(let existing):
+            self.init(code: .duplicateContent, message: "duplicate content", context: Self.sourceSummaryContext(existing))
+        case .duplicateURL(let existing):
+            self.init(code: .duplicateURL, message: "duplicate URL", context: Self.sourceSummaryContext(existing))
+        case .pageConflict(let detail):
+            self.init(code: .pageConflict, message: "page head conflict", context: Self.pageConflictContext(detail))
+        case .pageCreateConflict(let detail):
+            self.init(code: .pageCreateConflict, message: "page create conflict", context: Self.pageCreateConflictContext(detail))
+        case .pageExpectedTargetMissing(let detail):
+            self.init(code: .pageExpectedTargetMissing, message: "expected page target missing", context: Self.pageExpectedTargetMissingContext(detail))
+        case .strategyRevisionConflict(let detail):
+            self.init(code: .strategyRevisionConflict, message: "strategy revision conflict", context: Self.strategyRevisionContext(detail))
+        case .sourceMarkdownConflict(let detail):
+            self.init(code: .sourceMarkdownConflict, message: "source Markdown conflict", context: Self.sourceMarkdownConflictContext(detail))
+        case .epochMismatch(let expectedEpoch, let actualEpoch):
+            self.init(code: .storeEpochMismatch, message: "daemon epoch mismatch", context: Self.epochContext(expectedEpoch, actualEpoch))
+        case .daemonUnavailable:
+            self.init(code: .unavailable, message: "daemon unavailable")
+        case .outcomeUnknown(let reason):
+            self.init(code: .outcomeUnknown, message: "mutation outcome unknown", context: Self.diagnosticContext(.outcomeUnknown, reason))
+        }
+    }
+
+    private enum IdentifierArm { case page, chat, source, sourceVersion, sourceMarkdownVersion, noProcessedMarkdownSource }
+    private enum DiagnosticArm { case open, unexpected, outcomeUnknown }
+
+    private static func identifierContext(
+        _ arm: IdentifierArm,
+        _ value: String
+    ) -> AppDaemonWorkloadErrorContext {
+        var context = AppDaemonWorkloadErrorContext()
+        switch arm {
+        case .page: context.context = .page(.with { $0.value = bounded(value) })
+        case .chat: context.context = .chat(.with { $0.value = bounded(value) })
+        case .source: context.context = .source(.with { $0.value = bounded(value) })
+        case .sourceVersion: context.context = .sourceVersion(.with { $0.value = bounded(value) })
+        case .sourceMarkdownVersion: context.context = .sourceMarkdownVersion(.with { $0.value = bounded(value) })
+        case .noProcessedMarkdownSource: context.context = .noProcessedMarkdownSource(.with { $0.value = bounded(value) })
+        }
+        return context
+    }
+
+    private static func diagnosticContext(
+        _ arm: DiagnosticArm, _ diagnostic: String
+    ) -> AppDaemonWorkloadErrorContext {
+        var context = AppDaemonWorkloadErrorContext()
+        let value = AppDaemonWorkloadErrorContext.Diagnostic.with { $0.diagnostic = bounded(diagnostic) }
+        switch arm {
+        case .open: context.context = .open(value)
+        case .unexpected: context.context = .unexpected(value)
+        case .outcomeUnknown: context.context = .outcomeUnknown(value)
+        }
+        return context
+    }
+
+    private static func sqliteContext(_ code: Int32, _ diagnostic: String) -> AppDaemonWorkloadErrorContext {
+        .with { $0.context = .sqlite(.with { $0.code = code; $0.diagnostic = bounded(diagnostic) }) }
+    }
+
+    private static func deletionContext(_ blockers: DaemonDeletionBlockers) -> AppDaemonWorkloadErrorContext {
+        .with { context in
+            context.context = .deletionBlockers(.with { payload in
+                payload.blockers = blockers.ordered.map { blocker in
+                    .with {
+                        $0.sourceID = bounded(blocker.sourceID)
+                        $0.pageVersionID = bounded(blocker.pageVersionID)
+                        $0.pageID = bounded(blocker.pageID)
+                    }
+                }
+            })
+        }
+    }
+
+    private static func invalidBookmarkContext(_ id: String, _ reason: String) -> AppDaemonWorkloadErrorContext {
+        .with { $0.context = .invalidBookmarkRow(.with { $0.id = bounded(id); $0.reason = bounded(reason) }) }
+    }
+
+    private static func invalidRendererContext(_ value: String) -> AppDaemonWorkloadErrorContext {
+        .with { $0.context = .invalidRendererEventID(.with { $0.value = bounded(value) }) }
+    }
+
+    private static func sourceSummaryContext(_ summary: DaemonSourceSummary) -> AppDaemonWorkloadErrorContext {
+        .with { $0.context = .duplicateSource(.with {
+            $0.id = bounded(summary.id); $0.filename = bounded(summary.filename)
+            $0.ext = bounded(summary.ext); $0.byteSize = Int64(summary.byteSize)
+            if let mimeType = summary.mimeType { $0.mimeType = bounded(mimeType) }
+        }) }
+    }
+
+    private static func pageConflictContext(_ detail: DaemonPageConflictDetail) -> AppDaemonWorkloadErrorContext {
+        .with { $0.context = .pageConflict(.with {
+            $0.pageID = bounded(detail.pageID); $0.expectedVersionID = bounded(detail.expectedVersionID)
+            if let actual = detail.actualVersionID { $0.actualVersionID = bounded(actual) }
+        }) }
+    }
+
+    private static func pageCreateConflictContext(_ detail: DaemonPageCreateConflictDetail) -> AppDaemonWorkloadErrorContext {
+        .with { $0.context = .pageCreateConflict(.with {
+            $0.pageID = bounded(detail.pageID); $0.title = bounded(detail.title)
+            if let actual = detail.actualVersionID { $0.actualVersionID = bounded(actual) }
+        }) }
+    }
+
+    private static func pageExpectedTargetMissingContext(_ detail: DaemonPageExpectedTargetMissingDetail) -> AppDaemonWorkloadErrorContext {
+        .with { $0.context = .pageExpectedTargetMissing(.with {
+            if let pageID = detail.pageID { $0.pageID = bounded(pageID) }
+            $0.expectedHeadVersionID = bounded(detail.expectedHeadVersionID); $0.title = bounded(detail.title)
+        }) }
+    }
+
+    private static func strategyRevisionContext(_ detail: DaemonStrategyConflictDetail) -> AppDaemonWorkloadErrorContext {
+        .with { $0.context = .strategyRevisionConflict(.with {
+            if let expected = detail.expectedRevision { $0.expectedRevision = expected }
+            if let current = detail.currentRevision { $0.currentRevision = current }
+        }) }
+    }
+
+    private static func sourceMarkdownConflictContext(_ detail: DaemonSourceMarkdownConflictDetail) -> AppDaemonWorkloadErrorContext {
+        .with { $0.context = .sourceMarkdownConflict(.with {
+            $0.sourceID = bounded(detail.sourceID); $0.expectedHead = bounded(detail.expectedHead)
+            if let current = detail.currentHead { $0.currentHead = bounded(current) }
+        }) }
+    }
+
+    private static func epochContext(_ expected: UInt64, _ actual: UInt64) -> AppDaemonWorkloadErrorContext {
+        .with { $0.context = .epochMismatch(.with { $0.expectedEpoch = expected; $0.actualEpoch = actual }) }
+    }
+
+    /// Cap diagnostic text carried in ErrorDetails so a failure can never
+    /// balloon the status payload.
+    private static func bounded(_ text: String, limit: Int = 300) -> String {
+        guard text.count > limit else { return text }
+        return String(text.prefix(limit)) + "…"
     }
 
     // MARK: Server side
 
     /// The current semantics version of AppDaemonErrorDetails (matches the
     /// proto comment: additive, non-breaking changes bump this).
-    static let errorDetailsVersion: UInt32 = 1
+    static let errorDetailsVersion: UInt32 = 2
 
     /// Convert to the throw-worthy rich status. The details ride in
     /// `grpc-status-details-bin`; the gRPC status code mirrors the failure
@@ -121,6 +378,7 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
             $0.message = message
             $0.retryable = retryable
             $0.daemonInstanceID = instanceID
+            if let context { $0.context = context }
         }
         let packed: Google_Protobuf_Any
         do {
@@ -161,18 +419,64 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
                    let decoded = try? AppDaemonErrorDetails(unpackingAny: any),
                    // A details VERSION this build does not understand is
                    // likewise skipped — its numeric codes mean nothing to us.
-                   decoded.version == AppDaemonFailure.errorDetailsVersion,
-                   let code = Code(detailsCode: decoded.code) {
+                   // Version 1 is the legacy form of the same stable fields;
+                   // version 2 adds the optional typed workload context.
+                   (decoded.version == 1 || decoded.version == AppDaemonFailure.errorDetailsVersion),
+                   let code = Code(detailsCode: decoded.code),
+                    Self.contextIsValid(decoded.context, for: code) {
                     return AppDaemonFailure(
                         code: code,
                         message: decoded.message.isEmpty ? rpcError.message : decoded.message,
                         retryable: decoded.retryable,
+                        context: decoded.hasContext ? decoded.context : nil,
                         daemonInstanceID: decoded.daemonInstanceID.isEmpty
                             ? nil : decoded.daemonInstanceID)
                 }
             }
         }
         return AppDaemonFailure(code: Self.fallbackCode(for: rpcError.code), message: rpcError.message)
+    }
+
+    private static func contextIsValid(
+        _ context: AppDaemonWorkloadErrorContext?,
+        for code: Code
+    ) -> Bool {
+        switch (code, context?.context) {
+        // Workload codes REQUIRE their matching typed arm.
+        case (.pageNotFound, .page), (.chatNotFound, .chat),
+             (.sourceNotFound, .source), (.sourceVersionNotFound, .sourceVersion),
+             (.sourceMarkdownVersionNotFound, .sourceMarkdownVersion),
+             (.noProcessedMarkdown, .noProcessedMarkdownSource),
+             (.deletionRestricted, .deletionBlockers),
+             (.invalidBookmarkRow, .invalidBookmarkRow),
+             (.invalidRendererEventID, .invalidRendererEventID),
+             (.duplicateContent, .duplicateSource), (.duplicateURL, .duplicateSource),
+             (.pageConflict, .pageConflict), (.pageCreateConflict, .pageCreateConflict),
+             (.pageExpectedTargetMissing, .pageExpectedTargetMissing),
+             (.strategyRevisionConflict, .strategyRevisionConflict),
+             (.sourceMarkdownConflict, .sourceMarkdownConflict),
+             (.storeEpochMismatch, .epochMismatch), (.storeSqlite, .sqlite),
+             (.storeOpenFailed, .open), (.storeUnexpected, .unexpected),
+             (.outcomeUnknown, .outcomeUnknown): return true
+        // A workload code with NO context is invalid — its required arm is
+        // missing (the decoder never parses `message` to recover values).
+        case (.storeOpenFailed, .none), (.storeSqlite, .none),
+             (.pageNotFound, .none), (.chatNotFound, .none),
+             (.sourceNotFound, .none), (.sourceVersionNotFound, .none),
+             (.sourceMarkdownVersionNotFound, .none),
+             (.noProcessedMarkdown, .none), (.deletionRestricted, .none),
+             (.invalidBookmarkRow, .none), (.invalidRendererEventID, .none),
+             (.storeUnexpected, .none), (.duplicateContent, .none),
+             (.duplicateURL, .none), (.pageConflict, .none),
+             (.pageCreateConflict, .none), (.pageExpectedTargetMissing, .none),
+             (.strategyRevisionConflict, .none), (.sourceMarkdownConflict, .none),
+             (.storeEpochMismatch, .none), (.outcomeUnknown, .none):
+            return false
+        // Codes without a required arm (first-slice codes, .unavailable)
+        // validate WITHOUT context. An arm on such a code is a mismatch.
+        case (_, .none): return true
+        default: return false
+        }
     }
 
     private static func fallbackCode(for grpcCode: RPCError.Code) -> Code {

@@ -1,5 +1,7 @@
 import Foundation
 import WikiDaemonContract
+import WikiDaemonGRPC
+import WikiDaemonGRPCContract
 import WikiFSCore
 #if canImport(WikiFSMLX)
 import WikiFSMLX
@@ -964,7 +966,134 @@ case .ready:
             containerDirectory: containerDirectory,
             listWikisHandler: { [daemon] in
                 try GRPCRegistryMapping.listWikisReply(fromJSON: daemon.listWikis())
-            })
+            },
+            registryMutations: .init(
+                createWiki: { name in
+                    let data = await daemon.createWikiOverSocket(name: name)
+                    guard let data else {
+                        throw AppDaemonFailure(code: .unavailable, message: "createWiki failed")
+                    }
+                    let descriptor = try JSONDecoder().decode(WikiDescriptor.self, from: data)
+                    return AppDaemonCreateWikiReply.with {
+                        $0.descriptor = GRPCRegistryMapping.descriptor(descriptor)
+                    }
+                },
+                deleteWiki: { wikiID in
+                    let ok = await daemon.deleteWikiOverSocket(id: WikiID(rawValue: wikiID.value))
+                    guard ok else {
+                        throw AppDaemonFailure(code: .wikiNotFound, message: "wiki not found")
+                    }
+                    return AppDaemonDeleteWikiReply()
+                },
+                renameWiki: { wikiID, name in
+                    let ok = daemon.renameWiki(id: WikiID(rawValue: wikiID.value), name: name)
+                    guard ok else {
+                        throw AppDaemonFailure(code: .wikiNotFound, message: "wiki not found")
+                    }
+                    return AppDaemonRenameWikiReply()
+                },
+                resolveWiki: { selector in
+                    let selectorText: String
+                    switch selector {
+                    case .id(let id): selectorText = id.value
+                    case .displayName(let name): selectorText = name
+                    }
+                    guard let data = daemon.resolveWiki(selector: selectorText) else {
+                        throw AppDaemonFailure(code: .wikiNotFound, message: "no wiki matches")
+                    }
+                    let descriptor = try JSONDecoder().decode(WikiDescriptor.self, from: data)
+                    return AppDaemonResolveWikiReply.with {
+                        $0.descriptor = GRPCRegistryMapping.descriptor(descriptor)
+                    }
+                },
+                openStore: { wikiID in
+                    switch await daemon.openStoreTyped(wikiID: WikiID(rawValue: wikiID.value)) {
+                    case .success:
+                        return AppDaemonOpenStoreReply()
+                    case .failure(.wikiNotFound):
+                        throw AppDaemonFailure(code: .wikiNotFound, message: "wiki not found")
+                    case .failure(.store(let storeError)):
+                        throw AppDaemonFailure(storeError: storeError)
+                    }
+                },
+                closeStore: { wikiID in
+                    await daemon.closeStore(wikiID: WikiID(rawValue: wikiID.value))
+                    return AppDaemonCloseStoreReply()
+                },
+                getStoreChangeToken: { wikiID in
+                    let token = await daemon.changeToken(wikiID: WikiID(rawValue: wikiID.value))
+                    // "" = unknown wiki; the sentinel = token read failed. Both
+                    // leave the optional token absent per the wire contract.
+                    if !token.isEmpty && token != WikiDaemon.errorTokenSentinel {
+                        return AppDaemonGetStoreChangeTokenReply.with { $0.token = token }
+                    }
+                    return AppDaemonGetStoreChangeTokenReply()
+                },
+                storeSmall: { session, request in
+                    guard let arm = request.operation else {
+                        throw AppDaemonFailure(
+                            code: .invalidRequest, message: "StoreSmall carries no operation")
+                    }
+                    let wikiID = request.wikiID.value
+                    let (operation, payload) = try GRPCStoreMapping.smallRequest(from: arm)
+                    let envelope = try GRPCStoreMapping.storeEnvelope(
+                        wikiID: wikiID, operation: operation, stamp: nil, payload: payload)
+                    let replyData = await daemon.storeOperationData(
+                        wikiID: wikiID, request: envelope,
+                        connectionID: session.connectionID)
+                    let resultJSON = try GRPCStoreMapping.decodedResult(from: replyData)
+                    let replyArm = try GRPCStoreMapping.smallReply(
+                        operation: operation, resultJSON: resultJSON)
+                    return AppDaemonStoreSmallReply.with {
+                        $0.wikiID = request.wikiID
+                        $0.operation = replyArm
+                    }
+                },
+                storeList: { session, request in
+                    let wikiID = request.wikiID.value
+                    let (operation, payload) = try GRPCStoreMapping.listRequest(from: request)
+                    let envelope = try GRPCStoreMapping.storeEnvelope(
+                        wikiID: wikiID, operation: operation, stamp: nil, payload: payload)
+                    let replyData = await daemon.storeOperationData(
+                        wikiID: wikiID, request: envelope,
+                        connectionID: session.connectionID)
+                    let resultJSON = try GRPCStoreMapping.decodedResult(from: replyData)
+                    let replyArm = try GRPCStoreMapping.listReply(
+                        operation: operation, resultJSON: resultJSON)
+                    return AppDaemonStoreListReply.with {
+                        $0.wikiID = request.wikiID
+                        $0.operation = replyArm
+                    }
+                },
+                storeBlob: { session, request in
+                    guard let arm = request.operation else {
+                        throw AppDaemonFailure(
+                            code: .invalidRequest, message: "StoreBlob carries no operation")
+                    }
+                    let wikiID = request.wikiID.value
+                    // Resolve wire handle references through the calling
+                    // session's staging scope: the wire carries only the id,
+                    // the executor DTO needs the full handle (byte count +
+                    // digest), and a session can never materialize another
+                    // session's staged bytes.
+                    let (operation, payload) = try GRPCStoreMapping.blobRequest(from: arm) { refID in
+                        try daemon.storeCommandExecutor().payloadStaging.resolve(
+                            id: String(decoding: refID, as: UTF8.self),
+                            connectionID: session.connectionID)
+                    }
+                    let envelope = try GRPCStoreMapping.storeEnvelope(
+                        wikiID: wikiID, operation: operation, stamp: nil, payload: payload)
+                    let replyData = await daemon.storeOperationData(
+                        wikiID: wikiID, request: envelope,
+                        connectionID: session.connectionID)
+                    let resultJSON = try GRPCStoreMapping.decodedResult(from: replyData)
+                    let replyArm = try GRPCStoreMapping.blobReply(
+                        operation: operation, resultJSON: resultJSON)
+                    return AppDaemonStoreBlobReply.with {
+                        $0.wikiID = request.wikiID
+                        $0.operation = replyArm
+                    }
+                }))
         daemon.installGRPCAdmissionCoordinator(grpcCoordinator)
         DebugLog.store("wikid: gRPC listener installed, serving first-slice surface")
     } catch {

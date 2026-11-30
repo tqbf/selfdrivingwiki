@@ -511,6 +511,7 @@ impl AppDaemon for FixtureServer {
             if family != v1::EventFamily::Registry as i32 {
                 return Err(corpus::Corpus::error_status(&corpus::ErrorCase {
                     grpc_code: "InvalidArgument".into(),
+                    details_version: 2,
                     details_code: "INVALID_REQUEST".into(),
                     message: format!(
                         "Event family not served by this contract version: {family}"
@@ -572,6 +573,7 @@ fn bearer_of(metadata: &tonic::metadata::MetadataMap) -> Option<String> {
 fn unauthenticated(message: &str) -> Status {
     corpus::Corpus::error_status(&corpus::ErrorCase {
         grpc_code: "Unauthenticated".into(),
+        details_version: 2,
         details_code: "UNAUTHENTICATED".into(),
         message: message.to_string(),
         retryable: false,

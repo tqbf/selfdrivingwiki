@@ -159,7 +159,7 @@ struct AppDaemonProtoCoverageTests {
             contentsOf: AppDaemonProtoCoverageTests.repoRoot()
                 .appendingPathComponent("Sources/WikiDaemonGRPC/WireErrors.swift"),
             encoding: .utf8)
-        #expect(wire.contains("errorDetailsVersion: UInt32 = 1"))
+        #expect(wire.contains("errorDetailsVersion: UInt32 = 2"))
     }
 }
 #endif

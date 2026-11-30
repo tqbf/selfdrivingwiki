@@ -1404,6 +1404,30 @@ final class WikiDaemon: @unchecked Sendable {
         }
     }
 
+    /// Open failure the gRPC route can map without losing meaning: an
+    /// unknown wiki is CODE_WIKI_NOT_FOUND, everything else keeps its
+    /// typed store error (CODE_STORE_OPEN_FAILED / CODE_STORE_SQLITE per
+    /// the typed-failures table). The Bool form above stays for legacy
+    /// callers.
+    enum StoreOpenFailure: Error {
+        case wikiNotFound
+        case store(DaemonStoreError)
+    }
+
+    func openStoreTyped(wikiID: WikiID) async -> Result<Void, StoreOpenFailure> {
+        guard registry.descriptor(id: wikiID) != nil else {
+            return .failure(.wikiNotFound)
+        }
+        do {
+            try await prepareWiki(wikiID)
+            _ = try resolvePreparedStore(wikiID: wikiID)
+            return .success(())
+        } catch {
+            DebugLog.store("wikid: openStore failed for \(wikiID.rawValue): \(error)")
+            return .failure(.store(.open(String(describing: error))))
+        }
+    }
+
     func closeStore(wikiID: WikiID) async {
         #if canImport(WikiFSEngine)
         // The search runtime is derived state (recreated from the store on

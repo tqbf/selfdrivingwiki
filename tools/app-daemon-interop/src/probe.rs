@@ -176,8 +176,11 @@ pub async fn run(args: ProbeArgs) -> Result<(), String> {
                 ),
             )?;
             check(
-                details.version == 1,
-                format!("details version mismatch: got {}", details.version),
+                details.version == error.details_version,
+                format!(
+                    "details version mismatch: got {}, want {}",
+                    details.version, error.details_version
+                ),
             )?;
             check(
                 details.message == error.message,
