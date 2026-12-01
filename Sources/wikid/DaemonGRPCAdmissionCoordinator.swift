@@ -52,24 +52,8 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
     ) throws {
         let store = DaemonSessionStore()
         let hub = DaemonRegistryEventHub()
-        var handlers = AppDaemonServiceProvider.Handlers(listWikis: listWikisHandler)
-        if let mutations = registryMutations {
-            handlers.createWiki = mutations.createWiki
-            handlers.deleteWiki = mutations.deleteWiki
-            handlers.renameWiki = mutations.renameWiki
-            handlers.resolveWiki = mutations.resolveWiki
-            handlers.openStore = mutations.openStore
-            handlers.closeStore = mutations.closeStore
-            handlers.getStoreChangeToken = mutations.getStoreChangeToken
-            handlers.storeSmall = mutations.storeSmall
-            handlers.storeList = mutations.storeList
-            handlers.storeBlob = mutations.storeBlob
-            handlers.storeMutation = mutations.storeMutation
-        }
-        let provider = AppDaemonServiceProvider(
-            store: store,
-            hub: hub,
-            handlers: handlers)
+        let provider = Self.makeProvider(
+            store: store, hub: hub, listWikisHandler: listWikisHandler, registryMutations: registryMutations)
         let listener = try DaemonGRPCListener(
             containerDirectory: containerDirectory,
             provider: provider,
@@ -96,6 +80,16 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
                 self?.lock.withLock { self?.readinessSucceeded = false }
             }
         }
+    }
+
+    static func makeProvider(
+        store: DaemonSessionStore, hub: DaemonRegistryEventHub,
+        listWikisHandler: @escaping @Sendable () async throws -> AppDaemonListWikisReply,
+        registryMutations: AppDaemonServiceProvider.Handlers?
+    ) -> AppDaemonServiceProvider {
+        var handlers = registryMutations ?? AppDaemonServiceProvider.Handlers(listWikis: listWikisHandler)
+        handlers.listWikis = listWikisHandler
+        return AppDaemonServiceProvider(store: store, hub: hub, handlers: handlers)
     }
 
     private var readinessTask: Task<Void, Never>?

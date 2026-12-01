@@ -57,6 +57,13 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         /// Dispatch a typed stamped store mutation through the executor seam.
         public var storeMutation: @Sendable (DaemonSessionStore.SessionContext, AppDaemonStoreMutationRequest) async throws -> AppDaemonStoreMutationReply
 
+        public var beginPayloadUpload: @Sendable (DaemonSessionStore.SessionContext, AppDaemonBeginPayloadUploadRequest) async throws -> AppDaemonBeginPayloadUploadReply
+        public var appendPayloadChunk: @Sendable (DaemonSessionStore.SessionContext, AppDaemonAppendPayloadChunkRequest) async throws -> AppDaemonAppendPayloadChunkReply
+        public var commitPayloadUpload: @Sendable (DaemonSessionStore.SessionContext, AppDaemonCommitPayloadUploadRequest) async throws -> AppDaemonCommitPayloadUploadReply
+        public var readPayloadChunk: @Sendable (DaemonSessionStore.SessionContext, AppDaemonReadPayloadChunkRequest) async throws -> AppDaemonReadPayloadChunkReply
+        public var resolveStoreOutcome: @Sendable (DaemonSessionStore.SessionContext, AppDaemonResolveStoreOutcomeRequest) async throws -> AppDaemonResolveStoreOutcomeReply
+        public var getStoreSessionBootstrap: @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetStoreSessionBootstrapRequest) async throws -> AppDaemonGetStoreSessionBootstrapReply
+
         public init(
             listWikis: @escaping @Sendable () async throws -> AppDaemonListWikisReply = {
                 throw AppDaemonFailure(code: .unavailable, message: "listWikis not wired")
@@ -93,6 +100,24 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             },
             storeMutation: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonStoreMutationRequest) async throws -> AppDaemonStoreMutationReply = { _, _ in
                 throw AppDaemonFailure(code: .unavailable, message: "storeMutation not wired")
+            },
+            beginPayloadUpload: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonBeginPayloadUploadRequest) async throws -> AppDaemonBeginPayloadUploadReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "beginPayloadUpload not wired")
+            },
+            appendPayloadChunk: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonAppendPayloadChunkRequest) async throws -> AppDaemonAppendPayloadChunkReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "appendPayloadChunk not wired")
+            },
+            commitPayloadUpload: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonCommitPayloadUploadRequest) async throws -> AppDaemonCommitPayloadUploadReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "commitPayloadUpload not wired")
+            },
+            readPayloadChunk: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonReadPayloadChunkRequest) async throws -> AppDaemonReadPayloadChunkReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "readPayloadChunk not wired")
+            },
+            resolveStoreOutcome: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonResolveStoreOutcomeRequest) async throws -> AppDaemonResolveStoreOutcomeReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "resolveStoreOutcome not wired")
+            },
+            getStoreSessionBootstrap: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetStoreSessionBootstrapRequest) async throws -> AppDaemonGetStoreSessionBootstrapReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "getStoreSessionBootstrap not wired")
             }
         ) {
             self.listWikis = listWikis
@@ -107,6 +132,12 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             self.storeList = storeList
             self.storeBlob = storeBlob
             self.storeMutation = storeMutation
+            self.beginPayloadUpload = beginPayloadUpload
+            self.appendPayloadChunk = appendPayloadChunk
+            self.commitPayloadUpload = commitPayloadUpload
+            self.readPayloadChunk = readPayloadChunk
+            self.resolveStoreOutcome = resolveStoreOutcome
+            self.getStoreSessionBootstrap = getStoreSessionBootstrap
         }
     }
 
@@ -445,8 +476,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonBeginPayloadUploadReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("BeginPayloadUpload")
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.beginPayloadUpload(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
         }
     }
 
@@ -455,8 +487,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonAppendPayloadChunkReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("AppendPayloadChunk")
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.appendPayloadChunk(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
         }
     }
 
@@ -465,8 +498,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonCommitPayloadUploadReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("CommitPayloadUpload")
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.commitPayloadUpload(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
         }
     }
 
@@ -475,8 +509,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonReadPayloadChunkReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("ReadPayloadChunk")
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.readPayloadChunk(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
         }
     }
 
@@ -485,8 +520,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonResolveStoreOutcomeReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("ResolveStoreOutcome")
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.resolveStoreOutcome(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
         }
     }
 
@@ -495,8 +531,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonGetStoreSessionBootstrapReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("GetStoreSessionBootstrap")
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.getStoreSessionBootstrap(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
         }
     }
 

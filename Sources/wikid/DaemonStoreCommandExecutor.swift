@@ -339,13 +339,13 @@ final class DaemonStoreCommandExecutor: @unchecked Sendable {
                     DaemonPayloadChunkRequest.self, storeRequest)
                 try DaemonStoreFrameSizing.validateChunkByteCount(
                     request.bytes.count)
-                let reply = try staging.chunk(request)
+                let reply = try staging.chunk(request, connectionID: connectionID)
                 return Self.storeSuccessReply(
                     domainRequest, try Self.encodeResult(reply))
             case .payloadCommit:
                 let request = try Self.decodePayload(
                     DaemonPayloadCommitRequest.self, storeRequest)
-                let reply = try staging.commit(request)
+                let reply = try staging.commit(request, connectionID: connectionID)
                 return Self.storeSuccessReply(
                     domainRequest, try Self.encodeResult(reply))
             case .payloadRead:
@@ -3403,11 +3403,14 @@ final class DaemonPayloadStagingStore: @unchecked Sendable {
 
     // MARK: chunk
 
-    func chunk(_ request: DaemonPayloadChunkRequest) throws -> DaemonPayloadChunkReply {
+    func chunk(
+        _ request: DaemonPayloadChunkRequest, connectionID: String? = nil
+    ) throws -> DaemonPayloadChunkReply {
         let now = clock()
         return try state.sync {
             sweepExpiredLocked(now: now)
-            guard var upload = uploads[request.uploadID] else {
+            guard var upload = uploads[request.uploadID],
+                  upload.connectionID == nil || upload.connectionID == connectionID else {
                 throw DaemonStoreError.unexpected(
                     "staging upload not found (unknown, committed, or "
                         + "expired): \(request.uploadID)")
@@ -3455,7 +3458,8 @@ final class DaemonPayloadStagingStore: @unchecked Sendable {
         let now = clock()
         return try state.sync {
             sweepExpiredLocked(now: now)
-            guard let upload = uploads[request.uploadID] else {
+            guard let upload = uploads[request.uploadID],
+                  upload.connectionID == nil || upload.connectionID == connectionID else {
                 throw DaemonStoreError.unexpected(
                     "staging upload not found (unknown, committed, or "
                         + "expired): \(request.uploadID)")
