@@ -1093,6 +1093,21 @@ case .ready:
                         $0.wikiID = request.wikiID
                         $0.operation = replyArm
                     }
+                },
+                storeMutation: { session, request in
+                    let wikiID = request.wikiID.value
+                    let (operation, stamp, payload) = try GRPCStoreMapping.mutationRequest(from: request)
+                    let envelope = try GRPCStoreMapping.storeEnvelope(
+                        wikiID: wikiID, operation: operation, stamp: stamp, payload: payload)
+                    let replyData = await daemon.storeOperationData(
+                        wikiID: wikiID, request: envelope,
+                        connectionID: session.connectionID)
+                    let resultJSON = try GRPCStoreMapping.decodedResult(from: replyData)
+                    let replyArm = try GRPCStoreMapping.mutationReply(
+                        operation: operation, resultJSON: resultJSON)
+                    return AppDaemonStoreMutationReply.with {
+                        $0.operation = replyArm
+                    }
                 }))
         daemon.installGRPCAdmissionCoordinator(grpcCoordinator)
         DebugLog.store("wikid: gRPC listener installed, serving first-slice surface")

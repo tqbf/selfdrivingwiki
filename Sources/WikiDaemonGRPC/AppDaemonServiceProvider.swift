@@ -434,8 +434,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonStoreMutationReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("StoreMutation")
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.storeMutation(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
         }
     }
 

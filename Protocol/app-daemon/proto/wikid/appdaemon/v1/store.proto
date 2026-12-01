@@ -114,6 +114,9 @@ message ChatTurnUsageValues {
   optional int32 cache_write_tokens = 5;
   optional double cost = 6;
   optional string currency = 7;
+  // Exact base-10 cost. Readers prefer this field when present; cost is the
+  // approximate fallback for older peers.
+  optional string cost_decimal = 8;
 }
 message ChatTurnUsage {
   ChatTurnId turn_id = 1;

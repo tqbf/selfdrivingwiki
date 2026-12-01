@@ -164,12 +164,20 @@ extension GRPCStoreMapping {
         }
         return .with { $0.items = []; $0.checkpoint = .with { $0.rawValue = value.checkpoint.rawValue }; if let v = value.nextCursor { $0.nextCursor = .with { $0.rawValue = v.rawValue } } }
     }
-    private static func persistedChatTurn(_ value: DaemonPersistedChatTurn) throws -> AppDaemonPersistedChatTurn {
-        // TODO(step-3-parity): verify submission/usage fields against the
-        // generated turn message before the storeList wiring lands.
+    static func persistedChatTurn(_ value: DaemonPersistedChatTurn) throws -> AppDaemonPersistedChatTurn {
         var turn = AppDaemonPersistedChatTurn()
         turn.chatID = .with { $0.value = value.chatID }
         turn.ordinal = try int32(value.ordinal, "persisted chat turn ordinal")
+        turn.submission = chatTurnSubmission(value.submission)
+        turn.state = switch value.state {
+        case .queued: .queued
+        case .claimed: .claimed
+        case .providerSubmitted: .providerSubmitted
+        case .completed: .completed
+        case .cancelled: .cancelled
+        case .failed: .failed
+        }
+        turn.usage = try chatTurnUsageValues(value.usage)
         if let v = value.editedAt { turn.editedAt = .init(date: v) }
         if let v = value.claimID { turn.claimID = .with { $0.value = v } }
         if let v = value.claimedAt { turn.claimedAt = .init(date: v) }
@@ -181,6 +189,40 @@ extension GRPCStoreMapping {
         if let v = value.finishedAt { turn.finishedAt = .init(date: v) }
         return turn
     }
+    private static func chatTurnSubmission(_ value: DaemonChatTurnSubmission) -> AppDaemonStoreChatTurnSubmission {
+        .with { submission in
+            submission.commandID = .with { $0.value = value.commandID }
+            submission.turnID = .with { $0.value = value.turnID }
+            submission.userText = value.userText
+            submission.contextReferences = value.contextReferences.map { reference in
+                .with { context in
+                    switch reference {
+                    case .page(let id): context.page = .with { $0.value = id }
+                    case .source(let id): context.source = .with { $0.value = id }
+                    case .chat(let id): context.chat = .with { $0.value = id }
+                    }
+                }
+            }
+            submission.submittedAt = .init(date: value.submittedAt)
+        }
+    }
+
+    private static func chatTurnUsageValues(_ value: DaemonChatTurnUsageValues) throws -> AppDaemonChatTurnUsageValues {
+        var usage = AppDaemonChatTurnUsageValues()
+        if let v = value.inputTokens { usage.inputTokens = try int32(v, "input tokens") }
+        if let v = value.outputTokens { usage.outputTokens = try int32(v, "output tokens") }
+        if let v = value.thoughtTokens { usage.thoughtTokens = try int32(v, "thought tokens") }
+        if let v = value.cacheReadTokens { usage.cacheReadTokens = try int32(v, "cache read tokens") }
+        if let v = value.cacheWriteTokens { usage.cacheWriteTokens = try int32(v, "cache write tokens") }
+        if let cost = value.cost {
+            let number = NSDecimalNumber(decimal: cost)
+            usage.costDecimal = number.stringValue
+            usage.cost = number.doubleValue
+        }
+        if let currency = value.currency { usage.currency = currency }
+        return usage
+    }
+
     private static func chatMessage(_ value: DaemonChatMessage) throws -> AppDaemonChatMessage {
         var message = AppDaemonChatMessage()
         message.id = .with { $0.value = value.id }

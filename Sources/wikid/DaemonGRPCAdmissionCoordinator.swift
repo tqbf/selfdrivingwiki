@@ -64,6 +64,7 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
             handlers.storeSmall = mutations.storeSmall
             handlers.storeList = mutations.storeList
             handlers.storeBlob = mutations.storeBlob
+            handlers.storeMutation = mutations.storeMutation
         }
         let provider = AppDaemonServiceProvider(
             store: store,
