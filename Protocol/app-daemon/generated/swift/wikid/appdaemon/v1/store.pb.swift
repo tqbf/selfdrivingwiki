@@ -1658,6 +1658,17 @@ public nonisolated struct AppDaemonChatTurnUsageValues: Sendable {
   /// Clears the value of `currency`. Subsequent reads from it will return its default value.
   public mutating func clearCurrency() {self._currency = nil}
 
+  /// Exact base-10 cost. Readers prefer this field when present; cost is the
+  /// approximate fallback for older peers.
+  public var costDecimal: String {
+    get {_costDecimal ?? String()}
+    set {_costDecimal = newValue}
+  }
+  /// Returns true if `costDecimal` has been explicitly set.
+  public var hasCostDecimal: Bool {self._costDecimal != nil}
+  /// Clears the value of `costDecimal`. Subsequent reads from it will return its default value.
+  public mutating func clearCostDecimal() {self._costDecimal = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1669,6 +1680,7 @@ public nonisolated struct AppDaemonChatTurnUsageValues: Sendable {
   fileprivate var _cacheWriteTokens: Int32? = nil
   fileprivate var _cost: Double? = nil
   fileprivate var _currency: String? = nil
+  fileprivate var _costDecimal: String? = nil
 }
 
 public nonisolated struct AppDaemonChatTurnUsage: Sendable {
@@ -11575,88 +11587,85 @@ public nonisolated struct AppDaemonEnqueuePersistedChatTurnReply: Sendable {
   fileprivate var _event: AppDaemonResourceChangeEvent? = nil
 }
 
-public nonisolated struct AppDaemonFinishPersistedChatTurnRequest: Sendable {
+public nonisolated struct AppDaemonFinishPersistedChatTurnRequest: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
   public var chatID: AppDaemonChatId {
-    get {_chatID ?? AppDaemonChatId()}
-    set {_chatID = newValue}
+    get {_storage._chatID ?? AppDaemonChatId()}
+    set {_uniqueStorage()._chatID = newValue}
   }
   /// Returns true if `chatID` has been explicitly set.
-  public var hasChatID: Bool {self._chatID != nil}
+  public var hasChatID: Bool {_storage._chatID != nil}
   /// Clears the value of `chatID`. Subsequent reads from it will return its default value.
-  public mutating func clearChatID() {self._chatID = nil}
+  public mutating func clearChatID() {_uniqueStorage()._chatID = nil}
 
   public var turnID: AppDaemonChatTurnId {
-    get {_turnID ?? AppDaemonChatTurnId()}
-    set {_turnID = newValue}
+    get {_storage._turnID ?? AppDaemonChatTurnId()}
+    set {_uniqueStorage()._turnID = newValue}
   }
   /// Returns true if `turnID` has been explicitly set.
-  public var hasTurnID: Bool {self._turnID != nil}
+  public var hasTurnID: Bool {_storage._turnID != nil}
   /// Clears the value of `turnID`. Subsequent reads from it will return its default value.
-  public mutating func clearTurnID() {self._turnID = nil}
+  public mutating func clearTurnID() {_uniqueStorage()._turnID = nil}
 
   public var claimID: AppDaemonChatTurnClaimId {
-    get {_claimID ?? AppDaemonChatTurnClaimId()}
-    set {_claimID = newValue}
+    get {_storage._claimID ?? AppDaemonChatTurnClaimId()}
+    set {_uniqueStorage()._claimID = newValue}
   }
   /// Returns true if `claimID` has been explicitly set.
-  public var hasClaimID: Bool {self._claimID != nil}
+  public var hasClaimID: Bool {_storage._claimID != nil}
   /// Clears the value of `claimID`. Subsequent reads from it will return its default value.
-  public mutating func clearClaimID() {self._claimID = nil}
+  public mutating func clearClaimID() {_uniqueStorage()._claimID = nil}
 
-  public var state: AppDaemonChatTurnPersistenceState = .unspecified
+  public var state: AppDaemonChatTurnPersistenceState {
+    get {_storage._state}
+    set {_uniqueStorage()._state = newValue}
+  }
 
   public var terminalMessage: String {
-    get {_terminalMessage ?? String()}
-    set {_terminalMessage = newValue}
+    get {_storage._terminalMessage ?? String()}
+    set {_uniqueStorage()._terminalMessage = newValue}
   }
   /// Returns true if `terminalMessage` has been explicitly set.
-  public var hasTerminalMessage: Bool {self._terminalMessage != nil}
+  public var hasTerminalMessage: Bool {_storage._terminalMessage != nil}
   /// Clears the value of `terminalMessage`. Subsequent reads from it will return its default value.
-  public mutating func clearTerminalMessage() {self._terminalMessage = nil}
+  public mutating func clearTerminalMessage() {_uniqueStorage()._terminalMessage = nil}
 
   /// The store supplies the time if absent.
   public var finishedAt: SwiftProtobuf.Google_Protobuf_Timestamp {
-    get {_finishedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
-    set {_finishedAt = newValue}
+    get {_storage._finishedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_uniqueStorage()._finishedAt = newValue}
   }
   /// Returns true if `finishedAt` has been explicitly set.
-  public var hasFinishedAt: Bool {self._finishedAt != nil}
+  public var hasFinishedAt: Bool {_storage._finishedAt != nil}
   /// Clears the value of `finishedAt`. Subsequent reads from it will return its default value.
-  public mutating func clearFinishedAt() {self._finishedAt = nil}
+  public mutating func clearFinishedAt() {_uniqueStorage()._finishedAt = nil}
 
   public var usage: AppDaemonChatTurnUsageValues {
-    get {_usage ?? AppDaemonChatTurnUsageValues()}
-    set {_usage = newValue}
+    get {_storage._usage ?? AppDaemonChatTurnUsageValues()}
+    set {_uniqueStorage()._usage = newValue}
   }
   /// Returns true if `usage` has been explicitly set.
-  public var hasUsage: Bool {self._usage != nil}
+  public var hasUsage: Bool {_storage._usage != nil}
   /// Clears the value of `usage`. Subsequent reads from it will return its default value.
-  public mutating func clearUsage() {self._usage = nil}
+  public mutating func clearUsage() {_uniqueStorage()._usage = nil}
 
   public var stamp: AppDaemonMutationStamp {
-    get {_stamp ?? AppDaemonMutationStamp()}
-    set {_stamp = newValue}
+    get {_storage._stamp ?? AppDaemonMutationStamp()}
+    set {_uniqueStorage()._stamp = newValue}
   }
   /// Returns true if `stamp` has been explicitly set.
-  public var hasStamp: Bool {self._stamp != nil}
+  public var hasStamp: Bool {_storage._stamp != nil}
   /// Clears the value of `stamp`. Subsequent reads from it will return its default value.
-  public mutating func clearStamp() {self._stamp = nil}
+  public mutating func clearStamp() {_uniqueStorage()._stamp = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _chatID: AppDaemonChatId? = nil
-  fileprivate var _turnID: AppDaemonChatTurnId? = nil
-  fileprivate var _claimID: AppDaemonChatTurnClaimId? = nil
-  fileprivate var _terminalMessage: String? = nil
-  fileprivate var _finishedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
-  fileprivate var _usage: AppDaemonChatTurnUsageValues? = nil
-  fileprivate var _stamp: AppDaemonMutationStamp? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 public nonisolated struct AppDaemonFinishPersistedChatTurnReply: Sendable {
@@ -12925,319 +12934,316 @@ public nonisolated struct AppDaemonWorkspaceWritePageReply: Sendable {
   fileprivate var _event: AppDaemonResourceChangeEvent? = nil
 }
 
-public nonisolated struct AppDaemonStoreBlobRequest: @unchecked Sendable {
+public nonisolated struct AppDaemonStoreBlobRequest: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
   public var wikiID: AppDaemonWikiId {
-    get {_storage._wikiID ?? AppDaemonWikiId()}
-    set {_uniqueStorage()._wikiID = newValue}
+    get {_wikiID ?? AppDaemonWikiId()}
+    set {_wikiID = newValue}
   }
   /// Returns true if `wikiID` has been explicitly set.
-  public var hasWikiID: Bool {_storage._wikiID != nil}
+  public var hasWikiID: Bool {self._wikiID != nil}
   /// Clears the value of `wikiID`. Subsequent reads from it will return its default value.
-  public mutating func clearWikiID() {_uniqueStorage()._wikiID = nil}
+  public mutating func clearWikiID() {self._wikiID = nil}
 
-  public var operation: OneOf_Operation? {
-    get {return _storage._operation}
-    set {_uniqueStorage()._operation = newValue}
-  }
+  public var operation: AppDaemonStoreBlobRequest.OneOf_Operation? = nil
 
   public var addSnapshotImage: AppDaemonAddSnapshotImageRequest {
     get {
-      if case .addSnapshotImage(let v)? = _storage._operation {return v}
+      if case .addSnapshotImage(let v)? = operation {return v}
       return AppDaemonAddSnapshotImageRequest()
     }
-    set {_uniqueStorage()._operation = .addSnapshotImage(newValue)}
+    set {operation = .addSnapshotImage(newValue)}
   }
 
   public var addSource: AppDaemonAddSourceRequest {
     get {
-      if case .addSource(let v)? = _storage._operation {return v}
+      if case .addSource(let v)? = operation {return v}
       return AppDaemonAddSourceRequest()
     }
-    set {_uniqueStorage()._operation = .addSource(newValue)}
+    set {operation = .addSource(newValue)}
   }
 
   public var appendChatMessages: AppDaemonAppendChatMessagesRequest {
     get {
-      if case .appendChatMessages(let v)? = _storage._operation {return v}
+      if case .appendChatMessages(let v)? = operation {return v}
       return AppDaemonAppendChatMessagesRequest()
     }
-    set {_uniqueStorage()._operation = .appendChatMessages(newValue)}
+    set {operation = .appendChatMessages(newValue)}
   }
 
   public var appendChatTranscriptItems: AppDaemonAppendChatTranscriptItemsRequest {
     get {
-      if case .appendChatTranscriptItems(let v)? = _storage._operation {return v}
+      if case .appendChatTranscriptItems(let v)? = operation {return v}
       return AppDaemonAppendChatTranscriptItemsRequest()
     }
-    set {_uniqueStorage()._operation = .appendChatTranscriptItems(newValue)}
+    set {operation = .appendChatTranscriptItems(newValue)}
   }
 
   public var appendContentVersion: AppDaemonAppendContentVersionRequest {
     get {
-      if case .appendContentVersion(let v)? = _storage._operation {return v}
+      if case .appendContentVersion(let v)? = operation {return v}
       return AppDaemonAppendContentVersionRequest()
     }
-    set {_uniqueStorage()._operation = .appendContentVersion(newValue)}
+    set {operation = .appendContentVersion(newValue)}
   }
 
   public var appendDerivedMarkdown: AppDaemonAppendDerivedMarkdownRequest {
     get {
-      if case .appendDerivedMarkdown(let v)? = _storage._operation {return v}
+      if case .appendDerivedMarkdown(let v)? = operation {return v}
       return AppDaemonAppendDerivedMarkdownRequest()
     }
-    set {_uniqueStorage()._operation = .appendDerivedMarkdown(newValue)}
+    set {operation = .appendDerivedMarkdown(newValue)}
   }
 
   public var appendFetchMarkdown: AppDaemonAppendFetchMarkdownRequest {
     get {
-      if case .appendFetchMarkdown(let v)? = _storage._operation {return v}
+      if case .appendFetchMarkdown(let v)? = operation {return v}
       return AppDaemonAppendFetchMarkdownRequest()
     }
-    set {_uniqueStorage()._operation = .appendFetchMarkdown(newValue)}
+    set {operation = .appendFetchMarkdown(newValue)}
   }
 
   public var appendHostSpeechTranscript: AppDaemonAppendHostSpeechTranscriptRequest {
     get {
-      if case .appendHostSpeechTranscript(let v)? = _storage._operation {return v}
+      if case .appendHostSpeechTranscript(let v)? = operation {return v}
       return AppDaemonAppendHostSpeechTranscriptRequest()
     }
-    set {_uniqueStorage()._operation = .appendHostSpeechTranscript(newValue)}
+    set {operation = .appendHostSpeechTranscript(newValue)}
   }
 
   public var appendInstalledPackageMarkdown: AppDaemonAppendInstalledPackageMarkdownRequest {
     get {
-      if case .appendInstalledPackageMarkdown(let v)? = _storage._operation {return v}
+      if case .appendInstalledPackageMarkdown(let v)? = operation {return v}
       return AppDaemonAppendInstalledPackageMarkdownRequest()
     }
-    set {_uniqueStorage()._operation = .appendInstalledPackageMarkdown(newValue)}
+    set {operation = .appendInstalledPackageMarkdown(newValue)}
   }
 
   public var appendPageVersion: AppDaemonAppendPageVersionRequest {
     get {
-      if case .appendPageVersion(let v)? = _storage._operation {return v}
+      if case .appendPageVersion(let v)? = operation {return v}
       return AppDaemonAppendPageVersionRequest()
     }
-    set {_uniqueStorage()._operation = .appendPageVersion(newValue)}
+    set {operation = .appendPageVersion(newValue)}
   }
 
   public var appendProcessedMarkdown: AppDaemonAppendProcessedMarkdownRequest {
     get {
-      if case .appendProcessedMarkdown(let v)? = _storage._operation {return v}
+      if case .appendProcessedMarkdown(let v)? = operation {return v}
       return AppDaemonAppendProcessedMarkdownRequest()
     }
-    set {_uniqueStorage()._operation = .appendProcessedMarkdown(newValue)}
+    set {operation = .appendProcessedMarkdown(newValue)}
   }
 
   public var appendUserProcessedMarkdown: AppDaemonAppendUserProcessedMarkdownRequest {
     get {
-      if case .appendUserProcessedMarkdown(let v)? = _storage._operation {return v}
+      if case .appendUserProcessedMarkdown(let v)? = operation {return v}
       return AppDaemonAppendUserProcessedMarkdownRequest()
     }
-    set {_uniqueStorage()._operation = .appendUserProcessedMarkdown(newValue)}
+    set {operation = .appendUserProcessedMarkdown(newValue)}
   }
 
   public var attachAcquiredBytes: AppDaemonAttachAcquiredBytesRequest {
     get {
-      if case .attachAcquiredBytes(let v)? = _storage._operation {return v}
+      if case .attachAcquiredBytes(let v)? = operation {return v}
       return AppDaemonAttachAcquiredBytesRequest()
     }
-    set {_uniqueStorage()._operation = .attachAcquiredBytes(newValue)}
+    set {operation = .attachAcquiredBytes(newValue)}
   }
 
   public var checkpointStreamingMessage: AppDaemonCheckpointStreamingMessageRequest {
     get {
-      if case .checkpointStreamingMessage(let v)? = _storage._operation {return v}
+      if case .checkpointStreamingMessage(let v)? = operation {return v}
       return AppDaemonCheckpointStreamingMessageRequest()
     }
-    set {_uniqueStorage()._operation = .checkpointStreamingMessage(newValue)}
+    set {operation = .checkpointStreamingMessage(newValue)}
   }
 
   public var claimNextPersistedChatTurn: AppDaemonClaimNextPersistedChatTurnRequest {
     get {
-      if case .claimNextPersistedChatTurn(let v)? = _storage._operation {return v}
+      if case .claimNextPersistedChatTurn(let v)? = operation {return v}
       return AppDaemonClaimNextPersistedChatTurnRequest()
     }
-    set {_uniqueStorage()._operation = .claimNextPersistedChatTurn(newValue)}
+    set {operation = .claimNextPersistedChatTurn(newValue)}
   }
 
   public var createPage: AppDaemonCreatePageRequest {
     get {
-      if case .createPage(let v)? = _storage._operation {return v}
+      if case .createPage(let v)? = operation {return v}
       return AppDaemonCreatePageRequest()
     }
-    set {_uniqueStorage()._operation = .createPage(newValue)}
+    set {operation = .createPage(newValue)}
   }
 
   public var enqueuePersistedChatTurn: AppDaemonEnqueuePersistedChatTurnRequest {
     get {
-      if case .enqueuePersistedChatTurn(let v)? = _storage._operation {return v}
+      if case .enqueuePersistedChatTurn(let v)? = operation {return v}
       return AppDaemonEnqueuePersistedChatTurnRequest()
     }
-    set {_uniqueStorage()._operation = .enqueuePersistedChatTurn(newValue)}
+    set {operation = .enqueuePersistedChatTurn(newValue)}
   }
 
   public var finishPersistedChatTurn: AppDaemonFinishPersistedChatTurnRequest {
     get {
-      if case .finishPersistedChatTurn(let v)? = _storage._operation {return v}
+      if case .finishPersistedChatTurn(let v)? = operation {return v}
       return AppDaemonFinishPersistedChatTurnRequest()
     }
-    set {_uniqueStorage()._operation = .finishPersistedChatTurn(newValue)}
+    set {operation = .finishPersistedChatTurn(newValue)}
   }
 
   public var getWikiIndex: AppDaemonGetWikiIndexRequest {
     get {
-      if case .getWikiIndex(let v)? = _storage._operation {return v}
+      if case .getWikiIndex(let v)? = operation {return v}
       return AppDaemonGetWikiIndexRequest()
     }
-    set {_uniqueStorage()._operation = .getWikiIndex(newValue)}
+    set {operation = .getWikiIndex(newValue)}
   }
 
   public var getWikiStrategy: AppDaemonGetWikiStrategyRequest {
     get {
-      if case .getWikiStrategy(let v)? = _storage._operation {return v}
+      if case .getWikiStrategy(let v)? = operation {return v}
       return AppDaemonGetWikiStrategyRequest()
     }
-    set {_uniqueStorage()._operation = .getWikiStrategy(newValue)}
+    set {operation = .getWikiStrategy(newValue)}
   }
 
   public var missingChatEmbeddingWork: AppDaemonMissingChatEmbeddingWorkRequest {
     get {
-      if case .missingChatEmbeddingWork(let v)? = _storage._operation {return v}
+      if case .missingChatEmbeddingWork(let v)? = operation {return v}
       return AppDaemonMissingChatEmbeddingWorkRequest()
     }
-    set {_uniqueStorage()._operation = .missingChatEmbeddingWork(newValue)}
+    set {operation = .missingChatEmbeddingWork(newValue)}
   }
 
   public var missingPageEmbeddingWork: AppDaemonMissingPageEmbeddingWorkRequest {
     get {
-      if case .missingPageEmbeddingWork(let v)? = _storage._operation {return v}
+      if case .missingPageEmbeddingWork(let v)? = operation {return v}
       return AppDaemonMissingPageEmbeddingWorkRequest()
     }
-    set {_uniqueStorage()._operation = .missingPageEmbeddingWork(newValue)}
+    set {operation = .missingPageEmbeddingWork(newValue)}
   }
 
   public var missingSourceEmbeddingWork: AppDaemonMissingSourceEmbeddingWorkRequest {
     get {
-      if case .missingSourceEmbeddingWork(let v)? = _storage._operation {return v}
+      if case .missingSourceEmbeddingWork(let v)? = operation {return v}
       return AppDaemonMissingSourceEmbeddingWorkRequest()
     }
-    set {_uniqueStorage()._operation = .missingSourceEmbeddingWork(newValue)}
+    set {operation = .missingSourceEmbeddingWork(newValue)}
   }
 
   public var pageVersionBody: AppDaemonPageVersionBodyRequest {
     get {
-      if case .pageVersionBody(let v)? = _storage._operation {return v}
+      if case .pageVersionBody(let v)? = operation {return v}
       return AppDaemonPageVersionBodyRequest()
     }
-    set {_uniqueStorage()._operation = .pageVersionBody(newValue)}
+    set {operation = .pageVersionBody(newValue)}
   }
 
   public var processedMarkdownHead: AppDaemonProcessedMarkdownHeadRequest {
     get {
-      if case .processedMarkdownHead(let v)? = _storage._operation {return v}
+      if case .processedMarkdownHead(let v)? = operation {return v}
       return AppDaemonProcessedMarkdownHeadRequest()
     }
-    set {_uniqueStorage()._operation = .processedMarkdownHead(newValue)}
+    set {operation = .processedMarkdownHead(newValue)}
   }
 
   public var processedMarkdownVersion: AppDaemonProcessedMarkdownVersionRequest {
     get {
-      if case .processedMarkdownVersion(let v)? = _storage._operation {return v}
+      if case .processedMarkdownVersion(let v)? = operation {return v}
       return AppDaemonProcessedMarkdownVersionRequest()
     }
-    set {_uniqueStorage()._operation = .processedMarkdownVersion(newValue)}
+    set {operation = .processedMarkdownVersion(newValue)}
   }
 
   public var recordMarkdownExtraction: AppDaemonRecordMarkdownExtractionRequest {
     get {
-      if case .recordMarkdownExtraction(let v)? = _storage._operation {return v}
+      if case .recordMarkdownExtraction(let v)? = operation {return v}
       return AppDaemonRecordMarkdownExtractionRequest()
     }
-    set {_uniqueStorage()._operation = .recordMarkdownExtraction(newValue)}
+    set {operation = .recordMarkdownExtraction(newValue)}
   }
 
   public var saveWikiStrategy: AppDaemonSaveWikiStrategyRequest {
     get {
-      if case .saveWikiStrategy(let v)? = _storage._operation {return v}
+      if case .saveWikiStrategy(let v)? = operation {return v}
       return AppDaemonSaveWikiStrategyRequest()
     }
-    set {_uniqueStorage()._operation = .saveWikiStrategy(newValue)}
+    set {operation = .saveWikiStrategy(newValue)}
   }
 
   public var setWorkspaceIndexBody: AppDaemonSetWorkspaceIndexBodyRequest {
     get {
-      if case .setWorkspaceIndexBody(let v)? = _storage._operation {return v}
+      if case .setWorkspaceIndexBody(let v)? = operation {return v}
       return AppDaemonSetWorkspaceIndexBodyRequest()
     }
-    set {_uniqueStorage()._operation = .setWorkspaceIndexBody(newValue)}
+    set {operation = .setWorkspaceIndexBody(newValue)}
   }
 
   public var sourceContent: AppDaemonSourceContentRequest {
     get {
-      if case .sourceContent(let v)? = _storage._operation {return v}
+      if case .sourceContent(let v)? = operation {return v}
       return AppDaemonSourceContentRequest()
     }
-    set {_uniqueStorage()._operation = .sourceContent(newValue)}
+    set {operation = .sourceContent(newValue)}
   }
 
   public var storeChatChunks: AppDaemonStoreChatChunksRequest {
     get {
-      if case .storeChatChunks(let v)? = _storage._operation {return v}
+      if case .storeChatChunks(let v)? = operation {return v}
       return AppDaemonStoreChatChunksRequest()
     }
-    set {_uniqueStorage()._operation = .storeChatChunks(newValue)}
+    set {operation = .storeChatChunks(newValue)}
   }
 
   public var storePageChunks: AppDaemonStorePageChunksRequest {
     get {
-      if case .storePageChunks(let v)? = _storage._operation {return v}
+      if case .storePageChunks(let v)? = operation {return v}
       return AppDaemonStorePageChunksRequest()
     }
-    set {_uniqueStorage()._operation = .storePageChunks(newValue)}
+    set {operation = .storePageChunks(newValue)}
   }
 
   public var storeSourceChunks: AppDaemonStoreSourceChunksRequest {
     get {
-      if case .storeSourceChunks(let v)? = _storage._operation {return v}
+      if case .storeSourceChunks(let v)? = operation {return v}
       return AppDaemonStoreSourceChunksRequest()
     }
-    set {_uniqueStorage()._operation = .storeSourceChunks(newValue)}
+    set {operation = .storeSourceChunks(newValue)}
   }
 
   public var updatePage: AppDaemonUpdatePageRequest {
     get {
-      if case .updatePage(let v)? = _storage._operation {return v}
+      if case .updatePage(let v)? = operation {return v}
       return AppDaemonUpdatePageRequest()
     }
-    set {_uniqueStorage()._operation = .updatePage(newValue)}
+    set {operation = .updatePage(newValue)}
   }
 
   public var updateWikiIndex: AppDaemonUpdateWikiIndexRequest {
     get {
-      if case .updateWikiIndex(let v)? = _storage._operation {return v}
+      if case .updateWikiIndex(let v)? = operation {return v}
       return AppDaemonUpdateWikiIndexRequest()
     }
-    set {_uniqueStorage()._operation = .updateWikiIndex(newValue)}
+    set {operation = .updateWikiIndex(newValue)}
   }
 
   public var workspacePageBody: AppDaemonWorkspacePageBodyRequest {
     get {
-      if case .workspacePageBody(let v)? = _storage._operation {return v}
+      if case .workspacePageBody(let v)? = operation {return v}
       return AppDaemonWorkspacePageBodyRequest()
     }
-    set {_uniqueStorage()._operation = .workspacePageBody(newValue)}
+    set {operation = .workspacePageBody(newValue)}
   }
 
   public var workspaceWritePage: AppDaemonWorkspaceWritePageRequest {
     get {
-      if case .workspaceWritePage(let v)? = _storage._operation {return v}
+      if case .workspaceWritePage(let v)? = operation {return v}
       return AppDaemonWorkspaceWritePageRequest()
     }
-    set {_uniqueStorage()._operation = .workspaceWritePage(newValue)}
+    set {operation = .workspaceWritePage(newValue)}
   }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -13285,7 +13291,7 @@ public nonisolated struct AppDaemonStoreBlobRequest: @unchecked Sendable {
 
   public init() {}
 
-  fileprivate var _storage = _StorageClass.defaultInstance
+  fileprivate var _wikiID: AppDaemonWikiId? = nil
 }
 
 public nonisolated struct AppDaemonStoreBlobReply: Sendable {
@@ -19466,7 +19472,7 @@ nonisolated extension AppDaemonChatTranscriptCursor: SwiftProtobuf.Message, Swif
 
 nonisolated extension AppDaemonChatTurnUsageValues: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ChatTurnUsageValues"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}input_tokens\0\u{3}output_tokens\0\u{3}thought_tokens\0\u{3}cache_read_tokens\0\u{3}cache_write_tokens\0\u{1}cost\0\u{1}currency\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}input_tokens\0\u{3}output_tokens\0\u{3}thought_tokens\0\u{3}cache_read_tokens\0\u{3}cache_write_tokens\0\u{1}cost\0\u{1}currency\0\u{3}cost_decimal\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -19481,6 +19487,7 @@ nonisolated extension AppDaemonChatTurnUsageValues: SwiftProtobuf.Message, Swift
       case 5: try { try decoder.decodeSingularInt32Field(value: &self._cacheWriteTokens) }()
       case 6: try { try decoder.decodeSingularDoubleField(value: &self._cost) }()
       case 7: try { try decoder.decodeSingularStringField(value: &self._currency) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self._costDecimal) }()
       default: break
       }
     }
@@ -19512,6 +19519,9 @@ nonisolated extension AppDaemonChatTurnUsageValues: SwiftProtobuf.Message, Swift
     try { if let v = self._currency {
       try visitor.visitSingularStringField(value: v, fieldNumber: 7)
     } }()
+    try { if let v = self._costDecimal {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 8)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -19523,6 +19533,7 @@ nonisolated extension AppDaemonChatTurnUsageValues: SwiftProtobuf.Message, Swift
     if lhs._cacheWriteTokens != rhs._cacheWriteTokens {return false}
     if lhs._cost != rhs._cost {return false}
     if lhs._currency != rhs._currency {return false}
+    if lhs._costDecimal != rhs._costDecimal {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -34246,66 +34257,116 @@ nonisolated extension AppDaemonFinishPersistedChatTurnRequest: SwiftProtobuf.Mes
   public static let protoMessageName: String = _protobuf_package + ".FinishPersistedChatTurnRequest"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}turn_id\0\u{3}claim_id\0\u{1}state\0\u{3}terminal_message\0\u{3}finished_at\0\u{1}usage\0\u{1}stamp\0")
 
+  fileprivate class _StorageClass {
+    var _chatID: AppDaemonChatId? = nil
+    var _turnID: AppDaemonChatTurnId? = nil
+    var _claimID: AppDaemonChatTurnClaimId? = nil
+    var _state: AppDaemonChatTurnPersistenceState = .unspecified
+    var _terminalMessage: String? = nil
+    var _finishedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+    var _usage: AppDaemonChatTurnUsageValues? = nil
+    var _stamp: AppDaemonMutationStamp? = nil
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _chatID = source._chatID
+      _turnID = source._turnID
+      _claimID = source._claimID
+      _state = source._state
+      _terminalMessage = source._terminalMessage
+      _finishedAt = source._finishedAt
+      _usage = source._usage
+      _stamp = source._stamp
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularMessageField(value: &self._chatID) }()
-      case 2: try { try decoder.decodeSingularMessageField(value: &self._turnID) }()
-      case 3: try { try decoder.decodeSingularMessageField(value: &self._claimID) }()
-      case 4: try { try decoder.decodeSingularEnumField(value: &self.state) }()
-      case 5: try { try decoder.decodeSingularStringField(value: &self._terminalMessage) }()
-      case 6: try { try decoder.decodeSingularMessageField(value: &self._finishedAt) }()
-      case 7: try { try decoder.decodeSingularMessageField(value: &self._usage) }()
-      case 8: try { try decoder.decodeSingularMessageField(value: &self._stamp) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularMessageField(value: &_storage._chatID) }()
+        case 2: try { try decoder.decodeSingularMessageField(value: &_storage._turnID) }()
+        case 3: try { try decoder.decodeSingularMessageField(value: &_storage._claimID) }()
+        case 4: try { try decoder.decodeSingularEnumField(value: &_storage._state) }()
+        case 5: try { try decoder.decodeSingularStringField(value: &_storage._terminalMessage) }()
+        case 6: try { try decoder.decodeSingularMessageField(value: &_storage._finishedAt) }()
+        case 7: try { try decoder.decodeSingularMessageField(value: &_storage._usage) }()
+        case 8: try { try decoder.decodeSingularMessageField(value: &_storage._stamp) }()
+        default: break
+        }
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    try { if let v = self._chatID {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
-    } }()
-    try { if let v = self._turnID {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
-    } }()
-    try { if let v = self._claimID {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
-    } }()
-    if self.state != .unspecified {
-      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 4)
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      try { if let v = _storage._chatID {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+      } }()
+      try { if let v = _storage._turnID {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+      } }()
+      try { if let v = _storage._claimID {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+      } }()
+      if _storage._state != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._state, fieldNumber: 4)
+      }
+      try { if let v = _storage._terminalMessage {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 5)
+      } }()
+      try { if let v = _storage._finishedAt {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+      } }()
+      try { if let v = _storage._usage {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+      } }()
+      try { if let v = _storage._stamp {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+      } }()
     }
-    try { if let v = self._terminalMessage {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 5)
-    } }()
-    try { if let v = self._finishedAt {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
-    } }()
-    try { if let v = self._usage {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
-    } }()
-    try { if let v = self._stamp {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
-    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonFinishPersistedChatTurnRequest, rhs: AppDaemonFinishPersistedChatTurnRequest) -> Bool {
-    if lhs._chatID != rhs._chatID {return false}
-    if lhs._turnID != rhs._turnID {return false}
-    if lhs._claimID != rhs._claimID {return false}
-    if lhs.state != rhs.state {return false}
-    if lhs._terminalMessage != rhs._terminalMessage {return false}
-    if lhs._finishedAt != rhs._finishedAt {return false}
-    if lhs._usage != rhs._usage {return false}
-    if lhs._stamp != rhs._stamp {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._chatID != rhs_storage._chatID {return false}
+        if _storage._turnID != rhs_storage._turnID {return false}
+        if _storage._claimID != rhs_storage._claimID {return false}
+        if _storage._state != rhs_storage._state {return false}
+        if _storage._terminalMessage != rhs_storage._terminalMessage {return false}
+        if _storage._finishedAt != rhs_storage._finishedAt {return false}
+        if _storage._usage != rhs_storage._usage {return false}
+        if _storage._stamp != rhs_storage._stamp {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -35928,702 +35989,664 @@ nonisolated extension AppDaemonStoreBlobRequest: SwiftProtobuf.Message, SwiftPro
   public static let protoMessageName: String = _protobuf_package + ".StoreBlobRequest"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}add_snapshot_image\0\u{3}add_source\0\u{3}append_chat_messages\0\u{3}append_chat_transcript_items\0\u{3}append_content_version\0\u{3}append_derived_markdown\0\u{3}append_fetch_markdown\0\u{3}append_host_speech_transcript\0\u{3}append_installed_package_markdown\0\u{3}append_page_version\0\u{3}append_processed_markdown\0\u{3}append_user_processed_markdown\0\u{3}attach_acquired_bytes\0\u{3}checkpoint_streaming_message\0\u{3}claim_next_persisted_chat_turn\0\u{3}create_page\0\u{3}enqueue_persisted_chat_turn\0\u{3}finish_persisted_chat_turn\0\u{4}\u{2}get_wiki_index\0\u{3}get_wiki_strategy\0\u{3}missing_chat_embedding_work\0\u{3}missing_page_embedding_work\0\u{3}missing_source_embedding_work\0\u{3}page_version_body\0\u{3}processed_markdown_head\0\u{3}processed_markdown_version\0\u{3}record_markdown_extraction\0\u{3}save_wiki_strategy\0\u{3}set_workspace_index_body\0\u{3}source_content\0\u{3}store_chat_chunks\0\u{3}store_page_chunks\0\u{3}store_source_chunks\0\u{3}update_page\0\u{3}update_wiki_index\0\u{4}\u{2}workspace_page_body\0\u{3}workspace_write_page\0\u{3}wiki_id\0\u{c}\u{13}\u{1}\u{c}%\u{1}")
 
-  fileprivate class _StorageClass {
-    var _wikiID: AppDaemonWikiId? = nil
-    var _operation: AppDaemonStoreBlobRequest.OneOf_Operation?
-
-      // This property is used as the initial default value for new instances of the type.
-      // The type itself is protecting the reference to its storage via CoW semantics.
-      // This will force a copy to be made of this reference when the first mutation occurs;
-      // hence, it is safe to mark this as `nonisolated(unsafe)`.
-      static nonisolated(unsafe) let defaultInstance = _StorageClass()
-
-    private init() {}
-
-    init(copying source: _StorageClass) {
-      _wikiID = source._wikiID
-      _operation = source._operation
-    }
-  }
-
-  fileprivate mutating func _uniqueStorage() -> _StorageClass {
-    if !isKnownUniquelyReferenced(&_storage) {
-      _storage = _StorageClass(copying: _storage)
-    }
-    return _storage
-  }
-
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    _ = _uniqueStorage()
-    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
-      while let fieldNumber = try decoder.nextFieldNumber() {
-        // The use of inline closures is to circumvent an issue where the compiler
-        // allocates stack space for every case branch when no optimizations are
-        // enabled. https://github.com/apple/swift-protobuf/issues/1034
-        switch fieldNumber {
-        case 1: try {
-          var v: AppDaemonAddSnapshotImageRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .addSnapshotImage(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .addSnapshotImage(v)
-          }
-        }()
-        case 2: try {
-          var v: AppDaemonAddSourceRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .addSource(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .addSource(v)
-          }
-        }()
-        case 3: try {
-          var v: AppDaemonAppendChatMessagesRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .appendChatMessages(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .appendChatMessages(v)
-          }
-        }()
-        case 4: try {
-          var v: AppDaemonAppendChatTranscriptItemsRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .appendChatTranscriptItems(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .appendChatTranscriptItems(v)
-          }
-        }()
-        case 5: try {
-          var v: AppDaemonAppendContentVersionRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .appendContentVersion(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .appendContentVersion(v)
-          }
-        }()
-        case 6: try {
-          var v: AppDaemonAppendDerivedMarkdownRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .appendDerivedMarkdown(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .appendDerivedMarkdown(v)
-          }
-        }()
-        case 7: try {
-          var v: AppDaemonAppendFetchMarkdownRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .appendFetchMarkdown(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .appendFetchMarkdown(v)
-          }
-        }()
-        case 8: try {
-          var v: AppDaemonAppendHostSpeechTranscriptRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .appendHostSpeechTranscript(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .appendHostSpeechTranscript(v)
-          }
-        }()
-        case 9: try {
-          var v: AppDaemonAppendInstalledPackageMarkdownRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .appendInstalledPackageMarkdown(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .appendInstalledPackageMarkdown(v)
-          }
-        }()
-        case 10: try {
-          var v: AppDaemonAppendPageVersionRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .appendPageVersion(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .appendPageVersion(v)
-          }
-        }()
-        case 11: try {
-          var v: AppDaemonAppendProcessedMarkdownRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .appendProcessedMarkdown(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .appendProcessedMarkdown(v)
-          }
-        }()
-        case 12: try {
-          var v: AppDaemonAppendUserProcessedMarkdownRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .appendUserProcessedMarkdown(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .appendUserProcessedMarkdown(v)
-          }
-        }()
-        case 13: try {
-          var v: AppDaemonAttachAcquiredBytesRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .attachAcquiredBytes(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .attachAcquiredBytes(v)
-          }
-        }()
-        case 14: try {
-          var v: AppDaemonCheckpointStreamingMessageRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .checkpointStreamingMessage(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .checkpointStreamingMessage(v)
-          }
-        }()
-        case 15: try {
-          var v: AppDaemonClaimNextPersistedChatTurnRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .claimNextPersistedChatTurn(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .claimNextPersistedChatTurn(v)
-          }
-        }()
-        case 16: try {
-          var v: AppDaemonCreatePageRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .createPage(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .createPage(v)
-          }
-        }()
-        case 17: try {
-          var v: AppDaemonEnqueuePersistedChatTurnRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .enqueuePersistedChatTurn(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .enqueuePersistedChatTurn(v)
-          }
-        }()
-        case 18: try {
-          var v: AppDaemonFinishPersistedChatTurnRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .finishPersistedChatTurn(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .finishPersistedChatTurn(v)
-          }
-        }()
-        case 20: try {
-          var v: AppDaemonGetWikiIndexRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .getWikiIndex(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .getWikiIndex(v)
-          }
-        }()
-        case 21: try {
-          var v: AppDaemonGetWikiStrategyRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .getWikiStrategy(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .getWikiStrategy(v)
-          }
-        }()
-        case 22: try {
-          var v: AppDaemonMissingChatEmbeddingWorkRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .missingChatEmbeddingWork(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .missingChatEmbeddingWork(v)
-          }
-        }()
-        case 23: try {
-          var v: AppDaemonMissingPageEmbeddingWorkRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .missingPageEmbeddingWork(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .missingPageEmbeddingWork(v)
-          }
-        }()
-        case 24: try {
-          var v: AppDaemonMissingSourceEmbeddingWorkRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .missingSourceEmbeddingWork(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .missingSourceEmbeddingWork(v)
-          }
-        }()
-        case 25: try {
-          var v: AppDaemonPageVersionBodyRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .pageVersionBody(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .pageVersionBody(v)
-          }
-        }()
-        case 26: try {
-          var v: AppDaemonProcessedMarkdownHeadRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .processedMarkdownHead(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .processedMarkdownHead(v)
-          }
-        }()
-        case 27: try {
-          var v: AppDaemonProcessedMarkdownVersionRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .processedMarkdownVersion(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .processedMarkdownVersion(v)
-          }
-        }()
-        case 28: try {
-          var v: AppDaemonRecordMarkdownExtractionRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .recordMarkdownExtraction(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .recordMarkdownExtraction(v)
-          }
-        }()
-        case 29: try {
-          var v: AppDaemonSaveWikiStrategyRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .saveWikiStrategy(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .saveWikiStrategy(v)
-          }
-        }()
-        case 30: try {
-          var v: AppDaemonSetWorkspaceIndexBodyRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .setWorkspaceIndexBody(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .setWorkspaceIndexBody(v)
-          }
-        }()
-        case 31: try {
-          var v: AppDaemonSourceContentRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .sourceContent(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .sourceContent(v)
-          }
-        }()
-        case 32: try {
-          var v: AppDaemonStoreChatChunksRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .storeChatChunks(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .storeChatChunks(v)
-          }
-        }()
-        case 33: try {
-          var v: AppDaemonStorePageChunksRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .storePageChunks(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .storePageChunks(v)
-          }
-        }()
-        case 34: try {
-          var v: AppDaemonStoreSourceChunksRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .storeSourceChunks(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .storeSourceChunks(v)
-          }
-        }()
-        case 35: try {
-          var v: AppDaemonUpdatePageRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .updatePage(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .updatePage(v)
-          }
-        }()
-        case 36: try {
-          var v: AppDaemonUpdateWikiIndexRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .updateWikiIndex(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .updateWikiIndex(v)
-          }
-        }()
-        case 38: try {
-          var v: AppDaemonWorkspacePageBodyRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .workspacePageBody(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .workspacePageBody(v)
-          }
-        }()
-        case 39: try {
-          var v: AppDaemonWorkspaceWritePageRequest?
-          var hadOneofValue = false
-          if let current = _storage._operation {
-            hadOneofValue = true
-            if case .workspaceWritePage(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._operation = .workspaceWritePage(v)
-          }
-        }()
-        case 40: try { try decoder.decodeSingularMessageField(value: &_storage._wikiID) }()
-        default: break
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try {
+        var v: AppDaemonAddSnapshotImageRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .addSnapshotImage(let m) = current {v = m}
         }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .addSnapshotImage(v)
+        }
+      }()
+      case 2: try {
+        var v: AppDaemonAddSourceRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .addSource(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .addSource(v)
+        }
+      }()
+      case 3: try {
+        var v: AppDaemonAppendChatMessagesRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .appendChatMessages(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .appendChatMessages(v)
+        }
+      }()
+      case 4: try {
+        var v: AppDaemonAppendChatTranscriptItemsRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .appendChatTranscriptItems(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .appendChatTranscriptItems(v)
+        }
+      }()
+      case 5: try {
+        var v: AppDaemonAppendContentVersionRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .appendContentVersion(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .appendContentVersion(v)
+        }
+      }()
+      case 6: try {
+        var v: AppDaemonAppendDerivedMarkdownRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .appendDerivedMarkdown(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .appendDerivedMarkdown(v)
+        }
+      }()
+      case 7: try {
+        var v: AppDaemonAppendFetchMarkdownRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .appendFetchMarkdown(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .appendFetchMarkdown(v)
+        }
+      }()
+      case 8: try {
+        var v: AppDaemonAppendHostSpeechTranscriptRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .appendHostSpeechTranscript(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .appendHostSpeechTranscript(v)
+        }
+      }()
+      case 9: try {
+        var v: AppDaemonAppendInstalledPackageMarkdownRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .appendInstalledPackageMarkdown(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .appendInstalledPackageMarkdown(v)
+        }
+      }()
+      case 10: try {
+        var v: AppDaemonAppendPageVersionRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .appendPageVersion(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .appendPageVersion(v)
+        }
+      }()
+      case 11: try {
+        var v: AppDaemonAppendProcessedMarkdownRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .appendProcessedMarkdown(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .appendProcessedMarkdown(v)
+        }
+      }()
+      case 12: try {
+        var v: AppDaemonAppendUserProcessedMarkdownRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .appendUserProcessedMarkdown(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .appendUserProcessedMarkdown(v)
+        }
+      }()
+      case 13: try {
+        var v: AppDaemonAttachAcquiredBytesRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .attachAcquiredBytes(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .attachAcquiredBytes(v)
+        }
+      }()
+      case 14: try {
+        var v: AppDaemonCheckpointStreamingMessageRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .checkpointStreamingMessage(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .checkpointStreamingMessage(v)
+        }
+      }()
+      case 15: try {
+        var v: AppDaemonClaimNextPersistedChatTurnRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .claimNextPersistedChatTurn(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .claimNextPersistedChatTurn(v)
+        }
+      }()
+      case 16: try {
+        var v: AppDaemonCreatePageRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .createPage(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .createPage(v)
+        }
+      }()
+      case 17: try {
+        var v: AppDaemonEnqueuePersistedChatTurnRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .enqueuePersistedChatTurn(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .enqueuePersistedChatTurn(v)
+        }
+      }()
+      case 18: try {
+        var v: AppDaemonFinishPersistedChatTurnRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .finishPersistedChatTurn(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .finishPersistedChatTurn(v)
+        }
+      }()
+      case 20: try {
+        var v: AppDaemonGetWikiIndexRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .getWikiIndex(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .getWikiIndex(v)
+        }
+      }()
+      case 21: try {
+        var v: AppDaemonGetWikiStrategyRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .getWikiStrategy(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .getWikiStrategy(v)
+        }
+      }()
+      case 22: try {
+        var v: AppDaemonMissingChatEmbeddingWorkRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .missingChatEmbeddingWork(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .missingChatEmbeddingWork(v)
+        }
+      }()
+      case 23: try {
+        var v: AppDaemonMissingPageEmbeddingWorkRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .missingPageEmbeddingWork(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .missingPageEmbeddingWork(v)
+        }
+      }()
+      case 24: try {
+        var v: AppDaemonMissingSourceEmbeddingWorkRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .missingSourceEmbeddingWork(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .missingSourceEmbeddingWork(v)
+        }
+      }()
+      case 25: try {
+        var v: AppDaemonPageVersionBodyRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .pageVersionBody(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .pageVersionBody(v)
+        }
+      }()
+      case 26: try {
+        var v: AppDaemonProcessedMarkdownHeadRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .processedMarkdownHead(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .processedMarkdownHead(v)
+        }
+      }()
+      case 27: try {
+        var v: AppDaemonProcessedMarkdownVersionRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .processedMarkdownVersion(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .processedMarkdownVersion(v)
+        }
+      }()
+      case 28: try {
+        var v: AppDaemonRecordMarkdownExtractionRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .recordMarkdownExtraction(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .recordMarkdownExtraction(v)
+        }
+      }()
+      case 29: try {
+        var v: AppDaemonSaveWikiStrategyRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .saveWikiStrategy(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .saveWikiStrategy(v)
+        }
+      }()
+      case 30: try {
+        var v: AppDaemonSetWorkspaceIndexBodyRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .setWorkspaceIndexBody(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .setWorkspaceIndexBody(v)
+        }
+      }()
+      case 31: try {
+        var v: AppDaemonSourceContentRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .sourceContent(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .sourceContent(v)
+        }
+      }()
+      case 32: try {
+        var v: AppDaemonStoreChatChunksRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .storeChatChunks(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .storeChatChunks(v)
+        }
+      }()
+      case 33: try {
+        var v: AppDaemonStorePageChunksRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .storePageChunks(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .storePageChunks(v)
+        }
+      }()
+      case 34: try {
+        var v: AppDaemonStoreSourceChunksRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .storeSourceChunks(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .storeSourceChunks(v)
+        }
+      }()
+      case 35: try {
+        var v: AppDaemonUpdatePageRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .updatePage(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .updatePage(v)
+        }
+      }()
+      case 36: try {
+        var v: AppDaemonUpdateWikiIndexRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .updateWikiIndex(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .updateWikiIndex(v)
+        }
+      }()
+      case 38: try {
+        var v: AppDaemonWorkspacePageBodyRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .workspacePageBody(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .workspacePageBody(v)
+        }
+      }()
+      case 39: try {
+        var v: AppDaemonWorkspaceWritePageRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .workspaceWritePage(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .workspaceWritePage(v)
+        }
+      }()
+      case 40: try { try decoder.decodeSingularMessageField(value: &self._wikiID) }()
+      default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every if/case branch local when no optimizations
-      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-      // https://github.com/apple/swift-protobuf/issues/1182
-      switch _storage._operation {
-      case .addSnapshotImage?: try {
-        guard case .addSnapshotImage(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
-      }()
-      case .addSource?: try {
-        guard case .addSource(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
-      }()
-      case .appendChatMessages?: try {
-        guard case .appendChatMessages(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
-      }()
-      case .appendChatTranscriptItems?: try {
-        guard case .appendChatTranscriptItems(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
-      }()
-      case .appendContentVersion?: try {
-        guard case .appendContentVersion(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
-      }()
-      case .appendDerivedMarkdown?: try {
-        guard case .appendDerivedMarkdown(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
-      }()
-      case .appendFetchMarkdown?: try {
-        guard case .appendFetchMarkdown(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
-      }()
-      case .appendHostSpeechTranscript?: try {
-        guard case .appendHostSpeechTranscript(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
-      }()
-      case .appendInstalledPackageMarkdown?: try {
-        guard case .appendInstalledPackageMarkdown(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
-      }()
-      case .appendPageVersion?: try {
-        guard case .appendPageVersion(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
-      }()
-      case .appendProcessedMarkdown?: try {
-        guard case .appendProcessedMarkdown(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
-      }()
-      case .appendUserProcessedMarkdown?: try {
-        guard case .appendUserProcessedMarkdown(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
-      }()
-      case .attachAcquiredBytes?: try {
-        guard case .attachAcquiredBytes(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 13)
-      }()
-      case .checkpointStreamingMessage?: try {
-        guard case .checkpointStreamingMessage(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 14)
-      }()
-      case .claimNextPersistedChatTurn?: try {
-        guard case .claimNextPersistedChatTurn(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 15)
-      }()
-      case .createPage?: try {
-        guard case .createPage(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 16)
-      }()
-      case .enqueuePersistedChatTurn?: try {
-        guard case .enqueuePersistedChatTurn(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
-      }()
-      case .finishPersistedChatTurn?: try {
-        guard case .finishPersistedChatTurn(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
-      }()
-      case .getWikiIndex?: try {
-        guard case .getWikiIndex(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 20)
-      }()
-      case .getWikiStrategy?: try {
-        guard case .getWikiStrategy(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 21)
-      }()
-      case .missingChatEmbeddingWork?: try {
-        guard case .missingChatEmbeddingWork(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 22)
-      }()
-      case .missingPageEmbeddingWork?: try {
-        guard case .missingPageEmbeddingWork(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 23)
-      }()
-      case .missingSourceEmbeddingWork?: try {
-        guard case .missingSourceEmbeddingWork(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 24)
-      }()
-      case .pageVersionBody?: try {
-        guard case .pageVersionBody(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 25)
-      }()
-      case .processedMarkdownHead?: try {
-        guard case .processedMarkdownHead(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 26)
-      }()
-      case .processedMarkdownVersion?: try {
-        guard case .processedMarkdownVersion(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 27)
-      }()
-      case .recordMarkdownExtraction?: try {
-        guard case .recordMarkdownExtraction(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 28)
-      }()
-      case .saveWikiStrategy?: try {
-        guard case .saveWikiStrategy(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 29)
-      }()
-      case .setWorkspaceIndexBody?: try {
-        guard case .setWorkspaceIndexBody(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 30)
-      }()
-      case .sourceContent?: try {
-        guard case .sourceContent(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 31)
-      }()
-      case .storeChatChunks?: try {
-        guard case .storeChatChunks(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 32)
-      }()
-      case .storePageChunks?: try {
-        guard case .storePageChunks(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 33)
-      }()
-      case .storeSourceChunks?: try {
-        guard case .storeSourceChunks(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 34)
-      }()
-      case .updatePage?: try {
-        guard case .updatePage(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 35)
-      }()
-      case .updateWikiIndex?: try {
-        guard case .updateWikiIndex(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 36)
-      }()
-      case .workspacePageBody?: try {
-        guard case .workspacePageBody(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 38)
-      }()
-      case .workspaceWritePage?: try {
-        guard case .workspaceWritePage(let v)? = _storage._operation else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 39)
-      }()
-      case nil: break
-      }
-      try { if let v = _storage._wikiID {
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 40)
-      } }()
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    switch self.operation {
+    case .addSnapshotImage?: try {
+      guard case .addSnapshotImage(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    }()
+    case .addSource?: try {
+      guard case .addSource(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    }()
+    case .appendChatMessages?: try {
+      guard case .appendChatMessages(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    }()
+    case .appendChatTranscriptItems?: try {
+      guard case .appendChatTranscriptItems(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    }()
+    case .appendContentVersion?: try {
+      guard case .appendContentVersion(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    }()
+    case .appendDerivedMarkdown?: try {
+      guard case .appendDerivedMarkdown(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+    }()
+    case .appendFetchMarkdown?: try {
+      guard case .appendFetchMarkdown(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    }()
+    case .appendHostSpeechTranscript?: try {
+      guard case .appendHostSpeechTranscript(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+    }()
+    case .appendInstalledPackageMarkdown?: try {
+      guard case .appendInstalledPackageMarkdown(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+    }()
+    case .appendPageVersion?: try {
+      guard case .appendPageVersion(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+    }()
+    case .appendProcessedMarkdown?: try {
+      guard case .appendProcessedMarkdown(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
+    }()
+    case .appendUserProcessedMarkdown?: try {
+      guard case .appendUserProcessedMarkdown(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
+    }()
+    case .attachAcquiredBytes?: try {
+      guard case .attachAcquiredBytes(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 13)
+    }()
+    case .checkpointStreamingMessage?: try {
+      guard case .checkpointStreamingMessage(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 14)
+    }()
+    case .claimNextPersistedChatTurn?: try {
+      guard case .claimNextPersistedChatTurn(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 15)
+    }()
+    case .createPage?: try {
+      guard case .createPage(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 16)
+    }()
+    case .enqueuePersistedChatTurn?: try {
+      guard case .enqueuePersistedChatTurn(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
+    }()
+    case .finishPersistedChatTurn?: try {
+      guard case .finishPersistedChatTurn(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
+    }()
+    case .getWikiIndex?: try {
+      guard case .getWikiIndex(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 20)
+    }()
+    case .getWikiStrategy?: try {
+      guard case .getWikiStrategy(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 21)
+    }()
+    case .missingChatEmbeddingWork?: try {
+      guard case .missingChatEmbeddingWork(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 22)
+    }()
+    case .missingPageEmbeddingWork?: try {
+      guard case .missingPageEmbeddingWork(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 23)
+    }()
+    case .missingSourceEmbeddingWork?: try {
+      guard case .missingSourceEmbeddingWork(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 24)
+    }()
+    case .pageVersionBody?: try {
+      guard case .pageVersionBody(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 25)
+    }()
+    case .processedMarkdownHead?: try {
+      guard case .processedMarkdownHead(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 26)
+    }()
+    case .processedMarkdownVersion?: try {
+      guard case .processedMarkdownVersion(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 27)
+    }()
+    case .recordMarkdownExtraction?: try {
+      guard case .recordMarkdownExtraction(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 28)
+    }()
+    case .saveWikiStrategy?: try {
+      guard case .saveWikiStrategy(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 29)
+    }()
+    case .setWorkspaceIndexBody?: try {
+      guard case .setWorkspaceIndexBody(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 30)
+    }()
+    case .sourceContent?: try {
+      guard case .sourceContent(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 31)
+    }()
+    case .storeChatChunks?: try {
+      guard case .storeChatChunks(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 32)
+    }()
+    case .storePageChunks?: try {
+      guard case .storePageChunks(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 33)
+    }()
+    case .storeSourceChunks?: try {
+      guard case .storeSourceChunks(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 34)
+    }()
+    case .updatePage?: try {
+      guard case .updatePage(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 35)
+    }()
+    case .updateWikiIndex?: try {
+      guard case .updateWikiIndex(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 36)
+    }()
+    case .workspacePageBody?: try {
+      guard case .workspacePageBody(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 38)
+    }()
+    case .workspaceWritePage?: try {
+      guard case .workspaceWritePage(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 39)
+    }()
+    case nil: break
     }
+    try { if let v = self._wikiID {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 40)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonStoreBlobRequest, rhs: AppDaemonStoreBlobRequest) -> Bool {
-    if lhs._storage !== rhs._storage {
-      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
-        let _storage = _args.0
-        let rhs_storage = _args.1
-        if _storage._wikiID != rhs_storage._wikiID {return false}
-        if _storage._operation != rhs_storage._operation {return false}
-        return true
-      }
-      if !storagesAreEqual {return false}
-    }
+    if lhs._wikiID != rhs._wikiID {return false}
+    if lhs.operation != rhs.operation {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
