@@ -48,6 +48,10 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         /// The whole-database change token; token is absent when unavailable.
         public var getStoreChangeToken: @Sendable (AppDaemonWikiId) async throws -> AppDaemonGetStoreChangeTokenReply
 
+        public var getPage: @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetPageRequest) async throws -> AppDaemonGetPageReply
+        public var listPages: @Sendable (DaemonSessionStore.SessionContext, AppDaemonListPagesRequest) async throws -> AppDaemonListPagesReply
+        public var upsertPage: @Sendable (DaemonSessionStore.SessionContext, AppDaemonUpsertPageRequest) async throws -> AppDaemonUpsertPageReply
+
         /// Dispatch a typed store Small-family operation through the executor seam.
         public var storeSmall: @Sendable (DaemonSessionStore.SessionContext, AppDaemonStoreSmallRequest) async throws -> AppDaemonStoreSmallReply
         /// Dispatch a typed store List-family operation through the executor seam.
@@ -89,6 +93,15 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             getStoreChangeToken: @escaping @Sendable (AppDaemonWikiId) async throws -> AppDaemonGetStoreChangeTokenReply = { _ in
                 throw AppDaemonFailure(code: .unavailable, message: "getStoreChangeToken not wired")
             },
+            getPage: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetPageRequest) async throws -> AppDaemonGetPageReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "GetPage not wired")
+            },
+            listPages: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonListPagesRequest) async throws -> AppDaemonListPagesReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "ListPages not wired")
+            },
+            upsertPage: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonUpsertPageRequest) async throws -> AppDaemonUpsertPageReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "UpsertPage not wired")
+            },
             storeSmall: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonStoreSmallRequest) async throws -> AppDaemonStoreSmallReply = { _, _ in
                 throw AppDaemonFailure(code: .unavailable, message: "storeSmall not wired")
             },
@@ -128,6 +141,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             self.openStore = openStore
             self.closeStore = closeStore
             self.getStoreChangeToken = getStoreChangeToken
+            self.getPage = getPage
+            self.listPages = listPages
+            self.upsertPage = upsertPage
             self.storeSmall = storeSmall
             self.storeList = storeList
             self.storeBlob = storeBlob
@@ -402,8 +418,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonGetPageReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("GetPage")
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.getPage(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
         }
     }
 
@@ -412,8 +429,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonListPagesReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("ListPages")
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.listPages(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
         }
     }
 
@@ -422,8 +440,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonUpsertPageReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("UpsertPage")
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.upsertPage(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
         }
     }
 

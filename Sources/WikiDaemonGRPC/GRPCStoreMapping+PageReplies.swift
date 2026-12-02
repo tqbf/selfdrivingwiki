@@ -1,0 +1,73 @@
+#if os(macOS)
+import Foundation
+import SwiftProtobuf
+import WikiDaemonContract
+import WikiDaemonGRPCContract
+
+extension GRPCStoreMapping {
+    public static func getPageReply(
+        _ result: Data, readBody: (DaemonPayloadHandle) throws -> Data
+    ) throws -> AppDaemonGetPageReply {
+        let dto: DaemonGetPageReply
+        do {
+            dto = try JSONDecoder().decode(DaemonGetPageReply.self, from: result)
+        } catch {
+            throw AppDaemonFailure(code: .storeUnexpected, message: "Could not decode GetPage reply")
+        }
+        let bytes = try readBody(dto.body)
+        guard bytes.count == dto.bodyByteCount, let body = String(data: bytes, encoding: .utf8) else {
+            throw AppDaemonFailure(code: .storeUnexpected, message: "Invalid staged page body")
+        }
+        return .with {
+            $0.page = .with {
+                $0.pageID.value = dto.page.id
+                $0.title = dto.page.title
+                $0.body = body
+                $0.createdAt = Google_Protobuf_Timestamp(date: dto.page.createdAt)
+                $0.updatedAt = Google_Protobuf_Timestamp(date: dto.page.updatedAt)
+            }
+        }
+    }
+
+    public static func listPagesReply(_ result: Data) throws -> AppDaemonListPagesReply {
+        let dto: DaemonListPagesReply
+        do {
+            dto = try JSONDecoder().decode(DaemonListPagesReply.self, from: result)
+        } catch {
+            throw AppDaemonFailure(code: .storeUnexpected, message: "Could not decode ListPages reply")
+        }
+        return .with {
+            $0.pages = dto.pages.map { page in
+                .with {
+                    $0.pageID.value = page.id
+                    $0.title = page.title
+                    $0.updatedAt = Google_Protobuf_Timestamp(date: page.updatedAt)
+                }
+            }
+            if let token = dto.cursor.pageToken { $0.nextPageToken = token }
+        }
+    }
+
+    public static func upsertPageReply(_ result: Data) throws -> AppDaemonUpsertPageReply {
+        let dto: DaemonUpsertPageReply
+        do {
+            dto = try JSONDecoder().decode(DaemonUpsertPageReply.self, from: result)
+        } catch {
+            throw AppDaemonFailure(code: .storeUnexpected, message: "Could not decode UpsertPage reply")
+        }
+        return .with {
+            $0.pageID.value = dto.result.id
+            $0.outcome = .with {
+                $0.stamp.requestID = Data(dto.outcome.stamp.requestID.utf8)
+                $0.stamp.expectedEpoch = dto.outcome.stamp.expectedEpoch
+                switch dto.outcome.status {
+                case .committed: $0.status = .committed
+                case .joined: $0.status = .joined
+                case .outcomeUnknown: $0.status = .outcomeUnknown
+                }
+            }
+            // The executor returns the committed identity, not a page snapshot.
+        }
+    }
+}
+#endif

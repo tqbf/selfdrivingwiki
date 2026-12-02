@@ -237,6 +237,10 @@ struct PageVersionTests {
 
     @Test func sameActorSavesCoalesceIntoOneVersion() async throws {
         let store = try tempStore()
+        // The real 5s window is wall-clock dependent; a loaded runner can
+        // straddle it and turn this deterministic test into a flake. Widen
+        // the window for this store instance so coalescing always applies.
+        store.amendCoalescingWindow = 3600
         let page = try await store.createPage(title: "Amend Page")
 
         // First versioned save (with actor identity).

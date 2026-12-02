@@ -13080,7 +13080,10 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
 
     /// Coalescing window for autosave amend (Phase 4). Same-actor saves within
     /// this window amend the head version in place instead of appending.
-    private static let amendCoalescingWindow: TimeInterval = 5.0
+    /// Default same-actor amend window. Tests widen the instance property to
+    /// remove the wall-clock race; production always uses the default.
+    static let defaultAmendCoalescingWindow: TimeInterval = 5.0
+    var amendCoalescingWindow: TimeInterval = GRDBWikiStore.defaultAmendCoalescingWindow
 
     /// Attempt to amend the head page version in place instead of appending.
     /// Returns the (unchanged) version id if amend succeeded, or nil to fall
@@ -13139,7 +13142,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             arguments: [head.rawValue]
         ) else { return nil }
         let elapsed = nowTS - savedAt
-        guard elapsed >= 0 && elapsed <= Self.amendCoalescingWindow else { return nil }
+        guard elapsed >= 0 && elapsed <= amendCoalescingWindow else { return nil }
 
         // 3. Head has no children.
         let childCount = try Int.fetchOne(

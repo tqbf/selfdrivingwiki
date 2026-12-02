@@ -3533,8 +3533,8 @@ final class DaemonPayloadStagingStore: @unchecked Sendable {
     /// declared byte count + SHA-256 against the stored bytes, then REMOVES
     /// the entry so the same handle can never execute twice — the blob
     /// family's materialization contract. Download handles (minted by
-    /// ``commitCompleteBytes``) are read through `payloadRead` and never
-    /// flow through here.
+    /// ``commitCompleteBytes``) may be consumed exactly once by `GetPage` as a
+    /// staged body read. Upload handles still flow through mutation consumption.
     func consume(matching handle: DaemonPayloadHandle) throws -> Data {
         let now = clock()
         return try state.sync {

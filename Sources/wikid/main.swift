@@ -1095,6 +1095,50 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     }
                     return AppDaemonGetStoreChangeTokenReply()
                 },
+                getPage: { session, request in
+                    let (wikiID, payload) = try GRPCStoreMapping.getPageRequest(request)
+                    let result: Data
+                    do {
+                        result = try await grpcStoreResult(
+                            daemon, session: session, wikiID: wikiID,
+                            operation: DaemonStoreOperation.getPage.rawValue, payload: payload)
+                    } catch let failure as AppDaemonFailure where failure.code == .pageNotFound {
+                        return AppDaemonGetPageReply()
+                    }
+                    let staging = daemon.storeCommandExecutor().payloadStaging
+                    return try GRPCStoreMapping.getPageReply(result) { handle in
+                        do {
+                            _ = try staging.resolve(id: handle.id, connectionID: session.connectionID)
+                            return try staging.consume(matching: handle)
+                        } catch let error as DaemonStoreError {
+                            throw AppDaemonFailure(
+                                code: .storeUnexpected,
+                                message: "Could not read staged page body: \(error.localizedDescription)")
+                        }
+                    }
+                },
+                listPages: { session, request in
+                    let (wikiID, payload) = try GRPCStoreMapping.listPagesRequest(request)
+                    let result = try await grpcStoreResult(
+                        daemon, session: session, wikiID: wikiID,
+                        operation: DaemonStoreOperation.listPages.rawValue, payload: payload)
+                    return try GRPCStoreMapping.listPagesReply(result)
+                },
+                upsertPage: { session, request in
+                    let staging = daemon.storeCommandExecutor().payloadStaging
+                    // The dedicated request has no client stamp. This stamp
+                    // identifies one invocation, not a retry across RPCs.
+                    let (wikiID, stamp, payload) = try GRPCStoreMapping.upsertPageRequest(
+                        request, requestID: ULID.generate(), epoch: daemon.daemonEpoch
+                    ) { bytes in
+                        let handle = staging.commitCompleteBytes(bytes, connectionID: session.connectionID)
+                        return try staging.resolve(id: handle.id, connectionID: session.connectionID)
+                    }
+                    let result = try await grpcStoreResult(
+                        daemon, session: session, wikiID: wikiID,
+                        operation: DaemonStoreOperation.upsertPage.rawValue, stamp: stamp, payload: payload)
+                    return try GRPCStoreMapping.upsertPageReply(result)
+                },
                 storeSmall: { session, request in
                     guard let arm = request.operation else {
                         throw AppDaemonFailure(
