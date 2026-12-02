@@ -253,7 +253,7 @@ extension GRPCStoreMapping {
         }
     }
 
-    private static func isCanonicalMutationRequestID(_ value: String) -> Bool {
+    static func isCanonicalMutationRequestID(_ value: String) -> Bool {
         let bytes = Array(value.utf8)
         guard bytes.count == 26, bytes[0] <= UInt8(ascii: "7") else { return false }
         let alphabet = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ".utf8)

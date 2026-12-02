@@ -58,11 +58,17 @@ install_tool() {
   local archive="$downloads/$(basename "$url")"
   if [ ! -f "$archive" ]; then
     log "downloading $name" >&2
-    curl -sSL -o "$archive" "$url" || fail "download failed: $url"
+    # -f turns HTTP errors (CDN 429/5xx pages) into failures instead of
+    # saved error pages that only the digest gate would catch; retries
+    # absorb transient runner-network blips.
+    curl -fSL --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 15 -o "$archive" "$url" || fail "download failed: $url"
   fi
   local actual
   actual="$(sha256_of "$archive")"
   if [ "$actual" != "$digest" ]; then
+    # Discard the mismatched bytes so a rerun fetches fresh instead of
+    # re-verifying the same corrupt file forever.
+    rm -f "$archive"
     fail "$name digest mismatch: expected $digest, got $actual"
   fi
   log "verified $name (sha256 ok)" >&2

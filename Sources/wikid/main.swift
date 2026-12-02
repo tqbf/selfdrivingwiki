@@ -22,6 +22,51 @@ import WikiFSEngine
 let WikiDaemonServiceName = WikiIdentifiers.daemonServiceID
 
 #if os(macOS)
+#if canImport(WikiDaemonGRPC)
+private func grpcStoreResult(
+    _ daemon: WikiDaemon,
+    session: DaemonSessionStore.SessionContext,
+    wikiID: String = "",
+    operation: String,
+    stamp: DaemonMutationStamp? = nil,
+    payload: Data? = nil
+) async throws -> Data {
+    let envelope = try GRPCStoreMapping.storeEnvelope(
+        wikiID: wikiID, operation: operation, stamp: stamp, payload: payload)
+    let reply = await daemon.storeOperationData(
+        wikiID: wikiID, request: envelope, connectionID: session.connectionID)
+    let domainReply = try JSONDecoder().decode(DaemonDomainReply.self, from: reply)
+    guard let storeReply = domainReply.payload else {
+        throw AppDaemonFailure(
+            code: .storeUnexpected,
+            message: domainReply.error?.message ?? "store domain reply carried no payload")
+    }
+    return try GRPCStoreMapping.decodedResult(from: storeReply)
+}
+
+func grpcBeginPayloadUpload(
+    _ daemon: WikiDaemon, session: DaemonSessionStore.SessionContext,
+    request: AppDaemonBeginPayloadUploadRequest
+) async throws -> AppDaemonBeginPayloadUploadReply {
+    let wikiID = try GRPCStoreMapping.stagingWikiID(request.wikiID, present: request.hasWikiID)
+    let result = try await grpcStoreResult(
+        daemon, session: session, wikiID: wikiID, operation: DaemonStoreOperation.payloadBegin.rawValue,
+        payload: GRPCStoreMapping.stagingRequest(request))
+    return try GRPCStoreMapping.beginPayloadUploadReply(result)
+}
+
+func grpcStoreMutation(
+    _ daemon: WikiDaemon, session: DaemonSessionStore.SessionContext,
+    request: AppDaemonStoreMutationRequest
+) async throws -> AppDaemonStoreMutationReply {
+    let (operation, stamp, payload) = try GRPCStoreMapping.mutationRequest(from: request)
+    let result = try await grpcStoreResult(
+        daemon, session: session, wikiID: request.wikiID.value, operation: operation,
+        stamp: stamp, payload: payload)
+    let replyArm = try GRPCStoreMapping.mutationReply(operation: operation, resultJSON: result)
+    return AppDaemonStoreMutationReply.with { $0.operation = replyArm }
+}
+#endif
 
 // MARK: - XPC listener delegate
 
@@ -962,12 +1007,33 @@ case .ready:
     // is loud but NOT fatal: the daemon keeps serving XPC and admission
     // answers the versioned unavailable reply.
     do {
-        let grpcCoordinator = try DaemonGRPCAdmissionCoordinator(
-            containerDirectory: containerDirectory,
-            listWikisHandler: { [daemon] in
-                try GRPCRegistryMapping.listWikisReply(fromJSON: daemon.listWikis())
-            },
-            registryMutations: .init(
+        let grpcCoordinator = try makeGRPCAdmissionCoordinator(daemon: daemon, containerDirectory: containerDirectory)
+        daemon.installGRPCAdmissionCoordinator(grpcCoordinator)
+        DebugLog.store("wikid: gRPC listener installed, serving first-slice surface")
+    } catch {
+        DebugLog.store(
+            "wikid: gRPC listener NOT installed (admission answers unavailable): \(error)")
+    }
+    #endif
+case .failed:
+    Darwin.exit(EXIT_FAILURE)
+case .booting:
+    DebugLog.store("wikid: daemon boot timed out after 60s; exiting")
+    Darwin.exit(EXIT_FAILURE)
+}
+
+#if canImport(WikiDaemonGRPC)
+private func makeGRPCAdmissionCoordinator(
+    daemon: WikiDaemon, containerDirectory: URL
+) throws -> DaemonGRPCAdmissionCoordinator {
+    try DaemonGRPCAdmissionCoordinator(
+        containerDirectory: containerDirectory,
+        listWikisHandler: { try GRPCRegistryMapping.listWikisReply(fromJSON: daemon.listWikis()) },
+        registryMutations: makeGRPCStoreHandlers(daemon: daemon))
+}
+
+func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handlers {
+            .init(
                 createWiki: { name in
                     let data = await daemon.createWikiOverSocket(name: name)
                     guard let data else {
@@ -1036,12 +1102,8 @@ case .ready:
                     }
                     let wikiID = request.wikiID.value
                     let (operation, payload) = try GRPCStoreMapping.smallRequest(from: arm)
-                    let envelope = try GRPCStoreMapping.storeEnvelope(
-                        wikiID: wikiID, operation: operation, stamp: nil, payload: payload)
-                    let replyData = await daemon.storeOperationData(
-                        wikiID: wikiID, request: envelope,
-                        connectionID: session.connectionID)
-                    let resultJSON = try GRPCStoreMapping.decodedResult(from: replyData)
+                    let resultJSON = try await grpcStoreResult(
+                        daemon, session: session, wikiID: wikiID, operation: operation, payload: payload)
                     let replyArm = try GRPCStoreMapping.smallReply(
                         operation: operation, resultJSON: resultJSON)
                     return AppDaemonStoreSmallReply.with {
@@ -1052,12 +1114,8 @@ case .ready:
                 storeList: { session, request in
                     let wikiID = request.wikiID.value
                     let (operation, payload) = try GRPCStoreMapping.listRequest(from: request)
-                    let envelope = try GRPCStoreMapping.storeEnvelope(
-                        wikiID: wikiID, operation: operation, stamp: nil, payload: payload)
-                    let replyData = await daemon.storeOperationData(
-                        wikiID: wikiID, request: envelope,
-                        connectionID: session.connectionID)
-                    let resultJSON = try GRPCStoreMapping.decodedResult(from: replyData)
+                    let resultJSON = try await grpcStoreResult(
+                        daemon, session: session, wikiID: wikiID, operation: operation, payload: payload)
                     let replyArm = try GRPCStoreMapping.listReply(
                         operation: operation, resultJSON: resultJSON)
                     return AppDaemonStoreListReply.with {
@@ -1081,12 +1139,8 @@ case .ready:
                             id: String(decoding: refID, as: UTF8.self),
                             connectionID: session.connectionID)
                     }
-                    let envelope = try GRPCStoreMapping.storeEnvelope(
-                        wikiID: wikiID, operation: operation, stamp: nil, payload: payload)
-                    let replyData = await daemon.storeOperationData(
-                        wikiID: wikiID, request: envelope,
-                        connectionID: session.connectionID)
-                    let resultJSON = try GRPCStoreMapping.decodedResult(from: replyData)
+                    let resultJSON = try await grpcStoreResult(
+                        daemon, session: session, wikiID: wikiID, operation: operation, payload: payload)
                     let replyArm = try GRPCStoreMapping.blobReply(
                         operation: operation, resultJSON: resultJSON)
                     return AppDaemonStoreBlobReply.with {
@@ -1095,33 +1149,51 @@ case .ready:
                     }
                 },
                 storeMutation: { session, request in
-                    let wikiID = request.wikiID.value
-                    let (operation, stamp, payload) = try GRPCStoreMapping.mutationRequest(from: request)
-                    let envelope = try GRPCStoreMapping.storeEnvelope(
-                        wikiID: wikiID, operation: operation, stamp: stamp, payload: payload)
-                    let replyData = await daemon.storeOperationData(
-                        wikiID: wikiID, request: envelope,
-                        connectionID: session.connectionID)
-                    let resultJSON = try GRPCStoreMapping.decodedResult(from: replyData)
-                    let replyArm = try GRPCStoreMapping.mutationReply(
-                        operation: operation, resultJSON: resultJSON)
-                    return AppDaemonStoreMutationReply.with {
-                        $0.operation = replyArm
-                    }
-                }))
-        daemon.installGRPCAdmissionCoordinator(grpcCoordinator)
-        DebugLog.store("wikid: gRPC listener installed, serving first-slice surface")
-    } catch {
-        DebugLog.store(
-            "wikid: gRPC listener NOT installed (admission answers unavailable): \(error)")
-    }
-    #endif
-case .failed:
-    Darwin.exit(EXIT_FAILURE)
-case .booting:
-    DebugLog.store("wikid: daemon boot timed out after 60s; exiting")
-    Darwin.exit(EXIT_FAILURE)
+                    try await grpcStoreMutation(daemon, session: session, request: request)
+                },
+                beginPayloadUpload: { session, request in
+                    try await grpcBeginPayloadUpload(daemon, session: session, request: request)
+                },
+                // Chunk, commit, and read deliberately use the empty wiki ID:
+                // the executor routes them by staging ID, not by wiki.
+                appendPayloadChunk: { session, request in
+                    _ = try await grpcStoreResult(
+                        daemon, session: session, operation: DaemonStoreOperation.payloadChunk.rawValue,
+                        payload: GRPCStoreMapping.stagingRequest(request))
+                    return AppDaemonAppendPayloadChunkReply()
+                },
+                commitPayloadUpload: { session, request in
+                    let result = try await grpcStoreResult(
+                        daemon, session: session, operation: DaemonStoreOperation.payloadCommit.rawValue,
+                        payload: GRPCStoreMapping.stagingRequest(request))
+                    return try GRPCStoreMapping.commitPayloadUploadReply(result)
+                },
+                readPayloadChunk: { session, request in
+                    let read = try GRPCStoreMapping.stagingRequest(request)
+                    _ = try daemon.storeCommandExecutor().payloadStaging.resolve(
+                        id: read.handleID, connectionID: session.connectionID)
+                    let result = try await grpcStoreResult(
+                        daemon, session: session, operation: DaemonStoreOperation.payloadRead.rawValue,
+                        payload: JSONEncoder().encode(read))
+                    return try GRPCStoreMapping.readPayloadChunkReply(result)
+                },
+                resolveStoreOutcome: { session, request in
+                    let resolve = try GRPCStoreMapping.resolveOutcomeRequest(request)
+                    let result = try await grpcStoreResult(
+                        daemon, session: session, wikiID: resolve.wikiID,
+                        operation: DaemonStoreOperation.resolveOutcome.rawValue,
+                        payload: JSONEncoder().encode(resolve))
+                    return try GRPCStoreMapping.resolveStoreOutcomeReply(result)
+                },
+                getStoreSessionBootstrap: { session, request in
+                    let wikiID = try GRPCStoreMapping.stagingWikiID(request.wikiID, present: request.hasWikiID)
+                    let result = try await grpcStoreResult(
+                        daemon, session: session, wikiID: wikiID,
+                        operation: DaemonStoreOperation.sessionBootstrap.rawValue)
+                    return try GRPCStoreMapping.storeSessionBootstrapReply(result)
+                })
 }
+#endif
 
 // Emit the startup log AFTER boot succeeded and immediately BEFORE resume() —
 // `resume()` on a service listener never returns (it hands control to the
