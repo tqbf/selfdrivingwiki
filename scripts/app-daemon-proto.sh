@@ -76,8 +76,8 @@ install_tool() {
 }
 
 build_from_source() {
-  # build_from_source <archive> <product> <binary-name>
-  local archive="$1" product="$2" binary="$3"
+  # build_from_source <archive> <product> <binary-name> [pin-verify-version]
+  local archive="$1" product="$2" binary="$3" pin_verify="${4:-}"
   if [ -x "$TOOLS_DIR/bin/$binary" ]; then return 0; fi
   mkdir -p "$TOOLS_DIR/src"
   # Locate (or extract) the checkout that declares this product. GitHub
@@ -93,8 +93,52 @@ build_from_source() {
   fi
   [ -n "$src" ] || fail "cannot locate a checked-out source for $product"
   log "building $binary from pinned source in $src (this takes a minute)"
+  # Pin transitive dependencies to the versions proven to build in this
+  # repo (swift-protobuf 1.42.0 requires a newer macOS deployment target
+  # than this pinned plugin build uses). Written fresh each run; verified
+  # post-build below.
+  if [ -n "$pin_verify" ]; then
+    cat > "$src/Package.resolved" <<PINS
+{
+  "pins" : [
+    {
+      "identity" : "grpc-swift-2",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/grpc/grpc-swift-2.git",
+      "state" : {
+        "revision" : "e31eb485c4575e0dbed3d1925e24084f755ac6e8",
+        "version" : "2.4.4"
+      }
+    },
+    {
+      "identity" : "swift-collections",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-collections.git",
+      "state" : {
+        "revision" : "88754449ab766a739610b660e117762115fabc9c",
+        "version" : "1.7.6"
+      }
+    },
+    {
+      "identity" : "swift-protobuf",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-protobuf.git",
+      "state" : {
+        "revision" : "fed2f76413026cb0ae90999a8c9116949dfe6aa6",
+        "version" : "1.41.0"
+      }
+    }
+  ],
+  "version" : 3
+}
+PINS
+  fi
   (cd "$src" && swift build -c release --product "$product") \
     || fail "swift build failed for $product"
+  if [ -f "$src/Package.resolved" ] && [ -n "$pin_verify" ]; then
+    grep -q "\"$pin_verify\"" "$src/Package.resolved" \
+      || fail "$product dependency pin did not hold (expected $pin_verify in Package.resolved)"
+  fi
   # Resolve the products directory via SwiftPM itself: the layout varies
   # by toolchain (`.build/release/`, `.build/<triple>/release/`, or the
   # xcbuild `.build/out/Products/Release/`), so a hardcoded path breaks
@@ -147,7 +191,7 @@ cmd_tools() {
     "$(json_field "$LOCK" platforms.$platform.protoc_gen_grpc_swift_2.url)" \
     "$(json_field "$LOCK" platforms.$platform.protoc_gen_grpc_swift_2.sha256)")"
   build_from_source "$sp_archive" protoc-gen-swift protoc-gen-swift
-  build_from_source "$gsp_archive" protoc-gen-grpc-swift-2 protoc-gen-grpc-swift-2
+  build_from_source "$gsp_archive" protoc-gen-grpc-swift-2 protoc-gen-grpc-swift-2 "1.41.0"
 
   chmod +x "$TOOLS_DIR/bin"/*
   for tool in protoc buf protoc-gen-swift protoc-gen-grpc-swift-2; do
