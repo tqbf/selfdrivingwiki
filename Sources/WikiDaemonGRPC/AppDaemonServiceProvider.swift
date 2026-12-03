@@ -65,6 +65,16 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         public var enqueueItem: @Sendable (DaemonSessionStore.SessionContext, AppDaemonEnqueueItemRequest) async throws -> AppDaemonEnqueueItemReply
         public var cancelAllInFlight: @Sendable (DaemonSessionStore.SessionContext, AppDaemonCancelAllInFlightRequest) async throws -> AppDaemonCancelAllInFlightReply
         public var haltQueue: @Sendable (DaemonSessionStore.SessionContext, AppDaemonHaltQueueRequest) async throws -> AppDaemonHaltQueueReply
+        public var submitChatTurn: @Sendable (DaemonSessionStore.SessionContext, AppDaemonSubmitChatTurnRequest) async throws -> AppDaemonSubmitChatTurnReply
+        public var getChatSessionState: @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetChatSessionStateRequest) async throws -> AppDaemonGetChatSessionStateReply
+        public var getChatDiagnostics: @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetChatDiagnosticsRequest) async throws -> AppDaemonGetChatDiagnosticsReply
+        public var resetChatDiagnostics: @Sendable (DaemonSessionStore.SessionContext, AppDaemonResetChatDiagnosticsRequest) async throws -> AppDaemonResetChatDiagnosticsReply
+        public var resolveChatPermission: @Sendable (DaemonSessionStore.SessionContext, AppDaemonResolveChatPermissionRequest) async throws -> AppDaemonResolveChatPermissionReply
+        public var stopChat: @Sendable (DaemonSessionStore.SessionContext, AppDaemonStopChatRequest) async throws -> AppDaemonStopChatReply
+        public var startChat: @Sendable (DaemonSessionStore.SessionContext, AppDaemonStartChatRequest) async throws -> AppDaemonStartChatReply
+        public var continueChat: @Sendable (DaemonSessionStore.SessionContext, AppDaemonContinueChatRequest) async throws -> AppDaemonContinueChatReply
+        public var sendChatMessage: @Sendable (DaemonSessionStore.SessionContext, AppDaemonSendChatMessageRequest) async throws -> AppDaemonSendChatMessageReply
+        public var setChatConfigOption: @Sendable (DaemonSessionStore.SessionContext, AppDaemonSetChatConfigOptionRequest) async throws -> AppDaemonSetChatConfigOptionReply
         public var loadQueueTranscript: @Sendable (DaemonSessionStore.SessionContext, AppDaemonLoadQueueTranscriptRequest) async throws -> AppDaemonLoadQueueTranscriptReply
         public var loadQueueActivitySnapshots: @Sendable (DaemonSessionStore.SessionContext, AppDaemonLoadQueueActivitySnapshotsRequest) async throws -> AppDaemonLoadQueueActivitySnapshotsReply
         public var loadQueueReport: @Sendable (DaemonSessionStore.SessionContext, AppDaemonLoadQueueReportRequest) async throws -> AppDaemonLoadQueueReportReply
@@ -153,6 +163,16 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             enqueueItem: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonEnqueueItemRequest) async throws -> AppDaemonEnqueueItemReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "EnqueueItem not wired") },
             cancelAllInFlight: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonCancelAllInFlightRequest) async throws -> AppDaemonCancelAllInFlightReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "CancelAllInFlight not wired") },
             haltQueue: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonHaltQueueRequest) async throws -> AppDaemonHaltQueueReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "HaltQueue not wired") },
+            submitChatTurn: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonSubmitChatTurnRequest) async throws -> AppDaemonSubmitChatTurnReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "SubmitChatTurn not wired") },
+            getChatSessionState: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetChatSessionStateRequest) async throws -> AppDaemonGetChatSessionStateReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "GetChatSessionState not wired") },
+            getChatDiagnostics: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetChatDiagnosticsRequest) async throws -> AppDaemonGetChatDiagnosticsReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "GetChatDiagnostics not wired") },
+            resetChatDiagnostics: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonResetChatDiagnosticsRequest) async throws -> AppDaemonResetChatDiagnosticsReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "ResetChatDiagnostics not wired") },
+            resolveChatPermission: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonResolveChatPermissionRequest) async throws -> AppDaemonResolveChatPermissionReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "ResolveChatPermission not wired") },
+            stopChat: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonStopChatRequest) async throws -> AppDaemonStopChatReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "StopChat not wired") },
+            startChat: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonStartChatRequest) async throws -> AppDaemonStartChatReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "StartChat not wired") },
+            continueChat: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonContinueChatRequest) async throws -> AppDaemonContinueChatReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "ContinueChat not wired") },
+            sendChatMessage: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonSendChatMessageRequest) async throws -> AppDaemonSendChatMessageReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "SendChatMessage not wired") },
+            setChatConfigOption: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonSetChatConfigOptionRequest) async throws -> AppDaemonSetChatConfigOptionReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "SetChatConfigOption not wired") },
             loadQueueTranscript: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonLoadQueueTranscriptRequest) async throws -> AppDaemonLoadQueueTranscriptReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "LoadQueueTranscript not wired") },
             loadQueueActivitySnapshots: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonLoadQueueActivitySnapshotsRequest) async throws -> AppDaemonLoadQueueActivitySnapshotsReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "LoadQueueActivitySnapshots not wired") },
             loadQueueReport: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonLoadQueueReportRequest) async throws -> AppDaemonLoadQueueReportReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "LoadQueueReport not wired") },
@@ -218,6 +238,16 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             self.enqueueItem = enqueueItem
             self.cancelAllInFlight = cancelAllInFlight
             self.haltQueue = haltQueue
+            self.submitChatTurn = submitChatTurn
+            self.getChatSessionState = getChatSessionState
+            self.getChatDiagnostics = getChatDiagnostics
+            self.resetChatDiagnostics = resetChatDiagnostics
+            self.resolveChatPermission = resolveChatPermission
+            self.stopChat = stopChat
+            self.startChat = startChat
+            self.continueChat = continueChat
+            self.sendChatMessage = sendChatMessage
+            self.setChatConfigOption = setChatConfigOption
             self.loadQueueTranscript = loadQueueTranscript
             self.loadQueueActivitySnapshots = loadQueueActivitySnapshots
             self.loadQueueReport = loadQueueReport
@@ -834,8 +864,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonStartChatReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("StartChat")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.startChat(session, request.message))
         }
     }
 
@@ -844,8 +874,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonSubmitChatTurnReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("SubmitChatTurn")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.submitChatTurn(session, request.message))
         }
     }
 
@@ -854,8 +884,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonContinueChatReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("ContinueChat")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.continueChat(session, request.message))
         }
     }
 
@@ -864,8 +894,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonSendChatMessageReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("SendChatMessage")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.sendChatMessage(session, request.message))
         }
     }
 
@@ -874,8 +904,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonStopChatReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("StopChat")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.stopChat(session, request.message))
         }
     }
 
@@ -884,8 +914,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonGetChatSessionStateReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("GetChatSessionState")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.getChatSessionState(session, request.message))
         }
     }
 
@@ -894,8 +924,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonGetChatDiagnosticsReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("GetChatDiagnostics")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.getChatDiagnostics(session, request.message))
         }
     }
 
@@ -904,8 +934,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonResetChatDiagnosticsReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("ResetChatDiagnostics")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.resetChatDiagnostics(session, request.message))
         }
     }
 
@@ -914,8 +944,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonResolveChatPermissionReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("ResolveChatPermission")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.resolveChatPermission(session, request.message))
         }
     }
 
@@ -924,8 +954,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonSetChatConfigOptionReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("SetChatConfigOption")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.setChatConfigOption(session, request.message))
         }
     }
 
