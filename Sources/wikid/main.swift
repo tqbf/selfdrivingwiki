@@ -1145,6 +1145,269 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     let result = await daemon.searchData(request: payload)
                     return try GRPCStoreMapping.searchReply(result)
                 },
+                getQueueOwnershipStatus: { _, _ in
+                    let status = await daemon.queueHostStatus()
+                    return .with { $0.ownership = GRPCStoreMapping.queueOwnership(epoch: status.epoch, state: status.hostState) }
+                },
+                relinquishQueue: { _, request in
+                    let input = try GRPCStoreMapping.relinquishQueueRequest(request)
+                    do {
+                        let result = try await daemon.relinquishQueue(expectedEpoch: input.expectedEpoch)
+                        return .with { $0.completedEpoch.value = result.completedEpoch.rawValue }
+                    } catch {
+                        throw GRPCStoreMapping.queueFailure(error, operation: "RelinquishQueue")
+                    }
+                },
+                hasActiveWork: { _, request in
+                    let wiki = try GRPCStoreMapping.queueWikiID(request.wikiID, present: request.hasWikiID, operation: "HasActiveWork")
+                    do {
+                        let result = try await daemon.performQueueOperation { await $0.hasActiveWork(for: wiki) }
+                        return .with { $0.active = result.value }
+                    } catch {
+                        throw GRPCStoreMapping.queueFailure(error, operation: "HasActiveWork")
+                    }
+                },
+                cancelItem: { _, request in
+                    let id = try GRPCStoreMapping.queueItemID(request.itemID, present: request.hasItemID, operation: "CancelItem")
+                    do {
+                        let result = try await daemon.performQueueOperation { await $0.cancelItem(id) }
+                        return .with { $0.ownership = GRPCStoreMapping.queueOwnership(epoch: result.epoch, state: result.hostState) }
+                    } catch {
+                        throw GRPCStoreMapping.queueFailure(error, operation: "CancelItem")
+                    }
+                },
+                retryItem: { _, request in
+                    let id = try GRPCStoreMapping.queueItemID(request.itemID, present: request.hasItemID, operation: "RetryItem")
+                    do {
+                        let result = try await daemon.performQueueOperation { try await $0.retryItem(id) }
+                        return .with { $0.ownership = GRPCStoreMapping.queueOwnership(epoch: result.epoch, state: result.hostState) }
+                    } catch {
+                        throw GRPCStoreMapping.queueFailure(error, operation: "RetryItem")
+                    }
+                },
+                pauseQueue: { _, request in
+                    let kind = try GRPCStoreMapping.queueKind(request.kind, operation: "PauseQueue")
+                    do {
+                        let result = try await daemon.performQueueOperation { await $0.pause(kind == .ingestion ? .ingestion : .extraction) }
+                        return .with { $0.ownership = GRPCStoreMapping.queueOwnership(epoch: result.epoch, state: result.hostState) }
+                    } catch {
+                        throw GRPCStoreMapping.queueFailure(error, operation: "PauseQueue")
+                    }
+                },
+                resumeQueue: { _, request in
+                    let kind = try GRPCStoreMapping.queueKind(request.kind, operation: "ResumeQueue")
+                    do {
+                        let result = try await daemon.performQueueOperation { try await $0.resume(kind == .ingestion ? .ingestion : .extraction) }
+                        return .with { $0.ownership = GRPCStoreMapping.queueOwnership(epoch: result.epoch, state: result.hostState) }
+                    } catch {
+                        throw GRPCStoreMapping.queueFailure(error, operation: "ResumeQueue")
+                    }
+                },
+                reorderItem: { _, request in
+                    let id = try GRPCStoreMapping.queueItemID(request.itemID, present: request.hasItemID, operation: "ReorderItem")
+                    let before = request.hasBeforeItemID
+                        ? try GRPCStoreMapping.queueItemID(request.beforeItemID, present: true, operation: "ReorderItem before")
+                        : nil
+                    do {
+                        let result = try await daemon.performQueueOperation { await $0.reorderItem(id: id, beforeItemID: before) }
+                        return .with { $0.ownership = GRPCStoreMapping.queueOwnership(epoch: result.epoch, state: result.hostState) }
+                    } catch {
+                        throw GRPCStoreMapping.queueFailure(error, operation: "ReorderItem")
+                    }
+                },
+                getQueueSnapshot: { _, _ in
+                    do {
+                        let result = try await daemon.performQueueOperation { await $0.snapshot() }
+                        // Recent rows follow active rows, so their order includes the active-row offset.
+                        let rows = try (result.value.activeItems + result.value.recentItems).enumerated().map { index, item in
+                            var row = AppDaemonQueueSnapshotRow()
+                            row.itemID.value = item.id.rawValue
+                            row.wikiID.value = item.wikiID.rawValue
+                            row.kind = item.queue == .ingestion ? .ingestion : .transcription
+                            row.state = switch item.state {
+                            case .queued: .queued
+                            case .running: .running
+                            case .completed: .completed
+                            case .failed: .failed
+                            case .cancelled: .cancelled
+                            }
+                            row.order = try GRPCStoreMapping.queueCount(index, operation: "GetQueueSnapshot order")
+                            row.attempt = try GRPCStoreMapping.queueCount(item.attempt, operation: "GetQueueSnapshot attempt")
+                            row.enqueuedAt = try GRPCStoreMapping.queueTimestamp(milliseconds: item.createdAt, operation: "GetQueueSnapshot enqueuedAt")
+                            if let startedAt = item.startedAt {
+                                row.startedAt = try GRPCStoreMapping.queueTimestamp(milliseconds: startedAt, operation: "GetQueueSnapshot startedAt")
+                            }
+                            if let finishedAt = item.finishedAt {
+                                row.finishedAt = try GRPCStoreMapping.queueTimestamp(milliseconds: finishedAt, operation: "GetQueueSnapshot finishedAt")
+                            }
+                            if let error = item.error { row.failureSummary = error }
+                            return row
+                        }
+                        return .with {
+                            $0.rows = rows
+                            $0.ownership = GRPCStoreMapping.queueOwnership(epoch: result.epoch, state: result.hostState)
+                        }
+                    } catch {
+                        throw GRPCStoreMapping.queueFailure(error, operation: "GetQueueSnapshot")
+                    }
+                },
+                enqueueItem: { _, request in
+                    let wiki = try GRPCStoreMapping.queueWikiID(request.wikiID, present: request.hasWikiID, operation: "EnqueueItem")
+                    let kind = try GRPCStoreMapping.queueKind(request.kind, operation: "EnqueueItem")
+                    let payload: QueueItemPayload
+                    switch request.payload {
+                    case .ingestion(let input) where kind == .ingestion:
+                        guard input.hasWikiID, input.wikiID == request.wikiID,
+                              input.source == .existing, !input.hasContent, !input.hasTitle else {
+                            throw AppDaemonFailure(code: .invalidRequest, message: "EnqueueItem requires an existing source or lint selection in the requested wiki")
+                        }
+                        let source = input.hasSourceID ? try GRPCStoreMapping.queueSourceID(input.sourceID) : nil
+                        let lint = input.hasLintSelection ? try input.lintSelection.pageIds.map(GRPCStoreMapping.queueLintPageID) : nil
+                        guard source != nil || lint != nil else {
+                            throw AppDaemonFailure(code: .invalidRequest, message: "EnqueueItem ingestion is missing a source or lint selection")
+                        }
+                        if input.hasPageID { _ = try GRPCStoreMapping.queueLintPageID(input.pageID) }
+                        payload = QueueItemPayload(sourceIDs: source.map { [$0] } ?? [], lintPageIDs: lint)
+                    case .transcription(let input) where kind == .transcription:
+                        guard input.hasWikiID, input.wikiID == request.wikiID, input.hasSourceID, !input.hasJobReference else {
+                            throw AppDaemonFailure(code: .invalidRequest, message: "EnqueueItem requires a transcription source in the requested wiki without a job reference")
+                        }
+                        payload = QueueItemPayload(sourceIDs: [try GRPCStoreMapping.queueSourceID(input.sourceID)], transcriptionIntent: .captions)
+                    default:
+                        throw AppDaemonFailure(code: .invalidRequest, message: "EnqueueItem payload must match the queue kind")
+                    }
+                    let dedupe = request.hasDedupeKey ? QueueItemDedupeKey(rawValue: request.dedupeKey) : nil
+                    let input = QueueItemRequest(queue: kind == .ingestion ? .ingestion : .extraction, wikiID: wiki, payload: payload, dedupeKey: dedupe)
+                    do {
+                        try await daemon.prepareWiki(wiki)
+                        let result = try await daemon.performQueueOperation { try await $0.enqueue(input) }
+                        return .with {
+                            $0.itemID.value = result.value.rawValue
+                            $0.ownership = GRPCStoreMapping.queueOwnership(epoch: result.epoch, state: result.hostState)
+                        }
+                    } catch {
+                        throw GRPCStoreMapping.queueFailure(error, operation: "EnqueueItem")
+                    }
+                },
+                cancelAllInFlight: { _, request in
+                    let wiki = try GRPCStoreMapping.queueWikiID(request.wikiID, present: request.hasWikiID, operation: "CancelAllInFlight")
+                    let result = try await daemon.performQueueOperation { engine in
+                        let items = await engine.snapshot().activeItems.filter { $0.wikiID == wiki && $0.state == .running }
+                        for item in items { await engine.cancelItem(item.id) }
+                        return items.count
+                    }
+                    let count = try GRPCStoreMapping.queueCount(result.value, operation: "CancelAllInFlight")
+                    return .with {
+                        $0.cancelled = count
+                        $0.ownership = GRPCStoreMapping.queueOwnership(epoch: result.epoch, state: result.hostState)
+                    }
+                },
+                haltQueue: { _, request in
+                    let kind = try GRPCStoreMapping.queueKind(request.kind, operation: "HaltQueue")
+                    let queue: QueueKind = kind == .ingestion ? .ingestion : .extraction
+                    let result = try await daemon.performQueueOperation { engine in
+                        // The legacy operation returns no count; count the running items it targets.
+                        let count = await engine.snapshot().activeItems.filter { $0.queue == queue && $0.state == .running }.count
+                        await engine.halt(queue)
+                        return count
+                    }
+                    let count = try GRPCStoreMapping.queueCount(result.value, operation: "HaltQueue")
+                    return .with {
+                        $0.halted = count
+                        $0.ownership = GRPCStoreMapping.queueOwnership(epoch: result.epoch, state: result.hostState)
+                    }
+                },
+                loadQueueTranscript: { _, request in
+                    let id = try GRPCStoreMapping.queueItemID(request.itemID, present: request.hasItemID, operation: "LoadQueueTranscript")
+                    do {
+                        let result = try await daemon.performQueueOperation { await $0.loadTranscript(for: id) }
+                        let rows = try result.value.map(GRPCStoreMapping.queueTranscriptRow)
+                        return .with { $0.rows = rows }
+                    } catch {
+                        throw GRPCStoreMapping.queueFailure(error, operation: "LoadQueueTranscript")
+                    }
+                },
+                loadQueueActivitySnapshots: { _, _ in
+                    do {
+                        let result = try await daemon.performQueueOperation { engine in
+                            let activity = await engine.loadAllActivitySnapshots()
+                            let snapshot = await engine.snapshot()
+                            return (activity, snapshot)
+                        }
+                        let (activity, snapshot) = result.value
+                        let rows = try (snapshot.activeItems + snapshot.recentItems).filter { activity[$0.id] != nil }.map { item in
+                            var row = AppDaemonQueueActivityRow()
+                            row.itemID.value = item.id.rawValue
+                            row.kind = item.queue == .ingestion ? .ingestion : .transcription
+                            row.state = switch item.state {
+                            case .queued: .queued
+                            case .running: .running
+                            case .completed: .completed
+                            case .failed: .failed
+                            case .cancelled: .cancelled
+                            }
+                            if let detail = item.error { row.detail = detail }
+                            row.updatedAt = try GRPCStoreMapping.queueTimestamp(milliseconds: item.finishedAt ?? item.startedAt ?? item.createdAt, operation: "LoadQueueActivitySnapshots")
+                            return row
+                        }
+                        return .with { $0.rows = rows }
+                    } catch {
+                        throw GRPCStoreMapping.queueFailure(error, operation: "LoadQueueActivitySnapshots")
+                    }
+                },
+                loadQueueReport: { _, request in
+                    let id = try GRPCStoreMapping.queueItemID(request.itemID, present: request.hasItemID, operation: "LoadQueueReport")
+                    do {
+                        let result = try await daemon.performQueueOperation { engine in
+                            let report = await engine.loadQueueReport(for: id)
+                            let snapshot = await engine.snapshot()
+                            return (report, (snapshot.activeItems + snapshot.recentItems).first { $0.id == id })
+                        }
+                        switch result.value.0 {
+                        case .notReported: return .with { $0.notReported = .init() }
+                        case .unavailable: return .with { $0.unavailable = .init() }
+                        case .loaded(let report):
+                            var output = AppDaemonQueueReport()
+                            output.itemID.value = report.attemptID.itemID.rawValue
+                            output.attempt = try GRPCStoreMapping.queueCount(report.attemptID.attempt, operation: "LoadQueueReport attempt")
+                            if let item = result.value.1, item.attempt == report.attemptID.attempt {
+                                if let started = item.startedAt {
+                                    output.startedAt = try GRPCStoreMapping.queueTimestamp(milliseconds: started, operation: "LoadQueueReport startedAt")
+                                }
+                                if let finished = item.finishedAt {
+                                    output.finishedAt = try GRPCStoreMapping.queueTimestamp(milliseconds: finished, operation: "LoadQueueReport finishedAt")
+                                }
+                            }
+                            if let summary = report.resultSummary {
+                                output.sections = [.with { $0.title = "Summary"; $0.body = summary }]
+                            }
+                            return .with { $0.loaded = output }
+                        }
+                    } catch {
+                        throw GRPCStoreMapping.queueFailure(error, operation: "LoadQueueReport")
+                    }
+                },
+                loadQueueReportSummaries: { _, request in
+                    let ids = try GRPCStoreMapping.queueReportSummaryIDs(request)
+                    do {
+                        let result = try await daemon.performQueueOperation { await $0.loadQueueReportSummaries(for: ids) }
+                        guard case .loaded(let summaries) = result.value else {
+                            throw AppDaemonFailure(code: .unavailable, message: "LoadQueueReportSummaries could not load reports")
+                        }
+                        var seen = Set<QueueItemID>()
+                        return .with { reply in
+                            reply.summaries = ids.compactMap { id in
+                                guard seen.insert(id).inserted, let summary = summaries[id] else { return nil }
+                                return .with {
+                                    $0.itemID.value = summary.itemID.rawValue
+                                    if let body = summary.resultSummary { $0.summary = body }
+                                }
+                            }
+                        }
+                    } catch {
+                        throw GRPCStoreMapping.queueFailure(error, operation: "LoadQueueReportSummaries")
+                    }
+                },
                 autocomplete: { _, request in
                     let payload = try GRPCStoreMapping.autocompleteRequest(request)
                     let result = await daemon.searchData(request: payload)
