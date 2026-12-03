@@ -1139,6 +1139,24 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                         operation: DaemonStoreOperation.upsertPage.rawValue, stamp: stamp, payload: payload)
                     return try GRPCStoreMapping.upsertPageReply(result)
                 },
+                // Unified search reads return SearchRPCReply directly, not a store envelope.
+                search: { _, request in
+                    let payload = try GRPCStoreMapping.searchRequest(request)
+                    let result = await daemon.searchData(request: payload)
+                    return try GRPCStoreMapping.searchReply(result)
+                },
+                autocomplete: { _, request in
+                    let payload = try GRPCStoreMapping.autocompleteRequest(request)
+                    let result = await daemon.searchData(request: payload)
+                    return try GRPCStoreMapping.autocompleteReply(result)
+                },
+                upgradeSearchIndex: { session, request in
+                    let (wikiID, payload) = try GRPCStoreMapping.upgradeSearchIndexRequest(request)
+                    let result = try await grpcStoreResult(
+                        daemon, session: session, wikiID: wikiID,
+                        operation: DaemonStoreOperation.upgradeSearchIndex.rawValue, payload: payload)
+                    return try GRPCStoreMapping.upgradeSearchIndexReply(result)
+                },
                 storeSmall: { session, request in
                     guard let arm = request.operation else {
                         throw AppDaemonFailure(

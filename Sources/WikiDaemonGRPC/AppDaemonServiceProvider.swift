@@ -52,6 +52,10 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         public var listPages: @Sendable (DaemonSessionStore.SessionContext, AppDaemonListPagesRequest) async throws -> AppDaemonListPagesReply
         public var upsertPage: @Sendable (DaemonSessionStore.SessionContext, AppDaemonUpsertPageRequest) async throws -> AppDaemonUpsertPageReply
 
+        public var search: @Sendable (DaemonSessionStore.SessionContext, AppDaemonSearchRequest) async throws -> AppDaemonSearchReply
+        public var autocomplete: @Sendable (DaemonSessionStore.SessionContext, AppDaemonAutocompleteRequest) async throws -> AppDaemonAutocompleteReply
+        public var upgradeSearchIndex: @Sendable (DaemonSessionStore.SessionContext, AppDaemonUpgradeSearchIndexRequest) async throws -> AppDaemonUpgradeSearchIndexReply
+
         /// Dispatch a typed store Small-family operation through the executor seam.
         public var storeSmall: @Sendable (DaemonSessionStore.SessionContext, AppDaemonStoreSmallRequest) async throws -> AppDaemonStoreSmallReply
         /// Dispatch a typed store List-family operation through the executor seam.
@@ -102,6 +106,15 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             upsertPage: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonUpsertPageRequest) async throws -> AppDaemonUpsertPageReply = { _, _ in
                 throw AppDaemonFailure(code: .unavailable, message: "UpsertPage not wired")
             },
+            search: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonSearchRequest) async throws -> AppDaemonSearchReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "Search not wired")
+            },
+            autocomplete: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonAutocompleteRequest) async throws -> AppDaemonAutocompleteReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "Autocomplete not wired")
+            },
+            upgradeSearchIndex: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonUpgradeSearchIndexRequest) async throws -> AppDaemonUpgradeSearchIndexReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "UpgradeSearchIndex not wired")
+            },
             storeSmall: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonStoreSmallRequest) async throws -> AppDaemonStoreSmallReply = { _, _ in
                 throw AppDaemonFailure(code: .unavailable, message: "storeSmall not wired")
             },
@@ -144,6 +157,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             self.getPage = getPage
             self.listPages = listPages
             self.upsertPage = upsertPage
+            self.search = search
+            self.autocomplete = autocomplete
+            self.upgradeSearchIndex = upgradeSearchIndex
             self.storeSmall = storeSmall
             self.storeList = storeList
             self.storeBlob = storeBlob
@@ -561,8 +577,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonSearchReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("Search")
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.search(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
         }
     }
 
@@ -571,8 +588,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonAutocompleteReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("Autocomplete")
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.autocomplete(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
         }
     }
 
@@ -581,8 +599,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonUpgradeSearchIndexReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("UpgradeSearchIndex")
+            let session = try authenticate(request.metadata)
+            let reply = try await handlers.upgradeSearchIndex(session, request.message)
+            return GRPCCore.ServerResponse(message: reply)
         }
     }
 
