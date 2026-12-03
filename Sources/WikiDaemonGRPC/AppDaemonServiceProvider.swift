@@ -53,6 +53,22 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         public var upsertPage: @Sendable (DaemonSessionStore.SessionContext, AppDaemonUpsertPageRequest) async throws -> AppDaemonUpsertPageReply
 
         public var search: @Sendable (DaemonSessionStore.SessionContext, AppDaemonSearchRequest) async throws -> AppDaemonSearchReply
+        public var getQueueOwnershipStatus: @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetQueueOwnershipStatusRequest) async throws -> AppDaemonGetQueueOwnershipStatusReply
+        public var relinquishQueue: @Sendable (DaemonSessionStore.SessionContext, AppDaemonRelinquishQueueRequest) async throws -> AppDaemonRelinquishQueueReply
+        public var hasActiveWork: @Sendable (DaemonSessionStore.SessionContext, AppDaemonHasActiveWorkRequest) async throws -> AppDaemonHasActiveWorkReply
+        public var cancelItem: @Sendable (DaemonSessionStore.SessionContext, AppDaemonCancelItemRequest) async throws -> AppDaemonCancelItemReply
+        public var retryItem: @Sendable (DaemonSessionStore.SessionContext, AppDaemonRetryItemRequest) async throws -> AppDaemonRetryItemReply
+        public var pauseQueue: @Sendable (DaemonSessionStore.SessionContext, AppDaemonPauseQueueRequest) async throws -> AppDaemonPauseQueueReply
+        public var resumeQueue: @Sendable (DaemonSessionStore.SessionContext, AppDaemonResumeQueueRequest) async throws -> AppDaemonResumeQueueReply
+        public var reorderItem: @Sendable (DaemonSessionStore.SessionContext, AppDaemonReorderItemRequest) async throws -> AppDaemonReorderItemReply
+        public var getQueueSnapshot: @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetQueueSnapshotRequest) async throws -> AppDaemonGetQueueSnapshotReply
+        public var enqueueItem: @Sendable (DaemonSessionStore.SessionContext, AppDaemonEnqueueItemRequest) async throws -> AppDaemonEnqueueItemReply
+        public var cancelAllInFlight: @Sendable (DaemonSessionStore.SessionContext, AppDaemonCancelAllInFlightRequest) async throws -> AppDaemonCancelAllInFlightReply
+        public var haltQueue: @Sendable (DaemonSessionStore.SessionContext, AppDaemonHaltQueueRequest) async throws -> AppDaemonHaltQueueReply
+        public var loadQueueTranscript: @Sendable (DaemonSessionStore.SessionContext, AppDaemonLoadQueueTranscriptRequest) async throws -> AppDaemonLoadQueueTranscriptReply
+        public var loadQueueActivitySnapshots: @Sendable (DaemonSessionStore.SessionContext, AppDaemonLoadQueueActivitySnapshotsRequest) async throws -> AppDaemonLoadQueueActivitySnapshotsReply
+        public var loadQueueReport: @Sendable (DaemonSessionStore.SessionContext, AppDaemonLoadQueueReportRequest) async throws -> AppDaemonLoadQueueReportReply
+        public var loadQueueReportSummaries: @Sendable (DaemonSessionStore.SessionContext, AppDaemonLoadQueueReportSummariesRequest) async throws -> AppDaemonLoadQueueReportSummariesReply
         public var autocomplete: @Sendable (DaemonSessionStore.SessionContext, AppDaemonAutocompleteRequest) async throws -> AppDaemonAutocompleteReply
         public var upgradeSearchIndex: @Sendable (DaemonSessionStore.SessionContext, AppDaemonUpgradeSearchIndexRequest) async throws -> AppDaemonUpgradeSearchIndexReply
 
@@ -109,6 +125,38 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             search: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonSearchRequest) async throws -> AppDaemonSearchReply = { _, _ in
                 throw AppDaemonFailure(code: .unavailable, message: "Search not wired")
             },
+            getQueueOwnershipStatus: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetQueueOwnershipStatusRequest) async throws -> AppDaemonGetQueueOwnershipStatusReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "GetQueueOwnershipStatus not wired")
+            },
+            relinquishQueue: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonRelinquishQueueRequest) async throws -> AppDaemonRelinquishQueueReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "RelinquishQueue not wired")
+            },
+            hasActiveWork: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonHasActiveWorkRequest) async throws -> AppDaemonHasActiveWorkReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "HasActiveWork not wired")
+            },
+            cancelItem: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonCancelItemRequest) async throws -> AppDaemonCancelItemReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "CancelItem not wired")
+            },
+            retryItem: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonRetryItemRequest) async throws -> AppDaemonRetryItemReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "RetryItem not wired")
+            },
+            pauseQueue: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonPauseQueueRequest) async throws -> AppDaemonPauseQueueReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "PauseQueue not wired")
+            },
+            resumeQueue: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonResumeQueueRequest) async throws -> AppDaemonResumeQueueReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "ResumeQueue not wired")
+            },
+            reorderItem: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonReorderItemRequest) async throws -> AppDaemonReorderItemReply = { _, _ in
+                throw AppDaemonFailure(code: .unavailable, message: "ReorderItem not wired")
+            },
+            getQueueSnapshot: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetQueueSnapshotRequest) async throws -> AppDaemonGetQueueSnapshotReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "GetQueueSnapshot not wired") },
+            enqueueItem: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonEnqueueItemRequest) async throws -> AppDaemonEnqueueItemReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "EnqueueItem not wired") },
+            cancelAllInFlight: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonCancelAllInFlightRequest) async throws -> AppDaemonCancelAllInFlightReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "CancelAllInFlight not wired") },
+            haltQueue: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonHaltQueueRequest) async throws -> AppDaemonHaltQueueReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "HaltQueue not wired") },
+            loadQueueTranscript: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonLoadQueueTranscriptRequest) async throws -> AppDaemonLoadQueueTranscriptReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "LoadQueueTranscript not wired") },
+            loadQueueActivitySnapshots: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonLoadQueueActivitySnapshotsRequest) async throws -> AppDaemonLoadQueueActivitySnapshotsReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "LoadQueueActivitySnapshots not wired") },
+            loadQueueReport: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonLoadQueueReportRequest) async throws -> AppDaemonLoadQueueReportReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "LoadQueueReport not wired") },
+            loadQueueReportSummaries: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonLoadQueueReportSummariesRequest) async throws -> AppDaemonLoadQueueReportSummariesReply = { _, _ in throw AppDaemonFailure(code: .unavailable, message: "LoadQueueReportSummaries not wired") },
             autocomplete: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonAutocompleteRequest) async throws -> AppDaemonAutocompleteReply = { _, _ in
                 throw AppDaemonFailure(code: .unavailable, message: "Autocomplete not wired")
             },
@@ -158,6 +206,22 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             self.listPages = listPages
             self.upsertPage = upsertPage
             self.search = search
+            self.getQueueOwnershipStatus = getQueueOwnershipStatus
+            self.relinquishQueue = relinquishQueue
+            self.hasActiveWork = hasActiveWork
+            self.cancelItem = cancelItem
+            self.retryItem = retryItem
+            self.pauseQueue = pauseQueue
+            self.resumeQueue = resumeQueue
+            self.reorderItem = reorderItem
+            self.getQueueSnapshot = getQueueSnapshot
+            self.enqueueItem = enqueueItem
+            self.cancelAllInFlight = cancelAllInFlight
+            self.haltQueue = haltQueue
+            self.loadQueueTranscript = loadQueueTranscript
+            self.loadQueueActivitySnapshots = loadQueueActivitySnapshots
+            self.loadQueueReport = loadQueueReport
+            self.loadQueueReportSummaries = loadQueueReportSummaries
             self.autocomplete = autocomplete
             self.upgradeSearchIndex = upgradeSearchIndex
             self.storeSmall = storeSmall
@@ -610,8 +674,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonGetQueueSnapshotReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("GetQueueSnapshot")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.getQueueSnapshot(session, request.message))
         }
     }
 
@@ -620,8 +684,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonEnqueueItemReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("EnqueueItem")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.enqueueItem(session, request.message))
         }
     }
 
@@ -630,8 +694,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonCancelItemReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("CancelItem")
+            let session = try authenticate(request.metadata)
+            return GRPCCore.ServerResponse(message: try await handlers.cancelItem(session, request.message))
         }
     }
 
@@ -640,8 +704,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonCancelAllInFlightReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("CancelAllInFlight")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.cancelAllInFlight(session, request.message))
         }
     }
 
@@ -650,8 +714,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonRetryItemReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("RetryItem")
+            let session = try authenticate(request.metadata)
+            return GRPCCore.ServerResponse(message: try await handlers.retryItem(session, request.message))
         }
     }
 
@@ -660,8 +724,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonPauseQueueReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("PauseQueue")
+            let session = try authenticate(request.metadata)
+            return GRPCCore.ServerResponse(message: try await handlers.pauseQueue(session, request.message))
         }
     }
 
@@ -670,8 +734,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonResumeQueueReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("ResumeQueue")
+            let session = try authenticate(request.metadata)
+            return GRPCCore.ServerResponse(message: try await handlers.resumeQueue(session, request.message))
         }
     }
 
@@ -680,8 +744,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonHaltQueueReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("HaltQueue")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.haltQueue(session, request.message))
         }
     }
 
@@ -690,8 +754,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonReorderItemReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("ReorderItem")
+            let session = try authenticate(request.metadata)
+            return GRPCCore.ServerResponse(message: try await handlers.reorderItem(session, request.message))
         }
     }
 
@@ -700,8 +764,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonHasActiveWorkReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("HasActiveWork")
+            let session = try authenticate(request.metadata)
+            return GRPCCore.ServerResponse(message: try await handlers.hasActiveWork(session, request.message))
         }
     }
 
@@ -710,8 +774,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonLoadQueueTranscriptReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("LoadQueueTranscript")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.loadQueueTranscript(session, request.message))
         }
     }
 
@@ -720,8 +784,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonLoadQueueActivitySnapshotsReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("LoadQueueActivitySnapshots")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.loadQueueActivitySnapshots(session, request.message))
         }
     }
 
@@ -730,8 +794,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonLoadQueueReportReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("LoadQueueReport")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.loadQueueReport(session, request.message))
         }
     }
 
@@ -740,8 +804,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonLoadQueueReportSummariesReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("LoadQueueReportSummaries")
+            let session = try authenticate(request.metadata)
+            return .init(message: try await handlers.loadQueueReportSummaries(session, request.message))
         }
     }
 
@@ -750,8 +814,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonGetQueueOwnershipStatusReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("GetQueueOwnershipStatus")
+            let session = try authenticate(request.metadata)
+            return GRPCCore.ServerResponse(message: try await handlers.getQueueOwnershipStatus(session, request.message))
         }
     }
 
@@ -760,8 +824,8 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonRelinquishQueueReply> {
         try await wire {
-            _ = try authenticate(request.metadata)
-            throw step2Stub("RelinquishQueue")
+            let session = try authenticate(request.metadata)
+            return GRPCCore.ServerResponse(message: try await handlers.relinquishQueue(session, request.message))
         }
     }
 
