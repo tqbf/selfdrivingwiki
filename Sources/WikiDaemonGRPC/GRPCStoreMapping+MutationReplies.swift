@@ -216,7 +216,7 @@ extension GRPCStoreMapping {
         .with { $0.stamp.requestID = Data(value.stamp.requestID.utf8); $0.stamp.expectedEpoch = value.stamp.expectedEpoch; switch value.status { case .committed: $0.status = .committed; case .joined: $0.status = .joined; case .outcomeUnknown: $0.status = .outcomeUnknown } }
     }
 
-    private static func mutationEvent(_ value: DaemonResourceChangeEvent) throws -> AppDaemonResourceChange {
+    public static func mutationEvent(_ value: DaemonResourceChangeEvent) throws -> AppDaemonResourceChange {
         var event = AppDaemonResourceChange()
         event.seq = value.seq
         switch value.change {
