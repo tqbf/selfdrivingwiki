@@ -1317,6 +1317,147 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                         $0.ownership = GRPCStoreMapping.queueOwnership(epoch: result.epoch, state: result.hostState)
                     }
                 },
+                submitChatTurn: { _, request in
+                    let operation = "SubmitChatTurn"
+                    _ = try GRPCStoreMapping.chatWikiID(request.hasWikiID ? request.wikiID : nil, operation: operation)
+                    guard request.target != nil else {
+                        throw AppDaemonFailure(code: .invalidRequest, message: "SubmitChatTurn requires a target")
+                    }
+                    // The request does not carry the ChatTurnSubmission required by the daemon.
+                    throw AppDaemonFailure(code: .capabilityMismatch, message: "SubmitChatTurn request schema cannot carry the turn submission")
+                },
+                getChatSessionState: { _, request in
+                    let operation = "GetChatSessionState"
+                    do {
+                        let wikiID = try GRPCStoreMapping.chatWikiID(request.hasWikiID ? request.wikiID : nil, operation: operation)
+                        let chatID = try GRPCStoreMapping.chatID(request.hasChatID ? request.chatID : nil, operation: operation)
+                        let host = try await daemon.ensureChatHost(wikiID: wikiID)
+                        let state = try await host.chatSessionState(chatID: chatID).projection
+                        var reply = AppDaemonGetChatSessionStateReply()
+                        reply.lifecycle = switch state.lifecycle {
+                        case .ready: .ready
+                        case .recovering: .recovering
+                        case .closed: .closed
+                        case .unavailable, .starting, .closing, .failed: .unspecified
+                        }
+                        reply.turnState = switch state.activeTurn?.state {
+                        case .none, .queued, .terminal(.completed), .terminal(.cancelled): .idle
+                        case .submitting, .responding, .awaitingPermission, .cancelling: .generating
+                        case .terminal(.failed), .terminal(.interrupted): .failed
+                        }
+                        reply.queuedTurns = try GRPCStoreMapping.chatCount(state.queuedTurns.count, operation: operation)
+                        reply.attentionCount = state.attention == .none ? 0 : 1
+                        if let id = state.providerState.providerID { reply.providerID = id.rawValue }
+                        if let id = state.providerState.modelID { reply.modelID = id.rawValue }
+                        if let usage = state.usage {
+                            reply.usage = try GRPCStoreMapping.chatUsage(input: usage.inputTokens, output: usage.outputTokens, total: usage.totalTokens)
+                        }
+                        reply.transcript = try state.transcriptOverlay.map(GRPCStoreMapping.chatTranscriptRow)
+                        if let permission = state.pendingPermission {
+                            reply.pendingPermission = .with {
+                                $0.requestID = permission.requestID.rawValue
+                                $0.summary = permission.title
+                                $0.optionIds = permission.options.map { $0.id.rawValue }
+                            }
+                        }
+                        return reply
+                    } catch { throw GRPCStoreMapping.chatFailure(error, operation: operation) }
+                },
+                getChatDiagnostics: { _, request in
+                    if request.hasChatID {
+                        _ = try GRPCStoreMapping.chatID(request.chatID, operation: "GetChatDiagnostics")
+                    }
+                    throw AppDaemonFailure(code: .capabilityMismatch, message: "GetChatDiagnostics legacy export has no reset reference")
+                },
+                resetChatDiagnostics: { _, request in
+                    let operation = "ResetChatDiagnostics"
+                    _ = try GRPCStoreMapping.chatRequired(request.processIdentity, field: "a process identity", operation: operation)
+                    _ = try GRPCStoreMapping.chatRequired(request.exportReference, field: "an export reference", operation: operation)
+                    throw AppDaemonFailure(code: .capabilityMismatch, message: "ResetChatDiagnostics cannot bind the acknowledgement to a legacy export")
+                },
+                resolveChatPermission: { _, request in
+                    let operation = "ResolveChatPermission"
+                    _ = try GRPCStoreMapping.chatWikiID(request.hasWikiID ? request.wikiID : nil, operation: operation)
+                    _ = try GRPCStoreMapping.chatID(request.hasChatID ? request.chatID : nil, operation: operation)
+                    _ = try GRPCStoreMapping.chatRequired(request.requestID, field: "a request ID", operation: operation)
+                    guard request.decision != nil else {
+                        throw AppDaemonFailure(code: .invalidRequest, message: "ResolveChatPermission requires a decision")
+                    }
+                    throw AppDaemonFailure(code: .capabilityMismatch, message: "ResolveChatPermission cannot bind the decision to a request in the legacy handler")
+                },
+                stopChat: { _, request in
+                    let operation = "StopChat"
+                    do {
+                        let wikiID = try GRPCStoreMapping.chatWikiID(request.hasWikiID ? request.wikiID : nil, operation: operation)
+                        let chatID = try GRPCStoreMapping.chatID(request.hasChatID ? request.chatID : nil, operation: operation)
+                        let host = try await daemon.ensureChatHost(wikiID: wikiID)
+                        await host.stopChat(chatID: chatID)
+                        return .init()
+                    } catch { throw GRPCStoreMapping.chatFailure(error, operation: operation) }
+                },
+                startChat: { _, request in
+                    let operation = "StartChat"
+                    do {
+                        let wikiID = try GRPCStoreMapping.chatWikiID(request.hasWikiID ? request.wikiID : nil, operation: operation)
+                        let message = try GRPCStoreMapping.chatRequired(request.firstMessage, field: "a first message", operation: operation)
+                        guard request.thinkingOptions.isEmpty else {
+                            throw AppDaemonFailure(code: .capabilityMismatch, message: "StartChat cannot map provider thinking options to the legacy single override")
+                        }
+                        // An explicitly present but empty provider ID would
+                        // otherwise create a chat and roll back; fail first.
+                        if request.hasProviderID && request.providerID.isEmpty {
+                            throw AppDaemonFailure(code: .invalidRequest, message: "StartChat providerId must not be empty")
+                        }
+                        let dto = ChatStartRequest(wikiID: wikiID, firstMessage: message,
+                            providerId: request.hasProviderID ? ProviderID(rawValue: request.providerID) : nil,
+                            modelId: request.hasModelID ? ModelID(rawValue: request.modelID) : nil)
+                        let data = await daemon.startChatData(request: try JSONEncoder().encode(dto))
+                        let reply = try GRPCStoreMapping.decodeChatReply(ChatStartReply.self, from: data, operation: operation)
+                        try GRPCStoreMapping.checkChatReply(error: reply.error, operation: operation)
+                        guard let id = reply.chatID, !id.rawValue.isEmpty else {
+                            throw AppDaemonFailure(code: .invalidEnvelope, message: "StartChat reply omitted the chat ID")
+                        }
+                        return .with { $0.chatID.value = id.rawValue }
+                    } catch { throw GRPCStoreMapping.chatFailure(error, operation: operation) }
+                },
+                continueChat: { _, request in
+                    let operation = "ContinueChat"
+                    do {
+                        let wikiID = try GRPCStoreMapping.chatWikiID(request.hasWikiID ? request.wikiID : nil, operation: operation)
+                        let chatID = try GRPCStoreMapping.chatID(request.hasChatID ? request.chatID : nil, operation: operation)
+                        let dto = ChatContinueRequest(wikiID: wikiID, chatID: chatID, message: request.userText)
+                        let data = await daemon.continueChatData(request: try JSONEncoder().encode(dto))
+                        let reply = try GRPCStoreMapping.decodeChatReply(ChatErrorReply.self, from: data, operation: operation)
+                        try GRPCStoreMapping.checkChatReply(error: reply.error, operation: operation)
+                        return .init()
+                    } catch { throw GRPCStoreMapping.chatFailure(error, operation: operation) }
+                },
+                sendChatMessage: { _, request in
+                    let operation = "SendChatMessage"
+                    do {
+                        let wikiID = try GRPCStoreMapping.chatWikiID(request.hasWikiID ? request.wikiID : nil, operation: operation)
+                        let chatID = try GRPCStoreMapping.chatID(request.hasChatID ? request.chatID : nil, operation: operation)
+                        let dto = ChatMessageRequest(wikiID: wikiID, chatID: chatID, message: request.userText)
+                        let data = await daemon.sendChatMessageData(request: try JSONEncoder().encode(dto))
+                        let reply = try GRPCStoreMapping.decodeChatReply(ChatErrorReply.self, from: data, operation: operation)
+                        try GRPCStoreMapping.checkChatReply(error: reply.error, operation: operation)
+                        return .init()
+                    } catch { throw GRPCStoreMapping.chatFailure(error, operation: operation) }
+                },
+                setChatConfigOption: { _, request in
+                    let operation = "SetChatConfigOption"
+                    do {
+                        let wikiID = try GRPCStoreMapping.chatWikiID(request.hasWikiID ? request.wikiID : nil, operation: operation)
+                        let chatID = try GRPCStoreMapping.chatID(request.hasChatID ? request.chatID : nil, operation: operation)
+                        let option = try GRPCStoreMapping.chatRequired(request.optionID, field: "an option ID", operation: operation)
+                        let value = try GRPCStoreMapping.chatRequired(request.valueID, field: "a value ID", operation: operation)
+                        let dto = ChatConfigOptionRequest(wikiID: wikiID, chatID: chatID, option: option, value: value)
+                        let data = await daemon.setChatConfigOptionData(request: try JSONEncoder().encode(dto))
+                        let reply = try GRPCStoreMapping.decodeChatReply(ChatErrorReply.self, from: data, operation: operation)
+                        try GRPCStoreMapping.checkChatReply(error: reply.error, operation: operation)
+                        return .init()
+                    } catch { throw GRPCStoreMapping.chatFailure(error, operation: operation) }
+                },
                 loadQueueTranscript: { _, request in
                     let id = try GRPCStoreMapping.queueItemID(request.itemID, present: request.hasItemID, operation: "LoadQueueTranscript")
                     do {
