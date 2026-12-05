@@ -68,9 +68,55 @@ final class DaemonStoreEventCoordinator: @unchecked Sendable {
         var stampCounter: UInt64 = 0
         /// The highest sequence delivered to some live sink on this wiki.
         /// The handshake reply reports this value per wiki.
-        var deliveredWatermark: UInt64 = 0
+        var legacyXPCBaseline: UInt64 = 0
         /// Bounded replay ring in sequence order (oldest first).
         var ring: [DaemonStoreEvent] = []
+    }
+
+    enum CursorError: Error { case resyncRequired }
+
+    struct Cursor: Sendable {
+        let epoch: UInt64
+        var sequence: UInt64
+    }
+
+    func startCursor(wikiID: WikiID) -> Cursor {
+        lock.withLock {
+            Cursor(epoch: epoch, sequence: wikis[wikiID.rawValue]?.stampCounter ?? 0)
+        }
+    }
+
+    func nextEvent(wikiID: WikiID, cursor: inout Cursor) throws -> DaemonStoreEvent? {
+        try lock.withLock {
+            let state = wikis[wikiID.rawValue]
+            guard cursor.epoch == epoch, cursor.sequence <= (state?.stampCounter ?? 0) else {
+                throw CursorError.resyncRequired
+            }
+            guard let state, cursor.sequence < state.stampCounter else { return nil }
+            let next = cursor.sequence + 1
+            guard let first = state.ring.first, next >= first.sequence else {
+                throw CursorError.resyncRequired
+            }
+            let event = state.ring[Int(next - first.sequence)]
+            cursor.sequence = event.sequence
+            return event
+        }
+    }
+
+    private var listeners: [WikiID: [UUID: AsyncStream<Void>.Continuation]] = [:]
+
+    func wakeups(wikiID: WikiID) -> (stream: AsyncStream<Void>, finish: @Sendable () -> Void) {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        continuation.onTermination = { [weak self] _ in
+            guard let self else { return }
+            self.lock.withLock {
+                self.listeners[wikiID]?[id] = nil
+                if self.listeners[wikiID]?.isEmpty == true { self.listeners[wikiID] = nil }
+            }
+        }
+        lock.withLock { listeners[wikiID, default: [:]][id] = continuation }
+        return (stream, { continuation.finish() })
     }
 
     private let lock = NSLock()
@@ -163,7 +209,6 @@ final class DaemonStoreEventCoordinator: @unchecked Sendable {
     ) -> Int {
         let mirror = DaemonStoreCommandExecutor.mirrorEvent(event)
         lock.lock()
-        defer { lock.unlock() }
         let key = event.wikiID.rawValue
         var state = wikis[key] ?? WikiDeliveryState()
         state.stampCounter &+= 1
@@ -183,7 +228,9 @@ final class DaemonStoreEventCoordinator: @unchecked Sendable {
         }
         var delivered = 0
         for proxy in proxies where sinkPhases[proxy.id] == .live {
-            deliver(envelope, to: proxy.sink)
+            if let latest = state.ring.last {
+                deliver(DaemonStoreEventEnvelope(event: latest), to: proxy.sink)
+            }
             delivered += 1
         }
         // The watermark reflects ALL ingested events once ANY sink is live —
@@ -197,9 +244,14 @@ final class DaemonStoreEventCoordinator: @unchecked Sendable {
         // handshaking sink never replays events already delivered to a live
         // sink — they raise the watermark instead).
         if sinkPhases.values.contains(.live) {
-            state.deliveredWatermark = state.stampCounter
+            state.legacyXPCBaseline = state.stampCounter
         }
         wikis[key] = state
+        let wakeups = listeners[event.wikiID]?.values
+        lock.unlock()
+        for listener in wakeups ?? [:].values {
+            listener.yield(())
+        }
         return delivered
     }
 
@@ -325,7 +377,7 @@ final class DaemonStoreEventCoordinator: @unchecked Sendable {
         // Watermarks for the reply: the delivery counter at handshake time.
         var lastSequence: [String: UInt64] = [:]
         for wikiID in preparedWikiIDs {
-            lastSequence[wikiID] = wikis[wikiID]?.deliveredWatermark ?? 0
+            lastSequence[wikiID] = wikis[wikiID]?.legacyXPCBaseline ?? 0
         }
 
         guard let sinkID,
@@ -347,8 +399,8 @@ final class DaemonStoreEventCoordinator: @unchecked Sendable {
                     DaemonStoreEventEnvelope(event: stamped), to: proxy.sink)
             }
             if let highest = replay.last?.sequence,
-               highest > state.deliveredWatermark {
-                state.deliveredWatermark = highest
+               highest > state.legacyXPCBaseline {
+                state.legacyXPCBaseline = highest
             }
             wikis[wikiID] = state
         }

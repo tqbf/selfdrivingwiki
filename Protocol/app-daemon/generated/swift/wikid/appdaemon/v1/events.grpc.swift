@@ -1,13 +1,24 @@
-/// Event subscription (first slice): REGISTRY events only.
+/// Registry and wiki-scoped store event subscriptions.
 ///
-/// Ordering contract for this family: registry events carry a per-daemon
-/// monotonic `sequence`. The stream has NO replay: a subscriber that needs a
-/// consistent view establishes it by calling ListWikis (the authoritative
-/// read) BEFORE subscribing, and re-lists after every event (registry events
-/// are self-validating — the client answers them by re-reading the whole
+/// Ordering contract for this file, per family:
+///
+/// REGISTRY: events carry a per-daemon monotonic `sequence`. The registry
+/// stream has NO replay: a subscriber that needs a consistent view
+/// establishes it by calling ListWikis (the authoritative read) BEFORE
+/// subscribing, and re-lists after every event (registry events are
+/// self-validating — the client answers them by re-reading the whole
 /// registry, so a dropped or duplicated event costs one idempotent reload).
 /// On RESYNC_REQUIRED (overflow, epoch change, or daemon restart) the client
 /// drops the stream, re-lists, and re-subscribes from a fresh baseline.
+///
+/// STORE: events are wiki-scoped with per-(epoch, wiki) replay. A subscriber
+/// may resume from a StoreEventCursor; events between the cursor and the log
+/// end replay exactly once before live delivery. On RESYNC_REQUIRED (cursor
+/// evicted from the bounded log, or epoch change) the client re-reads
+/// authoritative state and re-subscribes from a fresh cursor. A wiki that is
+/// absent or not yet prepared simply waits with no events — a mistyped wiki
+/// id is indistinguishable from an idle one, so clients should confirm the
+/// wiki exists (ListWikis) before subscribing.
 
 // DO NOT EDIT.
 // swift-format-ignore-file

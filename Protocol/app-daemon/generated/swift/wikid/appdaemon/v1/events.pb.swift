@@ -8,16 +8,27 @@
 // For information on using the generated types, please see the documentation:
 //   https://github.com/apple/swift-protobuf/
 
-/// Event subscription (first slice): REGISTRY events only.
+/// Registry and wiki-scoped store event subscriptions.
 ///
-/// Ordering contract for this family: registry events carry a per-daemon
-/// monotonic `sequence`. The stream has NO replay: a subscriber that needs a
-/// consistent view establishes it by calling ListWikis (the authoritative
-/// read) BEFORE subscribing, and re-lists after every event (registry events
-/// are self-validating — the client answers them by re-reading the whole
+/// Ordering contract for this file, per family:
+///
+/// REGISTRY: events carry a per-daemon monotonic `sequence`. The registry
+/// stream has NO replay: a subscriber that needs a consistent view
+/// establishes it by calling ListWikis (the authoritative read) BEFORE
+/// subscribing, and re-lists after every event (registry events are
+/// self-validating — the client answers them by re-reading the whole
 /// registry, so a dropped or duplicated event costs one idempotent reload).
 /// On RESYNC_REQUIRED (overflow, epoch change, or daemon restart) the client
 /// drops the stream, re-lists, and re-subscribes from a fresh baseline.
+///
+/// STORE: events are wiki-scoped with per-(epoch, wiki) replay. A subscriber
+/// may resume from a StoreEventCursor; events between the cursor and the log
+/// end replay exactly once before live delivery. On RESYNC_REQUIRED (cursor
+/// evicted from the bounded log, or epoch change) the client re-reads
+/// authoritative state and re-subscribes from a fresh cursor. A wiki that is
+/// absent or not yet prepared simply waits with no events — a mistyped wiki
+/// id is indistinguishable from an idle one, so clients should confirm the
+/// wiki exists (ListWikis) before subscribing.
 
 import SwiftProtobuf
 
@@ -38,6 +49,7 @@ public nonisolated enum AppDaemonEventFamily: SwiftProtobuf.Enum, Swift.CaseIter
 
   /// Registry mutations (wikis.json create/rename/delete).
   case registry // = 1
+  case store // = 17
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -48,6 +60,7 @@ public nonisolated enum AppDaemonEventFamily: SwiftProtobuf.Enum, Swift.CaseIter
     switch rawValue {
     case 0: self = .unspecified
     case 1: self = .registry
+    case 17: self = .store
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -56,6 +69,7 @@ public nonisolated enum AppDaemonEventFamily: SwiftProtobuf.Enum, Swift.CaseIter
     switch self {
     case .unspecified: return 0
     case .registry: return 1
+    case .store: return 17
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -64,6 +78,7 @@ public nonisolated enum AppDaemonEventFamily: SwiftProtobuf.Enum, Swift.CaseIter
   public static let allCases: [AppDaemonEventFamily] = [
     .unspecified,
     .registry,
+    .store,
   ]
 
 }
@@ -73,24 +88,62 @@ public nonisolated struct AppDaemonSubscribeEventsRequest: Sendable {
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  /// Event families the caller wants. First slice: REGISTRY only — the
-  /// server rejects any other family with INVALID_REQUEST so a client never
-  /// believes a family is flowing when it is not.
+  /// For store events, request STORE alone and specify exactly one wiki.
   public var families: [AppDaemonEventFamily] = []
+
+  public var wikiID: AppDaemonWikiId {
+    get {_wikiID ?? AppDaemonWikiId()}
+    set {_wikiID = newValue}
+  }
+  /// Returns true if `wikiID` has been explicitly set.
+  public var hasWikiID: Bool {self._wikiID != nil}
+  /// Clears the value of `wikiID`. Subsequent reads from it will return its default value.
+  public mutating func clearWikiID() {self._wikiID = nil}
+
+  /// Resume after this sequence in the specified wiki and epoch. If absent,
+  /// start at the current end of the log. Registry does not support replay.
+  public var resumeCursor: AppDaemonStoreEventCursor {
+    get {_resumeCursor ?? AppDaemonStoreEventCursor()}
+    set {_resumeCursor = newValue}
+  }
+  /// Returns true if `resumeCursor` has been explicitly set.
+  public var hasResumeCursor: Bool {self._resumeCursor != nil}
+  /// Clears the value of `resumeCursor`. Subsequent reads from it will return its default value.
+  public mutating func clearResumeCursor() {self._resumeCursor = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _wikiID: AppDaemonWikiId? = nil
+  fileprivate var _resumeCursor: AppDaemonStoreEventCursor? = nil
+}
+
+public nonisolated struct AppDaemonStoreEventCursor: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var epoch: UInt64 = 0
+
+  public var sequence: UInt64 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 }
 
-/// One streamed event. The `sequence` is the daemon-wide monotonically
-/// increasing cursor (per daemon instance); it is informational in this
-/// family (see the file header for the resync contract).
+/// One streamed event. `sequence` semantics are per family: for REGISTRY it
+/// is the daemon-wide monotonically increasing cursor and is informational
+/// (see the file header for the resync contract); for STORE it is the
+/// load-bearing per-(epoch, wiki) resume position — a StoreEventCursor names
+/// exactly this epoch + sequence.
 public nonisolated struct AppDaemonDaemonEvent: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
+  /// Set only on STORE frames; REGISTRY frames leave it zero.
   public var sequence: UInt64 = 0
 
   public var event: AppDaemonDaemonEvent.OneOf_Event? = nil
@@ -103,10 +156,21 @@ public nonisolated struct AppDaemonDaemonEvent: Sendable {
     set {event = .registry(newValue)}
   }
 
+  public var store: AppDaemonStoreEvent {
+    get {
+      if case .store(let v)? = event {return v}
+      return AppDaemonStoreEvent()
+    }
+    set {event = .store(newValue)}
+  }
+
+  public var epoch: UInt64 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Event: Equatable, Sendable {
     case registry(AppDaemonRegistryEvent)
+    case store(AppDaemonStoreEvent)
 
   }
 
@@ -197,12 +261,12 @@ public nonisolated struct AppDaemonRegistryEvent: Sendable {
 fileprivate nonisolated let _protobuf_package = "wikid.appdaemon.v1"
 
 nonisolated extension AppDaemonEventFamily: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0EVENT_FAMILY_UNSPECIFIED\0\u{1}EVENT_FAMILY_REGISTRY\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0EVENT_FAMILY_UNSPECIFIED\0\u{1}EVENT_FAMILY_REGISTRY\0\u{2}\u{10}EVENT_FAMILY_STORE\0")
 }
 
 nonisolated extension AppDaemonSubscribeEventsRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SubscribeEventsRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}families\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}families\0\u{3}wiki_id\0\u{3}resume_cursor\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -211,20 +275,69 @@ nonisolated extension AppDaemonSubscribeEventsRequest: SwiftProtobuf.Message, Sw
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedEnumField(value: &self.families) }()
+      case 2: try { try decoder.decodeSingularMessageField(value: &self._wikiID) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._resumeCursor) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.families.isEmpty {
       try visitor.visitPackedEnumField(value: self.families, fieldNumber: 1)
     }
+    try { if let v = self._wikiID {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    } }()
+    try { if let v = self._resumeCursor {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonSubscribeEventsRequest, rhs: AppDaemonSubscribeEventsRequest) -> Bool {
     if lhs.families != rhs.families {return false}
+    if lhs._wikiID != rhs._wikiID {return false}
+    if lhs._resumeCursor != rhs._resumeCursor {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonStoreEventCursor: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".StoreEventCursor"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}epoch\0\u{1}sequence\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.epoch) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.sequence) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.epoch != 0 {
+      try visitor.visitSingularUInt64Field(value: self.epoch, fieldNumber: 1)
+    }
+    if self.sequence != 0 {
+      try visitor.visitSingularUInt64Field(value: self.sequence, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonStoreEventCursor, rhs: AppDaemonStoreEventCursor) -> Bool {
+    if lhs.epoch != rhs.epoch {return false}
+    if lhs.sequence != rhs.sequence {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -232,7 +345,7 @@ nonisolated extension AppDaemonSubscribeEventsRequest: SwiftProtobuf.Message, Sw
 
 nonisolated extension AppDaemonDaemonEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".DaemonEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}sequence\0\u{1}registry\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}sequence\0\u{1}registry\0\u{1}store\0\u{1}epoch\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -254,6 +367,20 @@ nonisolated extension AppDaemonDaemonEvent: SwiftProtobuf.Message, SwiftProtobuf
           self.event = .registry(v)
         }
       }()
+      case 3: try {
+        var v: AppDaemonStoreEvent?
+        var hadOneofValue = false
+        if let current = self.event {
+          hadOneofValue = true
+          if case .store(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.event = .store(v)
+        }
+      }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.epoch) }()
       default: break
       }
     }
@@ -267,15 +394,27 @@ nonisolated extension AppDaemonDaemonEvent: SwiftProtobuf.Message, SwiftProtobuf
     if self.sequence != 0 {
       try visitor.visitSingularUInt64Field(value: self.sequence, fieldNumber: 1)
     }
-    try { if case .registry(let v)? = self.event {
+    switch self.event {
+    case .registry?: try {
+      guard case .registry(let v)? = self.event else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
-    } }()
+    }()
+    case .store?: try {
+      guard case .store(let v)? = self.event else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    }()
+    case nil: break
+    }
+    if self.epoch != 0 {
+      try visitor.visitSingularUInt64Field(value: self.epoch, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonDaemonEvent, rhs: AppDaemonDaemonEvent) -> Bool {
     if lhs.sequence != rhs.sequence {return false}
     if lhs.event != rhs.event {return false}
+    if lhs.epoch != rhs.epoch {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
