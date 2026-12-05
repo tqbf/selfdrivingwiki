@@ -304,6 +304,31 @@ struct DaemonStoreEventTests {
 
     // MARK: - Live fanout
 
+    @Test func sameWikiCursorsAdvanceIndependentlyAndOnlyLaggingCursorOverflows() throws {
+        let coordinator = DaemonStoreEventCoordinator(epoch: 42)
+        let wikiID = WikiID(rawValue: ULID.generate())
+        let change = ResourceChangeEvent(wikiID: wikiID, kind: .page, id: ULID.generate(), change: .updated)
+        var fast = coordinator.startCursor(wikiID: wikiID)
+        var slow = fast
+        coordinator.ingest(event: change, changeToken: nil, proxies: [])
+        #expect(try coordinator.nextEvent(wikiID: wikiID, cursor: &fast)?.sequence == 1)
+        #expect(slow.sequence == 0)
+        #expect(try coordinator.nextEvent(wikiID: wikiID, cursor: &slow)?.sequence == 1)
+        #expect(try coordinator.nextEvent(wikiID: wikiID, cursor: &fast) == nil)
+        for index in 1...DaemonStoreLimits.sinkEventBufferCapacity + 1 {
+            coordinator.ingest(event: change, changeToken: nil, proxies: [])
+            #expect(try coordinator.nextEvent(wikiID: wikiID, cursor: &fast)?.sequence == UInt64(index + 1))
+        }
+        #expect(throws: DaemonStoreEventCoordinator.CursorError.self) {
+            try coordinator.nextEvent(wikiID: wikiID, cursor: &slow)
+        }
+        let replacement = DaemonStoreEventCoordinator(epoch: 43)
+        var stale = DaemonStoreEventCoordinator.Cursor(epoch: 42, sequence: 0)
+        #expect(throws: DaemonStoreEventCoordinator.CursorError.self) {
+            try replacement.nextEvent(wikiID: wikiID, cursor: &stale)
+        }
+    }
+
     @Test func twoLiveSinksEachReceiveEveryEventAfterTheirHandshake()
         async throws {
         let daemon = try makeDaemon()

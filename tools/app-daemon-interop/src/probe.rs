@@ -295,6 +295,8 @@ pub async fn run(args: ProbeArgs) -> Result<(), String> {
     // 4. Typed events: subscribe and consume every corpus event case.
     let mut request = Request::new(SubscribeEventsRequest {
         families: vec![crate::proto::EventFamily::Registry as i32],
+        wiki_id: None,
+        resume_cursor: None,
     });
     request.metadata_mut().insert("authorization", bearer);
     let mut stream = client

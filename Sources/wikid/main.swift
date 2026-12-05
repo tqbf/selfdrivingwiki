@@ -1033,7 +1033,7 @@ private func makeGRPCAdmissionCoordinator(
 }
 
 func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handlers {
-            .init(
+    var handlers = AppDaemonServiceProvider.Handlers(
                 createWiki: { name in
                     let data = await daemon.createWikiOverSocket(name: name)
                     guard let data else {
@@ -1658,6 +1658,36 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                         operation: DaemonStoreOperation.sessionBootstrap.rawValue)
                     return try GRPCStoreMapping.storeSessionBootstrapReply(result)
                 })
+    handlers.storeEvents = { request, write in
+        let wikiID = WikiID(rawValue: try GRPCStoreMapping.stagingWikiID(request.wikiID, present: request.hasWikiID))
+        let coordinator = daemon.storeEvents
+        let wakeups = coordinator.wakeups(wikiID: wikiID)
+        var cursor = request.hasResumeCursor
+            ? DaemonStoreEventCoordinator.Cursor(epoch: request.resumeCursor.epoch, sequence: request.resumeCursor.sequence)
+            : coordinator.startCursor(wikiID: wikiID)
+        defer { wakeups.finish() }
+        var signals = wakeups.stream.makeAsyncIterator()
+        do {
+            repeat {
+                while let event = try coordinator.nextEvent(wikiID: wikiID, cursor: &cursor) {
+                    try Task.checkCancellation()
+                    let batch = try event.batch.map(GRPCStoreMapping.mutationEvent)
+                    try await write(.with {
+                        $0.epoch = event.epoch
+                        $0.sequence = event.sequence
+                        $0.store = .with {
+                            $0.wikiID.value = event.wikiID
+                            $0.changeToken = event.changeToken
+                            $0.batch = batch
+                        }
+                    })
+                }
+            } while await signals.next() != nil
+        } catch DaemonStoreEventCoordinator.CursorError.resyncRequired {
+            throw AppDaemonFailure(code: .resyncRequired, message: "Store event cursor is no longer available; reload authoritative state")
+        }
+    }
+    return handlers
 }
 #endif
 

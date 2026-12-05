@@ -30,7 +30,11 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
     /// Shared application operations behind the transport boundary. Kept
     /// protocol-shaped so fixtures can drive every reply (the shipping wiring
     /// routes to the same operations the XPC exporter calls).
+    public typealias StoreEventWriter = @Sendable (AppDaemonDaemonEvent) async throws -> Void
+    public typealias StoreEventProducer = @Sendable (AppDaemonSubscribeEventsRequest, StoreEventWriter) async throws -> Void
+
     public struct Handlers: Sendable {
+        public var storeEvents: StoreEventProducer? = nil
         /// The wiki registry, MRU-ordered — the authoritative read.
         public var listWikis: @Sendable () async throws -> AppDaemonListWikisReply
         /// Create a wiki; returns the assigned descriptor.
@@ -358,7 +362,31 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         // a stream that dies after one frame.
         let session = try await wire {
             let authenticated = try authenticate(request.metadata)
-            // First slice: REGISTRY only. Reject anything else so a client
+            if request.message.families == [.store], handlers.storeEvents != nil,
+               !request.message.wikiID.value.isEmpty {
+                return authenticated
+            }
+            // Split diagnostics: name the actual client mistake instead of
+            // falling through to the family-served error for the likeliest
+            // wrong-request shapes.
+            if request.message.families.contains(.store) {
+                if request.message.wikiID.value.isEmpty {
+                    throw AppDaemonFailure(
+                        code: .invalidRequest,
+                        message: "A store subscription requires one wiki")
+                }
+                if handlers.storeEvents == nil {
+                    throw AppDaemonFailure(
+                        code: .unavailable,
+                        message: "Store event streaming is not available on this server")
+                }
+            }
+            guard !request.message.hasWikiID, !request.message.hasResumeCursor else {
+                throw AppDaemonFailure(
+                    code: .invalidRequest,
+                    message: "Only store subscriptions carry a wiki or resume cursor; registry subscriptions take neither")
+            }
+            // Reject unsupported combinations so a client
             // never believes a family is flowing when it is not.
             for family in request.message.families {
                 guard family == .registry else {
@@ -376,9 +404,23 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         // the stream cannot outlive its session atomically. The RPC's
         // cancellation handle is captured for the handle so revocation can
         // interrupt a subscriber stalled in transport flow control.
+        if request.message.families == [.store], let produce = handlers.storeEvents {
+            let handle = SubscriptionHandle(close: {})
+            handle.attachCancellation(context.cancellation)
+            guard store.registerStream(sessionHex: session.credentialHex, handle) else {
+                throw AppDaemonFailure(code: .unauthenticated, message: "Session revoked")
+            }
+            let message = request.message
+            return GRPCCore.StreamingServerResponse(metadata: [:]) { writer in
+                defer { self.store.unregisterStream(sessionHex: session.credentialHex, id: handle.id) }
+                return try await self.wire {
+                    try await produce(message) { try await writer.write($0) }
+                    return GRPCCore.Metadata()
+                }
+            }
+        }
         let subscription = hub.subscribe()
-        let handle = SubscriptionHandle(
-            hub: hub, subscriptionID: subscription.id, sessionHex: session.credentialHex)
+        let handle = SubscriptionHandle { [hub] in hub.close(subscriptionID: subscription.id) }
         handle.attachCancellation(context.cancellation)
         guard store.registerStream(sessionHex: session.credentialHex, handle) else {
             handle.finish()
@@ -1008,17 +1050,13 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
     // swiftlint:disable:next unchecked_sendable
     private final class SubscriptionHandle: DaemonSessionStore.SessionStreamHandle, @unchecked Sendable {
         let id = UUID()
-        private let hub: DaemonRegistryEventHub
-        private let subscriptionID: UUID
-        private let sessionHex: String
+        private let close: @Sendable () -> Void
         private let lock = NSLock()
         private var terminated = false
         private var cancellation: GRPCCore.ServerContext.RPCCancellationHandle?
 
-        init(hub: DaemonRegistryEventHub, subscriptionID: UUID, sessionHex: String) {
-            self.hub = hub
-            self.subscriptionID = subscriptionID
-            self.sessionHex = sessionHex
+        init(close: @escaping @Sendable () -> Void) {
+            self.close = close
         }
 
         /// Attach the RPC's cancellation handle (called once, right after
@@ -1039,7 +1077,7 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             terminated = true
             cancellation = self.cancellation
             lock.unlock()
-            hub.close(subscriptionID: subscriptionID)
+            close()
             // Out-of-band interrupt AFTER the hub state is recorded: a
             // writer suspended in transport flow control unwinds through
             // the cancelled task instead of waiting for the queue.
