@@ -535,6 +535,7 @@ impl AppDaemon for FixtureServer {
             sequence += 1;
             events.push(DaemonEvent {
                 sequence,
+                epoch: 0,
                 event: Some(v1::daemon_event::Event::Registry(
                     corpus::Corpus::registry_event(event).map_err(Status::internal)?,
                 )),
