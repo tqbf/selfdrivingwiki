@@ -921,8 +921,20 @@ do {
     DebugLog.store("wikid: scoped-run lease manager unavailable: \(error)")
     throw error
 }
-let daemonSocket = try DaemonSearchSocketServer(containerDirectory: containerDirectory) { request in
-    await domainDispatcher.handle(request)
+let daemonSocket: DaemonSearchSocketServer
+do {
+    daemonSocket = try DaemonSearchSocketServer(containerDirectory: containerDirectory) { request in
+        await domainDispatcher.handle(request)
+    }
+} catch SearchSocketError.serverAlreadyRunning(let path) {
+    // Another daemon owns the sockets (e.g. a stale instance across a
+    // reinstall). Trapping here crashes every launchd respawn while the
+    // stale instance keeps serving; exit quietly instead — the running
+    // daemon is the one clients should talk to.
+    DebugLog.store("wikid: another daemon already serves \(path); exiting")
+    exit(0)
+} catch {
+    throw error
 }
 let processLifetime = DaemonProcessLifetimeCoordinator(
     shutdown: {
@@ -962,7 +974,17 @@ let delegate = WikiDaemonListenerDelegate(daemon: daemon)
 // Clients connect via `NSXPCConnection(serviceName: WikiDaemonServiceName)`.
 // The system auto-launches the service on the first connection and terminates
 // it after idle (no LaunchAgent plist, no launchctl, no stale-daemon races).
-let listener = NSXPCListener.service()
+// `WIKI_DAEMON_XPC_LISTENER_LABEL` selects a mach-service listener for
+// standalone drivers (the signed smoke's LaunchAgent context): a plain
+// launchd daemon cannot use `.service()` — it traps in resume() because
+// no XPC service dictionary exists in that context. Production (the
+// bundled XPC service) keeps `.service()`.
+let listener: NSXPCListener
+if let agentLabel = ProcessInfo.processInfo.environment["WIKI_DAEMON_XPC_LISTENER_LABEL"] {
+    listener = NSXPCListener(machServiceName: agentLabel)
+} else {
+    listener = NSXPCListener.service()
+}
 listener.delegate = delegate
 
 // `resume()` must be called from the SYNCHRONOUS top-level main frame, never

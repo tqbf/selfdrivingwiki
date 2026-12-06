@@ -40,8 +40,32 @@ fail() { printf 'test-signed-app-daemon-grpc: FAIL: %s\n' "$*" >&2; exit 1; }
 log "== building the signed app"
 (cd "$REPO_ROOT" && make build) || fail "make build failed"
 
-# `make run` owns stopping the installed app before it replaces the bundle.
-# Do not sweep app, extension, or launchd daemon processes here by name.
+# Stale daemons survive app reinstalls: a launchd-spawned wikid from the
+# previous bundle keeps the search-socket flock, so every fresh daemon
+# exits "already running" and the smoke's XPC admission fails. Clear the
+# stale instance by VERIFIED identity — PID plus exact executable path —
+# never by command-line pattern (ProcessSignalSafetyAuditTests contract).
+log "== stopping stale daemons (verified executable path)"
+for pid in $(pgrep -x wikid); do
+  exe=$(ps -p "$pid" -o comm= 2>/dev/null)
+  case "$exe" in
+    */wikid.xpc/Contents/MacOS/wikid|*/build/wikid)
+      kill -TERM "$pid" 2>/dev/null || true ;;
+  esac
+done
+for _ in $(seq 1 20); do
+  pgrep -x wikid >/dev/null 2>&1 || break
+  sleep 0.5
+done
+for pid in $(pgrep -x wikid); do
+  exe=$(ps -p "$pid" -o comm= 2>/dev/null)
+  case "$exe" in
+    */wikid.xpc/Contents/MacOS/wikid|*/build/wikid)
+      kill -KILL "$pid" 2>/dev/null || true ;;
+  esac
+done
+sleep 1
+
 # 3. Launch — REUSING make run for the default path.
 if [ "${SMOKE_SKIP_INSTALL:-0}" = "1" ]; then
   log "== SMOKE_SKIP_INSTALL=1: opening the existing /Applications copy"
