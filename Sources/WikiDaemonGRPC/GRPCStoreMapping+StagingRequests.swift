@@ -68,6 +68,10 @@ extension GRPCStoreMapping {
             payloadFingerprintSHA256Hex: stagingHex(request.originalPayloadDigest))
     }
 
+    public static func mutationOutcomeArm(for operation: DaemonStoreOperation) -> UInt32? {
+        mutationOperationsByArm.first { $0.value == operation }?.key
+    }
+
     // StoreMutationRequest.operation field numbers, not enum ordinals.
     private static let mutationOperationsByArm: [UInt32: DaemonStoreOperation] = [
         1: .abandonWorkspace, 2: .addBytelessSource, 3: .appendLog,

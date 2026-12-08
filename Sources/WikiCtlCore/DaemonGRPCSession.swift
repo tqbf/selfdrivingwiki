@@ -4,6 +4,7 @@ import WikiDaemonContract
 import WikiDaemonGRPC
 import WikiDaemonGRPCContract
 import WikiFSCore
+import WikiFSEngine
 
 /// The app-side gRPC session over the XPC-admitted endpoint.
 ///
@@ -47,6 +48,14 @@ public final class DaemonGRPCSession: @unchecked Sendable {
     /// Admit + bootstrap. Throws ``StartFailure`` — typed, never a string
     /// match. On success the session is ready for workload calls.
     public func start() async throws {
+        client = try await Self.bootstrap(connection: connection)
+    }
+
+    /// Returns the bootstrapped client for typed workload adapters to share.
+    /// The caller owns its lifetime and closes it when the XPC session ends.
+    public static func bootstrap(
+        connection: WikiDaemonConnection
+    ) async throws(StartFailure) -> AppDaemonSessionClient {
         let admissionReply: DaemonGRPCAdmissionReply
         do {
             admissionReply = try await connection.grpcAdmission()
@@ -65,14 +74,18 @@ public final class DaemonGRPCSession: @unchecked Sendable {
             bootstrapCredentialHex: bootstrap,
             daemonInstanceID: instanceID,
             expiresAt: Date().addingTimeInterval(validFor))
-        let sessionClient = try AppDaemonSessionClient(admission: admission)
         do {
-            try await sessionClient.bootstrap()
+            let sessionClient = try AppDaemonSessionClient(admission: admission)
+            do {
+                try await sessionClient.bootstrap()
+                return sessionClient
+            } catch {
+                sessionClient.close()
+                throw error
+            }
         } catch {
-            sessionClient.close()
             throw StartFailure.bootstrapFailed(error as? AppDaemonFailure)
         }
-        client = sessionClient
     }
 
     /// The wiki registry, MRU-ordered — typed domain values.
@@ -105,6 +118,195 @@ public final class DaemonGRPCSession: @unchecked Sendable {
 
     deinit {
         close()
+    }
+}
+
+/// Reads queue ownership without exposing protobuf state to the app.
+public struct GRPCQueueOwnershipClient: Sendable {
+    private let session: AppDaemonSessionClient
+
+    public init(session: AppDaemonSessionClient) {
+        self.session = session
+    }
+
+    public func servingEpoch() async throws -> QueueOwnershipEpoch? {
+        let reply = try await session.getQueueOwnershipStatus()
+        guard reply.hasOwnership, reply.ownership.hasEpoch else {
+            throw AppDaemonFailure(code: .invalidRequest, message: "Missing queue ownership epoch")
+        }
+        switch reply.ownership.hostState {
+        case .serving:
+            return QueueOwnershipEpoch(rawValue: reply.ownership.epoch.value)
+        case .relinquishing, .relinquished, .shutdownBlocked:
+            return nil
+        case .unspecified, .UNRECOGNIZED:
+            throw AppDaemonFailure(code: .invalidRequest, message: "Unknown queue host state")
+        }
+    }
+}
+
+public struct GRPCQueueCommandClient: Sendable {
+    private let session: AppDaemonSessionClient
+
+    public init(session: AppDaemonSessionClient) {
+        self.session = session
+    }
+
+    public func enqueue(_ request: QueueItemRequest) async throws -> QueueItem.ID {
+        let reply = try await session.enqueue(.with {
+            $0.wikiID.value = request.wikiID.rawValue
+            $0.workKind = GRPCQueuePayload.encodeKind(request.queue)
+            $0.itemPayload = GRPCQueuePayload.encode(request.payload)
+            if let dedupe = request.dedupeKey { $0.dedupeKey = dedupe.rawValue }
+        })
+        guard reply.hasItemID, !reply.itemID.value.isEmpty else {
+            throw AppDaemonFailure(code: .unavailable, message: "EnqueueItem reply is missing the item ID")
+        }
+        return QueueItemID(rawValue: reply.itemID.value)
+    }
+
+    public func loadAllActivitySnapshots() async throws -> [QueueItem.ID: QueueEngine.ActivitySnapshot] {
+        let reply = try await session.loadQueueActivitySnapshots()
+        var snapshots: [QueueItem.ID: QueueEngine.ActivitySnapshot] = [:]
+        for row in reply.rows {
+            let id = try GRPCStoreMapping.queueItemID(row.itemID, present: row.hasItemID, operation: "LoadQueueActivitySnapshots")
+            snapshots[id] = .init(
+                usage: row.hasUsage ? GRPCSessionUsage.decode(row.usage) : nil,
+                logURL: row.hasLogURL ? URL(string: row.logURL) : nil,
+                debugURL: row.hasDebugURL ? URL(string: row.debugURL) : nil,
+                progressLog: row.progressLog)
+        }
+        return snapshots
+    }
+
+    public func loadTranscript(for itemID: QueueItem.ID) async throws -> [ChatTranscriptItem] {
+        let reply = try await session.loadQueueTranscript(.with { $0.itemID.value = itemID.rawValue })
+        guard reply.items.count == reply.rows.count else {
+            throw AppDaemonFailure(code: .unavailable, message: "Queue transcript reply is missing typed items")
+        }
+        return try reply.items.map(GRPCTranscript.decode)
+    }
+
+    public func loadQueueReport(for id: QueueItem.ID) async throws -> QueueReportLoadResult {
+        let reply = try await session.loadQueueReport(.with { $0.itemID.value = id.rawValue })
+        switch reply.outcome {
+        case .loaded(let report): return .loaded(try GRPCQueueReport.decode(report))
+        case .notReported: return .notReported
+        case .unavailable(let value) where value.hasReason: return .unavailable(reason: value.reason)
+        default: throw AppDaemonFailure(code: .unavailable, message: "Invalid queue report outcome")
+        }
+    }
+
+    public func loadQueueReportSummaries(for ids: [QueueItem.ID]) async throws -> QueueReportSummariesResult {
+        let reply = try await session.loadQueueReportSummaries(.with {
+            $0.itemIds = ids.map { id in .with { $0.value = id.rawValue } }
+        })
+        if reply.hasUnavailableReason { return .unavailable(reason: reply.unavailableReason) }
+        var summaries: [QueueItem.ID: QueueReportSummary] = [:]
+        for row in reply.summaries {
+            let summary = try GRPCQueueReport.decode(row)
+            guard summaries.updateValue(summary, forKey: summary.itemID) == nil else {
+                throw AppDaemonFailure(code: .unavailable, message: "Duplicate queue report summary")
+            }
+        }
+        return .loaded(summaries)
+    }
+
+    public func snapshot() async throws -> QueueSnapshot {
+        let reply = try await session.queueSnapshot()
+        let invalid = AppDaemonFailure(code: .unavailable, message: "Invalid queue snapshot reply")
+        var snapshot = QueueSnapshot()
+        for lane in reply.runStates {
+            let kind = try GRPCQueuePayload.decodeKind(lane.kind)
+            switch lane.state {
+            case .running: snapshot.runStates[kind] = .running
+            case .paused: snapshot.runStates[kind] = .paused
+            case .unspecified, .UNRECOGNIZED: throw invalid
+            }
+        }
+        for (provider, count) in reply.providerCounts {
+            guard let count = Int(exactly: count) else { throw invalid }
+            snapshot.providerCounts[ProviderID(rawValue: provider)] = count
+        }
+        snapshot.activeIngestionWikis = Set(reply.activeIngestionWikis.map { WikiID(rawValue: $0.value) })
+        for row in reply.rows.sorted(by: { $0.order < $1.order }) {
+            guard row.hasItemPayload, row.hasOrderingKey, row.hasItemID, row.hasWikiID,
+                  row.hasEnqueuedAt, let attempt = Int(exactly: row.attempt) else { throw invalid }
+            let state: QueueItemState
+            switch row.state {
+            case .queued: state = .queued
+            case .running: state = .running
+            case .completed: state = .completed
+            case .failed: state = .failed
+            case .cancelled: state = .cancelled
+            case .unspecified, .UNRECOGNIZED: throw invalid
+            }
+            func milliseconds(_ seconds: Int64, _ nanos: Int32) throws -> Int64 {
+                let (base, overflow) = seconds.multipliedReportingOverflow(by: 1_000)
+                let (value, additionOverflow) = base.addingReportingOverflow(Int64(nanos) / 1_000_000)
+                guard !overflow, !additionOverflow, (0..<1_000_000_000).contains(nanos) else { throw invalid }
+                return value
+            }
+            let item = try QueueItem(
+                id: QueueItemID(rawValue: row.itemID.value),
+                queue: GRPCQueuePayload.decodeKind(row.workKind),
+                wikiID: WikiID(rawValue: row.wikiID.value),
+                payload: GRPCQueuePayload.decode(row.itemPayload), state: state,
+                orderingKey: row.orderingKey,
+                providerID: row.hasProviderID ? ProviderID(rawValue: row.providerID) : nil,
+                attempt: attempt, error: row.hasFailureSummary ? row.failureSummary : nil,
+                createdAt: milliseconds(row.enqueuedAt.seconds, row.enqueuedAt.nanos),
+                startedAt: row.hasStartedAt ? milliseconds(row.startedAt.seconds, row.startedAt.nanos) : nil,
+                finishedAt: row.hasFinishedAt ? milliseconds(row.finishedAt.seconds, row.finishedAt.nanos) : nil,
+                admissionReason: row.hasAdmissionReason ? row.admissionReason : nil,
+                admissionCheckedAt: row.hasAdmissionCheckedAt ? milliseconds(row.admissionCheckedAt.seconds, row.admissionCheckedAt.nanos) : nil)
+            if state == .queued || state == .running { snapshot.activeItems.append(item) }
+            else { snapshot.recentItems.append(item) }
+        }
+        return snapshot
+    }
+
+    private func wireKind(_ queue: QueueKind) throws -> AppDaemonQueueKind {
+        switch queue {
+        case .ingestion: .ingestion
+        case .transcription: .transcription
+        case .extraction:
+            throw AppDaemonFailure(code: .invalidRequest, message: "Extraction is not represented in the queue RPC schema")
+        }
+    }
+
+    public func pause(_ queue: QueueKind) async throws {
+        let kind = try wireKind(queue)
+        try await session.pauseQueue(.with { $0.kind = kind })
+    }
+
+    public func resume(_ queue: QueueKind) async throws {
+        let kind = try wireKind(queue)
+        try await session.resumeQueue(.with { $0.kind = kind })
+    }
+
+    public func halt(_ queue: QueueKind) async throws {
+        let kind = try wireKind(queue)
+        try await session.haltQueue(.with { $0.kind = kind })
+    }
+
+    public func hasActiveWork(for wikiID: WikiID) async throws -> Bool {
+        try await session.hasActiveWork(.with { $0.wikiID.value = wikiID.rawValue })
+    }
+
+    public func reorderItem(id: QueueItem.ID, beforeItemID: QueueItem.ID?) async throws {
+        try await session.reorderItem(.with {
+            $0.itemID.value = id.rawValue
+            if let beforeItemID { $0.beforeItemID.value = beforeItemID.rawValue }
+        })
+    }
+
+    public func cancelItem(_ id: QueueItem.ID) async throws {
+        try await session.cancelItem(.with { $0.itemID.value = id.rawValue })
+    }
+
+    public func retryItem(_ id: QueueItem.ID) async throws {
+        try await session.retryItem(.with { $0.itemID.value = id.rawValue })
     }
 }
 

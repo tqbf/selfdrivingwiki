@@ -3,6 +3,7 @@ import Foundation
 import GRPCCore
 import SwiftProtobuf
 import Testing
+import WikiCtlCore
 import WikiDaemonContract
 import WikiDaemonGRPC
 import WikiDaemonGRPCContract
@@ -143,10 +144,14 @@ struct GRPCChatStoreTests {
             let s = f.session
             let store = try await f.daemon.domainCommandStore(wikiID: f.wiki)
             let chat = try await store.createChat(kind: .edit, title: "Existing chat")
-            try await capabilityMismatch("SubmitChatTurn request schema cannot carry the turn submission") {
+            do {
                 _ = try await h.submitChatTurn(s, .with {
                     $0.wikiID = f.wireWiki; $0.existing.value = chat.id.rawValue
                 })
+                Issue.record("Expected missing submission to be rejected")
+            } catch let failure as AppDaemonFailure {
+                #expect(failure.code == .invalidRequest)
+                #expect(failure.message == "SubmitChatTurn requires a submission")
             }
             try await capabilityMismatch("GetChatDiagnostics legacy export has no reset reference") {
                 _ = try await h.getChatDiagnostics(s, .with { $0.chatID.value = chat.id.rawValue })
@@ -258,6 +263,37 @@ struct GRPCChatStoreTests {
                 #expect(chat.modelId == Fixture.modelID)
                 #expect(chat.configuredThinkingOptionID?.rawValue == value)
             }
+        }
+    }
+
+    @Test func structuredDraftSubmissionPersistsAndRehydrates() async throws {
+        try await withFixture { f in
+            let submission = ChatTurnSubmission(
+                commandID: .init(rawValue: ULID.generate()), turnID: .init(rawValue: ULID.generate()),
+                userText: "Compare these references", contextReferences: [
+                    .source(.init(rawValue: ULID.generate())), .page(.init(rawValue: ULID.generate()))
+                ], submittedAt: Date(timeIntervalSince1970: 1_750_000_000))
+            let reply = try await f.handlers.submitChatTurn(f.session, .with {
+                $0.wikiID = f.wireWiki
+                $0.submission = GRPCChatSubmission.encode(submission)
+                $0.draft.providerID = Fixture.providerID.rawValue
+                $0.draft.modelID = Fixture.modelID.rawValue
+                $0.draft.thinkingOptions[GRPCChatSubmission.thinkingSelectionKey] = "high"
+            })
+            let id = ChatID(rawValue: reply.chatID.value)
+            let store = try await f.daemon.domainCommandStore(wikiID: f.wiki)
+            let turns = try await store.listPersistedChatTurns(chatID: id)
+            #expect(turns.map(\.submission) == [submission])
+            let chat = try await store.getChat(id: id)
+            #expect(chat.modelProviderId == Fixture.providerID)
+            #expect(chat.modelId == Fixture.modelID)
+            #expect(chat.configuredThinkingOptionID?.rawValue == "high")
+            let state = try await f.handlers.getChatSessionState(f.session, f.stateRequest(id))
+            let projection = try ChatSyncSnapshotEnvelope.decodeData(state.syncSnapshotEnvelope).projection
+            #expect(projection == (try await legacyState(f, id)))
+            #expect(state.generation == projection.generation.rawValue)
+            #expect(state.lastIncludedSequence == projection.lastIncludedSequence.rawValue)
+            #expect(state.committedCursor.rawValue == projection.committedCursor.rawValue)
         }
     }
 

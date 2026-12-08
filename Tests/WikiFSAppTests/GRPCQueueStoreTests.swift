@@ -3,6 +3,7 @@ import Foundation
 import GRPCCore
 import SwiftProtobuf
 import Testing
+import WikiCtlCore
 import WikiDaemonContract
 import WikiDaemonGRPC
 import WikiDaemonGRPCContract
@@ -258,7 +259,9 @@ struct GRPCQueueStoreTests {
 
         let transcript = try await h.loadQueueTranscript(s, .with { $0.itemID.value = id })
         let legacyTranscript = try await f.legacy(QueueDataPayload.self) { f.exporter.loadTranscript(itemID: id, reply: $0) }
-        #expect(try JSONDecoder().decode([ChatTranscriptItem].self, from: legacyTranscript.requirePayload().data) == [message])
+        let exportedItems = try JSONDecoder().decode([ChatTranscriptItem].self, from: legacyTranscript.requirePayload().data)
+        #expect(exportedItems == [message])
+        #expect(try transcript.items.map(GRPCTranscript.decode) == exportedItems)
         #expect(transcript.rows.count == 1)
         let activity = try await h.loadQueueActivitySnapshots(s, .init())
         let activityRow = try #require(activity.rows.first { $0.itemID.value == id })
@@ -279,12 +282,18 @@ struct GRPCQueueStoreTests {
         }
         let snapshot = try await f.snapshot()
         try #require(!snapshot.rows.contains { $0.itemID.value == id })
-        let boundedActivity = try await h.loadQueueActivitySnapshots(s, .init())
-        #expect(!boundedActivity.rows.contains { $0.itemID.value == id })
+        let activityReply = try await h.loadQueueActivitySnapshots(s, .init())
+        // The legacy exporter reads all persisted activity, not just snapshot rows.
+        let outsideActivity = try #require(activityReply.rows.first { $0.itemID.value == id })
         let legacyActivity = try await f.legacy(QueueDataPayload.self) { f.exporter.loadAllActivitySnapshots(reply: $0) }
         let activities = try JSONDecoder().decode([String: QueueEngine.ActivitySnapshotData].self,
             from: legacyActivity.requirePayload().data)
-        #expect(activities[id] != nil)
+        let exportedActivity = try #require(activities[id])
+        #expect(Set(activityReply.rows.map { $0.itemID.value }) == Set(activities.keys))
+        #expect(outsideActivity.progressLog == exportedActivity.progressLog)
+        #expect((outsideActivity.hasLogURL ? outsideActivity.logURL : nil) == exportedActivity.logURL?.absoluteString)
+        #expect((outsideActivity.hasDebugURL ? outsideActivity.debugURL : nil) == exportedActivity.debugURL?.absoluteString)
+        #expect((outsideActivity.hasUsage ? GRPCSessionUsage.decode(outsideActivity.usage) : nil) == exportedActivity.usage)
         let bounded = try await h.loadQueueReport(s, reportRequest)
         guard case .loaded(let outside) = bounded.outcome else {
             Issue.record("Report should remain available outside the snapshot"); return
@@ -308,7 +317,9 @@ struct GRPCQueueStoreTests {
             from: legacySummaries.requirePayload().data) else {
             Issue.record("Expected legacy summaries"); return
         }
-        #expect(values[item.id] != nil)
+        #expect(try GRPCQueueReport.decode(loaded) == legacyLoaded)
+        #expect(try GRPCQueueReport.decode(outside) == legacyLoaded)
+        #expect(try GRPCQueueReport.decode(summary) == values[item.id])
     }
 
     @Test func enqueueRejectsUnrepresentableFields() async throws {

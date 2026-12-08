@@ -2,6 +2,8 @@
 import Foundation
 import Observation
 import WikiCtlCore
+import WikiDaemonGRPC
+import WikiDaemonGRPCContract
 import WikiFSCore
 import WikiFSEngine
 
@@ -20,6 +22,84 @@ public protocol ChatDaemonCommands: AnyObject, Sendable {
 }
 
 extension DaemonWorkloadClient: ChatDaemonCommands {}
+
+final class GRPCChatCommands: ChatDaemonCommands {
+    private let session: AppDaemonSessionClient
+    private let workload: DaemonWorkloadClient
+
+    init(session: AppDaemonSessionClient, workload: DaemonWorkloadClient) {
+        self.session = session
+        self.workload = workload
+    }
+
+    func submitChatTurn(_ request: ChatSubmitRequest) async throws -> ChatID {
+        let reply = try await session.submitChatTurn(.with {
+            $0.wikiID.value = request.wikiID.rawValue
+            $0.submission = GRPCChatSubmission.encode(request.submission)
+            if let id = request.chatID {
+                $0.existing.value = id.rawValue
+            } else {
+                $0.draft = .with {
+                    if let provider = request.providerId { $0.providerID = provider.rawValue }
+                    if let model = request.modelId { $0.modelID = model.rawValue }
+                    if let thinking = request.configuredThinkingOptionID {
+                        $0.thinkingOptions[GRPCChatSubmission.thinkingSelectionKey] = thinking.rawValue
+                    }
+                }
+            }
+        })
+        return try GRPCStoreMapping.chatID(reply.hasChatID ? reply.chatID : nil, operation: "SubmitChatTurn reply")
+    }
+
+    func stopChat(wikiID: WikiID, chatID: ChatID) async throws {
+        try await session.stopChat(.with {
+            $0.wikiID.value = wikiID.rawValue
+            $0.chatID.value = chatID.rawValue
+        })
+    }
+
+    func chatSessionState(wikiID: WikiID, chatID: ChatID) async throws -> ChatSyncSnapshot {
+        let reply = try await session.getChatSessionState(.with {
+            $0.wikiID.value = wikiID.rawValue
+            $0.chatID.value = chatID.rawValue
+        })
+        let snapshot: ChatSyncSnapshot
+        do {
+            snapshot = try ChatSyncSnapshotEnvelope.decodeData(reply.syncSnapshotEnvelope)
+        } catch {
+            throw AppDaemonFailure(code: .unavailable, message: "Invalid chat sync snapshot")
+        }
+        let state = snapshot.projection
+        guard state.chatID == chatID, reply.chatID.value == chatID.rawValue,
+              reply.hasGeneration, reply.generation == state.generation.rawValue,
+              reply.hasLastIncludedSequence, reply.lastIncludedSequence == state.lastIncludedSequence.rawValue,
+              reply.hasCommittedCursor, reply.committedCursor.rawValue == state.committedCursor.rawValue else {
+            throw AppDaemonFailure(code: .unavailable, message: "Chat sync checkpoint does not match the snapshot")
+        }
+        return snapshot
+    }
+
+    func chatDiagnosticSnapshot(_ request: ChatDiagnosticSnapshotRequest) async throws -> ChatDiagnosticSnapshotEnvelope {
+        try await workload.chatDiagnosticSnapshot(request)
+    }
+
+    func resetChatDiagnostics(_ request: ChatDiagnosticResetRequest) async throws {
+        try await workload.resetChatDiagnostics(request)
+    }
+
+    func resolveChatPermission(_ request: ChatPermissionResolveRequest) async throws {
+        try await workload.resolveChatPermission(request)
+    }
+
+    func setChatConfigOption(_ request: ChatConfigOptionRequest) async throws {
+        try await session.setChatConfigOption(.with {
+            $0.wikiID.value = request.wikiID.rawValue
+            $0.chatID.value = request.chatID.rawValue
+            $0.optionID = request.option
+            $0.valueID = request.value
+        })
+    }
+}
 
 /// App-side coordinator for daemon-hosted chat sessions (Phase C4).
 ///
