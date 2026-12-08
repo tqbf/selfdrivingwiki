@@ -121,6 +121,49 @@ public nonisolated enum AppDaemonQueueKind: SwiftProtobuf.Enum, Swift.CaseIterab
 
 }
 
+/// Full queue kind, separate from the original two-value projection.
+public nonisolated enum AppDaemonQueueWorkKind: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case ingestion // = 1
+  case transcription // = 2
+  case extraction // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .ingestion
+    case 2: self = .transcription
+    case 3: self = .extraction
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .ingestion: return 1
+    case .transcription: return 2
+    case .extraction: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [AppDaemonQueueWorkKind] = [
+    .unspecified,
+    .ingestion,
+    .transcription,
+    .extraction,
+  ]
+
+}
+
 /// Item lifecycle. Values are stable; only append. Receivers map unknown
 /// numeric values to UNSPECIFIED and fail typed.
 public nonisolated enum AppDaemonQueueItemState: SwiftProtobuf.Enum, Swift.CaseIterable {
@@ -169,6 +212,214 @@ public nonisolated enum AppDaemonQueueItemState: SwiftProtobuf.Enum, Swift.CaseI
     .completed,
     .failed,
     .cancelled,
+  ]
+
+}
+
+public nonisolated enum AppDaemonQueueReportOperation: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case ingest // = 1
+  case extract // = 2
+  case lint // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .ingest
+    case 2: self = .extract
+    case 3: self = .lint
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .ingest: return 1
+    case .extract: return 2
+    case .lint: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [AppDaemonQueueReportOperation] = [
+    .unspecified,
+    .ingest,
+    .extract,
+    .lint,
+  ]
+
+}
+
+public nonisolated enum AppDaemonQueueReportPhase: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case planned // = 1
+  case staging // = 2
+  case launching // = 3
+  case running // = 4
+  case merging // = 5
+  case persisting // = 6
+  case finished // = 7
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .planned
+    case 2: self = .staging
+    case 3: self = .launching
+    case 4: self = .running
+    case 5: self = .merging
+    case 6: self = .persisting
+    case 7: self = .finished
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .planned: return 1
+    case .staging: return 2
+    case .launching: return 3
+    case .running: return 4
+    case .merging: return 5
+    case .persisting: return 6
+    case .finished: return 7
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [AppDaemonQueueReportPhase] = [
+    .unspecified,
+    .planned,
+    .staging,
+    .launching,
+    .running,
+    .merging,
+    .persisting,
+    .finished,
+  ]
+
+}
+
+public nonisolated enum AppDaemonQueueReportAvailability: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case available // = 1
+  case reportingUnavailable // = 2
+  case notReported // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .available
+    case 2: self = .reportingUnavailable
+    case 3: self = .notReported
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .available: return 1
+    case .reportingUnavailable: return 2
+    case .notReported: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [AppDaemonQueueReportAvailability] = [
+    .unspecified,
+    .available,
+    .reportingUnavailable,
+    .notReported,
+  ]
+
+}
+
+public nonisolated enum AppDaemonQueueReportTargetState: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case planned // = 1
+  case preparing // = 2
+  case submitted // = 3
+  case processing // = 4
+  case succeeded // = 5
+  case skipped // = 6
+  case failed // = 7
+  case interrupted // = 8
+  case notReported // = 9
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .planned
+    case 2: self = .preparing
+    case 3: self = .submitted
+    case 4: self = .processing
+    case 5: self = .succeeded
+    case 6: self = .skipped
+    case 7: self = .failed
+    case 8: self = .interrupted
+    case 9: self = .notReported
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .planned: return 1
+    case .preparing: return 2
+    case .submitted: return 3
+    case .processing: return 4
+    case .succeeded: return 5
+    case .skipped: return 6
+    case .failed: return 7
+    case .interrupted: return 8
+    case .notReported: return 9
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [AppDaemonQueueReportTargetState] = [
+    .unspecified,
+    .planned,
+    .preparing,
+    .submitted,
+    .processing,
+    .succeeded,
+    .skipped,
+    .failed,
+    .interrupted,
+    .notReported,
   ]
 
 }
@@ -236,87 +487,144 @@ public nonisolated struct AppDaemonGetQueueSnapshotRequest: Sendable {
 
 /// One ordered row of the queue snapshot. Ordering is the daemon's
 /// authoritative active/recent order.
-public nonisolated struct AppDaemonQueueSnapshotRow: Sendable {
+public nonisolated struct AppDaemonQueueSnapshotRow: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
   public var itemID: AppDaemonQueueItemId {
-    get {_itemID ?? AppDaemonQueueItemId()}
-    set {_itemID = newValue}
+    get {_storage._itemID ?? AppDaemonQueueItemId()}
+    set {_uniqueStorage()._itemID = newValue}
   }
   /// Returns true if `itemID` has been explicitly set.
-  public var hasItemID: Bool {self._itemID != nil}
+  public var hasItemID: Bool {_storage._itemID != nil}
   /// Clears the value of `itemID`. Subsequent reads from it will return its default value.
-  public mutating func clearItemID() {self._itemID = nil}
+  public mutating func clearItemID() {_uniqueStorage()._itemID = nil}
 
-  public var kind: AppDaemonQueueKind = .unspecified
+  public var kind: AppDaemonQueueKind {
+    get {_storage._kind}
+    set {_uniqueStorage()._kind = newValue}
+  }
 
-  public var state: AppDaemonQueueItemState = .unspecified
+  public var state: AppDaemonQueueItemState {
+    get {_storage._state}
+    set {_uniqueStorage()._state = newValue}
+  }
 
   /// Zero-based position within the snapshot's active ordering.
-  public var order: UInt64 = 0
+  public var order: UInt64 {
+    get {_storage._order}
+    set {_uniqueStorage()._order = newValue}
+  }
 
-  public var attempt: UInt64 = 0
+  public var attempt: UInt64 {
+    get {_storage._attempt}
+    set {_uniqueStorage()._attempt = newValue}
+  }
 
   public var wikiID: AppDaemonWikiId {
-    get {_wikiID ?? AppDaemonWikiId()}
-    set {_wikiID = newValue}
+    get {_storage._wikiID ?? AppDaemonWikiId()}
+    set {_uniqueStorage()._wikiID = newValue}
   }
   /// Returns true if `wikiID` has been explicitly set.
-  public var hasWikiID: Bool {self._wikiID != nil}
+  public var hasWikiID: Bool {_storage._wikiID != nil}
   /// Clears the value of `wikiID`. Subsequent reads from it will return its default value.
-  public mutating func clearWikiID() {self._wikiID = nil}
+  public mutating func clearWikiID() {_uniqueStorage()._wikiID = nil}
 
   public var enqueuedAt: SwiftProtobuf.Google_Protobuf_Timestamp {
-    get {_enqueuedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
-    set {_enqueuedAt = newValue}
+    get {_storage._enqueuedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_uniqueStorage()._enqueuedAt = newValue}
   }
   /// Returns true if `enqueuedAt` has been explicitly set.
-  public var hasEnqueuedAt: Bool {self._enqueuedAt != nil}
+  public var hasEnqueuedAt: Bool {_storage._enqueuedAt != nil}
   /// Clears the value of `enqueuedAt`. Subsequent reads from it will return its default value.
-  public mutating func clearEnqueuedAt() {self._enqueuedAt = nil}
+  public mutating func clearEnqueuedAt() {_uniqueStorage()._enqueuedAt = nil}
 
   /// Present when the item has started running.
   public var startedAt: SwiftProtobuf.Google_Protobuf_Timestamp {
-    get {_startedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
-    set {_startedAt = newValue}
+    get {_storage._startedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_uniqueStorage()._startedAt = newValue}
   }
   /// Returns true if `startedAt` has been explicitly set.
-  public var hasStartedAt: Bool {self._startedAt != nil}
+  public var hasStartedAt: Bool {_storage._startedAt != nil}
   /// Clears the value of `startedAt`. Subsequent reads from it will return its default value.
-  public mutating func clearStartedAt() {self._startedAt = nil}
+  public mutating func clearStartedAt() {_uniqueStorage()._startedAt = nil}
 
   /// Present for terminal items.
   public var finishedAt: SwiftProtobuf.Google_Protobuf_Timestamp {
-    get {_finishedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
-    set {_finishedAt = newValue}
+    get {_storage._finishedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_uniqueStorage()._finishedAt = newValue}
   }
   /// Returns true if `finishedAt` has been explicitly set.
-  public var hasFinishedAt: Bool {self._finishedAt != nil}
+  public var hasFinishedAt: Bool {_storage._finishedAt != nil}
   /// Clears the value of `finishedAt`. Subsequent reads from it will return its default value.
-  public mutating func clearFinishedAt() {self._finishedAt = nil}
+  public mutating func clearFinishedAt() {_uniqueStorage()._finishedAt = nil}
 
   /// Present when the item failed or was cancelled; the safe summary.
   public var failureSummary: String {
-    get {_failureSummary ?? String()}
-    set {_failureSummary = newValue}
+    get {_storage._failureSummary ?? String()}
+    set {_uniqueStorage()._failureSummary = newValue}
   }
   /// Returns true if `failureSummary` has been explicitly set.
-  public var hasFailureSummary: Bool {self._failureSummary != nil}
+  public var hasFailureSummary: Bool {_storage._failureSummary != nil}
   /// Clears the value of `failureSummary`. Subsequent reads from it will return its default value.
-  public mutating func clearFailureSummary() {self._failureSummary = nil}
+  public mutating func clearFailureSummary() {_uniqueStorage()._failureSummary = nil}
+
+  public var itemPayload: AppDaemonQueueItemPayload {
+    get {_storage._itemPayload ?? AppDaemonQueueItemPayload()}
+    set {_uniqueStorage()._itemPayload = newValue}
+  }
+  /// Returns true if `itemPayload` has been explicitly set.
+  public var hasItemPayload: Bool {_storage._itemPayload != nil}
+  /// Clears the value of `itemPayload`. Subsequent reads from it will return its default value.
+  public mutating func clearItemPayload() {_uniqueStorage()._itemPayload = nil}
+
+  public var orderingKey: Int64 {
+    get {_storage._orderingKey ?? 0}
+    set {_uniqueStorage()._orderingKey = newValue}
+  }
+  /// Returns true if `orderingKey` has been explicitly set.
+  public var hasOrderingKey: Bool {_storage._orderingKey != nil}
+  /// Clears the value of `orderingKey`. Subsequent reads from it will return its default value.
+  public mutating func clearOrderingKey() {_uniqueStorage()._orderingKey = nil}
+
+  public var providerID: String {
+    get {_storage._providerID ?? String()}
+    set {_uniqueStorage()._providerID = newValue}
+  }
+  /// Returns true if `providerID` has been explicitly set.
+  public var hasProviderID: Bool {_storage._providerID != nil}
+  /// Clears the value of `providerID`. Subsequent reads from it will return its default value.
+  public mutating func clearProviderID() {_uniqueStorage()._providerID = nil}
+
+  public var admissionReason: String {
+    get {_storage._admissionReason ?? String()}
+    set {_uniqueStorage()._admissionReason = newValue}
+  }
+  /// Returns true if `admissionReason` has been explicitly set.
+  public var hasAdmissionReason: Bool {_storage._admissionReason != nil}
+  /// Clears the value of `admissionReason`. Subsequent reads from it will return its default value.
+  public mutating func clearAdmissionReason() {_uniqueStorage()._admissionReason = nil}
+
+  public var admissionCheckedAt: SwiftProtobuf.Google_Protobuf_Timestamp {
+    get {_storage._admissionCheckedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_uniqueStorage()._admissionCheckedAt = newValue}
+  }
+  /// Returns true if `admissionCheckedAt` has been explicitly set.
+  public var hasAdmissionCheckedAt: Bool {_storage._admissionCheckedAt != nil}
+  /// Clears the value of `admissionCheckedAt`. Subsequent reads from it will return its default value.
+  public mutating func clearAdmissionCheckedAt() {_uniqueStorage()._admissionCheckedAt = nil}
+
+  public var workKind: AppDaemonQueueWorkKind {
+    get {_storage._workKind}
+    set {_uniqueStorage()._workKind = newValue}
+  }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _itemID: AppDaemonQueueItemId? = nil
-  fileprivate var _wikiID: AppDaemonWikiId? = nil
-  fileprivate var _enqueuedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
-  fileprivate var _startedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
-  fileprivate var _finishedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
-  fileprivate var _failureSummary: String? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 public nonisolated struct AppDaemonGetQueueSnapshotReply: Sendable {
@@ -335,11 +643,69 @@ public nonisolated struct AppDaemonGetQueueSnapshotReply: Sendable {
 
   public var rows: [AppDaemonQueueSnapshotRow] = []
 
+  public var runStates: [AppDaemonQueueLaneState] = []
+
+  public var providerCounts: Dictionary<String,UInt64> = [:]
+
+  public var activeIngestionWikis: [AppDaemonWikiId] = []
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _ownership: AppDaemonQueueOwnership? = nil
+}
+
+public nonisolated struct AppDaemonQueueLaneState: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var kind: AppDaemonQueueWorkKind = .unspecified
+
+  public var state: AppDaemonQueueLaneState.State = .unspecified
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum State: SwiftProtobuf.Enum, Swift.CaseIterable {
+    public typealias RawValue = Int
+    case unspecified // = 0
+    case running // = 1
+    case paused // = 2
+    case UNRECOGNIZED(Int)
+
+    public init() {
+      self = .unspecified
+    }
+
+    public init?(rawValue: Int) {
+      switch rawValue {
+      case 0: self = .unspecified
+      case 1: self = .running
+      case 2: self = .paused
+      default: self = .UNRECOGNIZED(rawValue)
+      }
+    }
+
+    public var rawValue: Int {
+      switch self {
+      case .unspecified: return 0
+      case .running: return 1
+      case .paused: return 2
+      case .UNRECOGNIZED(let i): return i
+      }
+    }
+
+    // The compiler won't synthesize support with the UNRECOGNIZED case.
+    public static let allCases: [AppDaemonQueueLaneState.State] = [
+      .unspecified,
+      .running,
+      .paused,
+    ]
+
+  }
+
+  public init() {}
 }
 
 /// Ingestion payload: which source (or new content) the item processes,
@@ -518,54 +884,75 @@ public nonisolated struct AppDaemonTranscriptionPayload: Sendable {
   fileprivate var _jobReference: String? = nil
 }
 
-public nonisolated struct AppDaemonEnqueueItemRequest: Sendable {
+public nonisolated struct AppDaemonEnqueueItemRequest: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
   public var wikiID: AppDaemonWikiId {
-    get {_wikiID ?? AppDaemonWikiId()}
-    set {_wikiID = newValue}
+    get {_storage._wikiID ?? AppDaemonWikiId()}
+    set {_uniqueStorage()._wikiID = newValue}
   }
   /// Returns true if `wikiID` has been explicitly set.
-  public var hasWikiID: Bool {self._wikiID != nil}
+  public var hasWikiID: Bool {_storage._wikiID != nil}
   /// Clears the value of `wikiID`. Subsequent reads from it will return its default value.
-  public mutating func clearWikiID() {self._wikiID = nil}
+  public mutating func clearWikiID() {_uniqueStorage()._wikiID = nil}
 
-  public var kind: AppDaemonQueueKind = .unspecified
+  public var kind: AppDaemonQueueKind {
+    get {_storage._kind}
+    set {_uniqueStorage()._kind = newValue}
+  }
 
-  /// Exactly one payload arm; unset is INVALID_REQUEST.
-  public var payload: AppDaemonEnqueueItemRequest.OneOf_Payload? = nil
+  /// Legacy payload arms; use one when item_payload is absent.
+  public var payload: OneOf_Payload? {
+    get {return _storage._payload}
+    set {_uniqueStorage()._payload = newValue}
+  }
 
   public var ingestion: AppDaemonIngestionPayload {
     get {
-      if case .ingestion(let v)? = payload {return v}
+      if case .ingestion(let v)? = _storage._payload {return v}
       return AppDaemonIngestionPayload()
     }
-    set {payload = .ingestion(newValue)}
+    set {_uniqueStorage()._payload = .ingestion(newValue)}
   }
 
   public var transcription: AppDaemonTranscriptionPayload {
     get {
-      if case .transcription(let v)? = payload {return v}
+      if case .transcription(let v)? = _storage._payload {return v}
       return AppDaemonTranscriptionPayload()
     }
-    set {payload = .transcription(newValue)}
+    set {_uniqueStorage()._payload = .transcription(newValue)}
   }
 
   /// Optional dedupe key preserving existing enqueue semantics.
   public var dedupeKey: String {
-    get {_dedupeKey ?? String()}
-    set {_dedupeKey = newValue}
+    get {_storage._dedupeKey ?? String()}
+    set {_uniqueStorage()._dedupeKey = newValue}
   }
   /// Returns true if `dedupeKey` has been explicitly set.
-  public var hasDedupeKey: Bool {self._dedupeKey != nil}
+  public var hasDedupeKey: Bool {_storage._dedupeKey != nil}
   /// Clears the value of `dedupeKey`. Subsequent reads from it will return its default value.
-  public mutating func clearDedupeKey() {self._dedupeKey = nil}
+  public mutating func clearDedupeKey() {_uniqueStorage()._dedupeKey = nil}
+
+  /// Full queue work description. New senders can use this instead of a legacy arm.
+  public var itemPayload: AppDaemonQueueItemPayload {
+    get {_storage._itemPayload ?? AppDaemonQueueItemPayload()}
+    set {_uniqueStorage()._itemPayload = newValue}
+  }
+  /// Returns true if `itemPayload` has been explicitly set.
+  public var hasItemPayload: Bool {_storage._itemPayload != nil}
+  /// Clears the value of `itemPayload`. Subsequent reads from it will return its default value.
+  public mutating func clearItemPayload() {_uniqueStorage()._itemPayload = nil}
+
+  public var workKind: AppDaemonQueueWorkKind {
+    get {_storage._workKind}
+    set {_uniqueStorage()._workKind = newValue}
+  }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
-  /// Exactly one payload arm; unset is INVALID_REQUEST.
+  /// Legacy payload arms; use one when item_payload is absent.
   public nonisolated enum OneOf_Payload: Equatable, Sendable {
     case ingestion(AppDaemonIngestionPayload)
     case transcription(AppDaemonTranscriptionPayload)
@@ -574,8 +961,178 @@ public nonisolated struct AppDaemonEnqueueItemRequest: Sendable {
 
   public init() {}
 
-  fileprivate var _wikiID: AppDaemonWikiId? = nil
-  fileprivate var _dedupeKey: String? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+public nonisolated struct AppDaemonQueueItemPayload: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sourceIds: [AppDaemonSourceId] = []
+
+  public var stageRouting: AppDaemonQueueItemPayload.StringMap {
+    get {_stageRouting ?? AppDaemonQueueItemPayload.StringMap()}
+    set {_stageRouting = newValue}
+  }
+  /// Returns true if `stageRouting` has been explicitly set.
+  public var hasStageRouting: Bool {self._stageRouting != nil}
+  /// Clears the value of `stageRouting`. Subsequent reads from it will return its default value.
+  public mutating func clearStageRouting() {self._stageRouting = nil}
+
+  public var chainedItemID: AppDaemonQueueItemId {
+    get {_chainedItemID ?? AppDaemonQueueItemId()}
+    set {_chainedItemID = newValue}
+  }
+  /// Returns true if `chainedItemID` has been explicitly set.
+  public var hasChainedItemID: Bool {self._chainedItemID != nil}
+  /// Clears the value of `chainedItemID`. Subsequent reads from it will return its default value.
+  public mutating func clearChainedItemID() {self._chainedItemID = nil}
+
+  public var lintSelection: AppDaemonIngestionPayload.LintSelection {
+    get {_lintSelection ?? AppDaemonIngestionPayload.LintSelection()}
+    set {_lintSelection = newValue}
+  }
+  /// Returns true if `lintSelection` has been explicitly set.
+  public var hasLintSelection: Bool {self._lintSelection != nil}
+  /// Clears the value of `lintSelection`. Subsequent reads from it will return its default value.
+  public mutating func clearLintSelection() {self._lintSelection = nil}
+
+  public var recordedNames: AppDaemonQueueItemPayload.StringMap {
+    get {_recordedNames ?? AppDaemonQueueItemPayload.StringMap()}
+    set {_recordedNames = newValue}
+  }
+  /// Returns true if `recordedNames` has been explicitly set.
+  public var hasRecordedNames: Bool {self._recordedNames != nil}
+  /// Clears the value of `recordedNames`. Subsequent reads from it will return its default value.
+  public mutating func clearRecordedNames() {self._recordedNames = nil}
+
+  public var acpSessionID: AppDaemonAcpSessionId {
+    get {_acpSessionID ?? AppDaemonAcpSessionId()}
+    set {_acpSessionID = newValue}
+  }
+  /// Returns true if `acpSessionID` has been explicitly set.
+  public var hasAcpSessionID: Bool {self._acpSessionID != nil}
+  /// Clears the value of `acpSessionID`. Subsequent reads from it will return its default value.
+  public mutating func clearAcpSessionID() {self._acpSessionID = nil}
+
+  public var transcriptionIntent: AppDaemonQueueItemPayload.TranscriptionIntent {
+    get {_transcriptionIntent ?? .unspecified}
+    set {_transcriptionIntent = newValue}
+  }
+  /// Returns true if `transcriptionIntent` has been explicitly set.
+  public var hasTranscriptionIntent: Bool {self._transcriptionIntent != nil}
+  /// Clears the value of `transcriptionIntent`. Subsequent reads from it will return its default value.
+  public mutating func clearTranscriptionIntent() {self._transcriptionIntent = nil}
+
+  public var workloadIntent: AppDaemonQueueItemPayload.WorkloadIntent {
+    get {_workloadIntent ?? .unspecified}
+    set {_workloadIntent = newValue}
+  }
+  /// Returns true if `workloadIntent` has been explicitly set.
+  public var hasWorkloadIntent: Bool {self._workloadIntent != nil}
+  /// Clears the value of `workloadIntent`. Subsequent reads from it will return its default value.
+  public mutating func clearWorkloadIntent() {self._workloadIntent = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum TranscriptionIntent: SwiftProtobuf.Enum, Swift.CaseIterable {
+    public typealias RawValue = Int
+    case unspecified // = 0
+    case captions // = 1
+    case onDeviceSpeech // = 2
+    case UNRECOGNIZED(Int)
+
+    public init() {
+      self = .unspecified
+    }
+
+    public init?(rawValue: Int) {
+      switch rawValue {
+      case 0: self = .unspecified
+      case 1: self = .captions
+      case 2: self = .onDeviceSpeech
+      default: self = .UNRECOGNIZED(rawValue)
+      }
+    }
+
+    public var rawValue: Int {
+      switch self {
+      case .unspecified: return 0
+      case .captions: return 1
+      case .onDeviceSpeech: return 2
+      case .UNRECOGNIZED(let i): return i
+      }
+    }
+
+    // The compiler won't synthesize support with the UNRECOGNIZED case.
+    public static let allCases: [AppDaemonQueueItemPayload.TranscriptionIntent] = [
+      .unspecified,
+      .captions,
+      .onDeviceSpeech,
+    ]
+
+  }
+
+  public nonisolated enum WorkloadIntent: SwiftProtobuf.Enum, Swift.CaseIterable {
+    public typealias RawValue = Int
+    case unspecified // = 0
+    case importConversion // = 1
+    case refreshSource // = 2
+    case UNRECOGNIZED(Int)
+
+    public init() {
+      self = .unspecified
+    }
+
+    public init?(rawValue: Int) {
+      switch rawValue {
+      case 0: self = .unspecified
+      case 1: self = .importConversion
+      case 2: self = .refreshSource
+      default: self = .UNRECOGNIZED(rawValue)
+      }
+    }
+
+    public var rawValue: Int {
+      switch self {
+      case .unspecified: return 0
+      case .importConversion: return 1
+      case .refreshSource: return 2
+      case .UNRECOGNIZED(let i): return i
+      }
+    }
+
+    // The compiler won't synthesize support with the UNRECOGNIZED case.
+    public static let allCases: [AppDaemonQueueItemPayload.WorkloadIntent] = [
+      .unspecified,
+      .importConversion,
+      .refreshSource,
+    ]
+
+  }
+
+  public nonisolated struct StringMap: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var entries: Dictionary<String,String> = [:]
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+  }
+
+  public init() {}
+
+  fileprivate var _stageRouting: AppDaemonQueueItemPayload.StringMap? = nil
+  fileprivate var _chainedItemID: AppDaemonQueueItemId? = nil
+  fileprivate var _lintSelection: AppDaemonIngestionPayload.LintSelection? = nil
+  fileprivate var _recordedNames: AppDaemonQueueItemPayload.StringMap? = nil
+  fileprivate var _acpSessionID: AppDaemonAcpSessionId? = nil
+  fileprivate var _transcriptionIntent: AppDaemonQueueItemPayload.TranscriptionIntent? = nil
+  fileprivate var _workloadIntent: AppDaemonQueueItemPayload.WorkloadIntent? = nil
 }
 
 public nonisolated struct AppDaemonEnqueueItemReply: Sendable {
@@ -1040,6 +1597,8 @@ public nonisolated struct AppDaemonLoadQueueTranscriptReply: Sendable {
 
   public var rows: [AppDaemonQueueTranscriptRow] = []
 
+  public var items: [AppDaemonChatTranscriptItem] = []
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1047,59 +1606,98 @@ public nonisolated struct AppDaemonLoadQueueTranscriptReply: Sendable {
 
 /// Activity snapshot rows: bounded typed projections of the legacy
 /// per-queue activity reads.
-public nonisolated struct AppDaemonQueueActivityRow: Sendable {
+public nonisolated struct AppDaemonQueueActivityRow: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
   public var itemID: AppDaemonQueueItemId {
-    get {_itemID ?? AppDaemonQueueItemId()}
-    set {_itemID = newValue}
+    get {_storage._itemID ?? AppDaemonQueueItemId()}
+    set {_uniqueStorage()._itemID = newValue}
   }
   /// Returns true if `itemID` has been explicitly set.
-  public var hasItemID: Bool {self._itemID != nil}
+  public var hasItemID: Bool {_storage._itemID != nil}
   /// Clears the value of `itemID`. Subsequent reads from it will return its default value.
-  public mutating func clearItemID() {self._itemID = nil}
+  public mutating func clearItemID() {_uniqueStorage()._itemID = nil}
 
-  public var kind: AppDaemonQueueKind = .unspecified
+  public var kind: AppDaemonQueueKind {
+    get {_storage._kind}
+    set {_uniqueStorage()._kind = newValue}
+  }
 
-  public var state: AppDaemonQueueItemState = .unspecified
+  public var state: AppDaemonQueueItemState {
+    get {_storage._state}
+    set {_uniqueStorage()._state = newValue}
+  }
 
   public var title: String {
-    get {_title ?? String()}
-    set {_title = newValue}
+    get {_storage._title ?? String()}
+    set {_uniqueStorage()._title = newValue}
   }
   /// Returns true if `title` has been explicitly set.
-  public var hasTitle: Bool {self._title != nil}
+  public var hasTitle: Bool {_storage._title != nil}
   /// Clears the value of `title`. Subsequent reads from it will return its default value.
-  public mutating func clearTitle() {self._title = nil}
+  public mutating func clearTitle() {_uniqueStorage()._title = nil}
 
   public var detail: String {
-    get {_detail ?? String()}
-    set {_detail = newValue}
+    get {_storage._detail ?? String()}
+    set {_uniqueStorage()._detail = newValue}
   }
   /// Returns true if `detail` has been explicitly set.
-  public var hasDetail: Bool {self._detail != nil}
+  public var hasDetail: Bool {_storage._detail != nil}
   /// Clears the value of `detail`. Subsequent reads from it will return its default value.
-  public mutating func clearDetail() {self._detail = nil}
+  public mutating func clearDetail() {_uniqueStorage()._detail = nil}
 
   public var updatedAt: SwiftProtobuf.Google_Protobuf_Timestamp {
-    get {_updatedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
-    set {_updatedAt = newValue}
+    get {_storage._updatedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_uniqueStorage()._updatedAt = newValue}
   }
   /// Returns true if `updatedAt` has been explicitly set.
-  public var hasUpdatedAt: Bool {self._updatedAt != nil}
+  public var hasUpdatedAt: Bool {_storage._updatedAt != nil}
   /// Clears the value of `updatedAt`. Subsequent reads from it will return its default value.
-  public mutating func clearUpdatedAt() {self._updatedAt = nil}
+  public mutating func clearUpdatedAt() {_uniqueStorage()._updatedAt = nil}
+
+  public var usage: AppDaemonSessionUsage {
+    get {_storage._usage ?? AppDaemonSessionUsage()}
+    set {_uniqueStorage()._usage = newValue}
+  }
+  /// Returns true if `usage` has been explicitly set.
+  public var hasUsage: Bool {_storage._usage != nil}
+  /// Clears the value of `usage`. Subsequent reads from it will return its default value.
+  public mutating func clearUsage() {_uniqueStorage()._usage = nil}
+
+  public var logURL: String {
+    get {_storage._logURL ?? String()}
+    set {_uniqueStorage()._logURL = newValue}
+  }
+  /// Returns true if `logURL` has been explicitly set.
+  public var hasLogURL: Bool {_storage._logURL != nil}
+  /// Clears the value of `logURL`. Subsequent reads from it will return its default value.
+  public mutating func clearLogURL() {_uniqueStorage()._logURL = nil}
+
+  public var debugURL: String {
+    get {_storage._debugURL ?? String()}
+    set {_uniqueStorage()._debugURL = newValue}
+  }
+  /// Returns true if `debugURL` has been explicitly set.
+  public var hasDebugURL: Bool {_storage._debugURL != nil}
+  /// Clears the value of `debugURL`. Subsequent reads from it will return its default value.
+  public mutating func clearDebugURL() {_uniqueStorage()._debugURL = nil}
+
+  public var progressLog: String {
+    get {_storage._progressLog ?? String()}
+    set {_uniqueStorage()._progressLog = newValue}
+  }
+  /// Returns true if `progressLog` has been explicitly set.
+  public var hasProgressLog: Bool {_storage._progressLog != nil}
+  /// Clears the value of `progressLog`. Subsequent reads from it will return its default value.
+  public mutating func clearProgressLog() {_uniqueStorage()._progressLog = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _itemID: AppDaemonQueueItemId? = nil
-  fileprivate var _title: String? = nil
-  fileprivate var _detail: String? = nil
-  fileprivate var _updatedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 public nonisolated struct AppDaemonLoadQueueActivitySnapshotsRequest: Sendable {
@@ -1146,51 +1744,454 @@ public nonisolated struct AppDaemonLoadQueueReportRequest: Sendable {
 }
 
 /// Report content: typed fields replacing the legacy JSON report.
-public nonisolated struct AppDaemonQueueReport: Sendable {
+public nonisolated struct AppDaemonQueueReport: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
   public var itemID: AppDaemonQueueItemId {
-    get {_itemID ?? AppDaemonQueueItemId()}
-    set {_itemID = newValue}
+    get {_storage._itemID ?? AppDaemonQueueItemId()}
+    set {_uniqueStorage()._itemID = newValue}
   }
   /// Returns true if `itemID` has been explicitly set.
-  public var hasItemID: Bool {self._itemID != nil}
+  public var hasItemID: Bool {_storage._itemID != nil}
   /// Clears the value of `itemID`. Subsequent reads from it will return its default value.
-  public mutating func clearItemID() {self._itemID = nil}
+  public mutating func clearItemID() {_uniqueStorage()._itemID = nil}
 
-  public var attempt: UInt64 = 0
+  public var attempt: UInt64 {
+    get {_storage._attempt}
+    set {_uniqueStorage()._attempt = newValue}
+  }
 
   public var startedAt: SwiftProtobuf.Google_Protobuf_Timestamp {
-    get {_startedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
-    set {_startedAt = newValue}
+    get {_storage._startedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_uniqueStorage()._startedAt = newValue}
   }
   /// Returns true if `startedAt` has been explicitly set.
-  public var hasStartedAt: Bool {self._startedAt != nil}
+  public var hasStartedAt: Bool {_storage._startedAt != nil}
   /// Clears the value of `startedAt`. Subsequent reads from it will return its default value.
-  public mutating func clearStartedAt() {self._startedAt = nil}
+  public mutating func clearStartedAt() {_uniqueStorage()._startedAt = nil}
 
   public var finishedAt: SwiftProtobuf.Google_Protobuf_Timestamp {
-    get {_finishedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
-    set {_finishedAt = newValue}
+    get {_storage._finishedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_uniqueStorage()._finishedAt = newValue}
   }
   /// Returns true if `finishedAt` has been explicitly set.
-  public var hasFinishedAt: Bool {self._finishedAt != nil}
+  public var hasFinishedAt: Bool {_storage._finishedAt != nil}
   /// Clears the value of `finishedAt`. Subsequent reads from it will return its default value.
-  public mutating func clearFinishedAt() {self._finishedAt = nil}
+  public mutating func clearFinishedAt() {_uniqueStorage()._finishedAt = nil}
 
   /// Sections are ordered and complete; a missing section is absent data,
   /// not an error.
-  public var sections: [AppDaemonQueueReportSection] = []
+  public var sections: [AppDaemonQueueReportSection] {
+    get {_storage._sections}
+    set {_uniqueStorage()._sections = newValue}
+  }
+
+  public var executionID: String {
+    get {_storage._executionID ?? String()}
+    set {_uniqueStorage()._executionID = newValue}
+  }
+  /// Returns true if `executionID` has been explicitly set.
+  public var hasExecutionID: Bool {_storage._executionID != nil}
+  /// Clears the value of `executionID`. Subsequent reads from it will return its default value.
+  public mutating func clearExecutionID() {_uniqueStorage()._executionID = nil}
+
+  public var revision: Int64 {
+    get {_storage._revision ?? 0}
+    set {_uniqueStorage()._revision = newValue}
+  }
+  /// Returns true if `revision` has been explicitly set.
+  public var hasRevision: Bool {_storage._revision != nil}
+  /// Clears the value of `revision`. Subsequent reads from it will return its default value.
+  public mutating func clearRevision() {_uniqueStorage()._revision = nil}
+
+  public var operation: AppDaemonQueueReportOperation {
+    get {_storage._operation}
+    set {_uniqueStorage()._operation = newValue}
+  }
+
+  public var scope: AppDaemonQueueReportScope {
+    get {_storage._scope ?? AppDaemonQueueReportScope()}
+    set {_uniqueStorage()._scope = newValue}
+  }
+  /// Returns true if `scope` has been explicitly set.
+  public var hasScope: Bool {_storage._scope != nil}
+  /// Clears the value of `scope`. Subsequent reads from it will return its default value.
+  public mutating func clearScope() {_uniqueStorage()._scope = nil}
+
+  public var phase: AppDaemonQueueReportPhase {
+    get {_storage._phase}
+    set {_uniqueStorage()._phase = newValue}
+  }
+
+  public var providerID: String {
+    get {_storage._providerID ?? String()}
+    set {_uniqueStorage()._providerID = newValue}
+  }
+  /// Returns true if `providerID` has been explicitly set.
+  public var hasProviderID: Bool {_storage._providerID != nil}
+  /// Clears the value of `providerID`. Subsequent reads from it will return its default value.
+  public mutating func clearProviderID() {_uniqueStorage()._providerID = nil}
+
+  public var model: String {
+    get {_storage._model ?? String()}
+    set {_uniqueStorage()._model = newValue}
+  }
+  /// Returns true if `model` has been explicitly set.
+  public var hasModel: Bool {_storage._model != nil}
+  /// Clears the value of `model`. Subsequent reads from it will return its default value.
+  public mutating func clearModel() {_uniqueStorage()._model = nil}
+
+  public var availability: AppDaemonQueueReportAvailability {
+    get {_storage._availability}
+    set {_uniqueStorage()._availability = newValue}
+  }
+
+  public var resultSummary: String {
+    get {_storage._resultSummary ?? String()}
+    set {_uniqueStorage()._resultSummary = newValue}
+  }
+  /// Returns true if `resultSummary` has been explicitly set.
+  public var hasResultSummary: Bool {_storage._resultSummary != nil}
+  /// Clears the value of `resultSummary`. Subsequent reads from it will return its default value.
+  public mutating func clearResultSummary() {_uniqueStorage()._resultSummary = nil}
+
+  public var usage: AppDaemonQueueReportUsage {
+    get {_storage._usage ?? AppDaemonQueueReportUsage()}
+    set {_uniqueStorage()._usage = newValue}
+  }
+  /// Returns true if `usage` has been explicitly set.
+  public var hasUsage: Bool {_storage._usage != nil}
+  /// Clears the value of `usage`. Subsequent reads from it will return its default value.
+  public mutating func clearUsage() {_uniqueStorage()._usage = nil}
+
+  public var outputs: AppDaemonQueueReportOutputs {
+    get {_storage._outputs ?? AppDaemonQueueReportOutputs()}
+    set {_uniqueStorage()._outputs = newValue}
+  }
+  /// Returns true if `outputs` has been explicitly set.
+  public var hasOutputs: Bool {_storage._outputs != nil}
+  /// Clears the value of `outputs`. Subsequent reads from it will return its default value.
+  public mutating func clearOutputs() {_uniqueStorage()._outputs = nil}
+
+  public var targets: [AppDaemonQueueReportTargetRecord] {
+    get {_storage._targets}
+    set {_uniqueStorage()._targets = newValue}
+  }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _itemID: AppDaemonQueueItemId? = nil
-  fileprivate var _startedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
-  fileprivate var _finishedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+public nonisolated struct AppDaemonQueueReportTargetRecord: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var target: AppDaemonQueueReportTargetRecord.OneOf_Target? = nil
+
+  public var sourceID: AppDaemonSourceId {
+    get {
+      if case .sourceID(let v)? = target {return v}
+      return AppDaemonSourceId()
+    }
+    set {target = .sourceID(newValue)}
+  }
+
+  public var pageID: AppDaemonPageId {
+    get {
+      if case .pageID(let v)? = target {return v}
+      return AppDaemonPageId()
+    }
+    set {target = .pageID(newValue)}
+  }
+
+  public var displayName: String = String()
+
+  public var state: AppDaemonQueueReportTargetState = .unspecified
+
+  public var reason: String {
+    get {_reason ?? String()}
+    set {_reason = newValue}
+  }
+  /// Returns true if `reason` has been explicitly set.
+  public var hasReason: Bool {self._reason != nil}
+  /// Clears the value of `reason`. Subsequent reads from it will return its default value.
+  public mutating func clearReason() {self._reason = nil}
+
+  public var result: AppDaemonQueueReportTargetResult {
+    get {_result ?? AppDaemonQueueReportTargetResult()}
+    set {_result = newValue}
+  }
+  /// Returns true if `result` has been explicitly set.
+  public var hasResult: Bool {self._result != nil}
+  /// Clears the value of `result`. Subsequent reads from it will return its default value.
+  public mutating func clearResult() {self._result = nil}
+
+  public var detail: String {
+    get {_detail ?? String()}
+    set {_detail = newValue}
+  }
+  /// Returns true if `detail` has been explicitly set.
+  public var hasDetail: Bool {self._detail != nil}
+  /// Clears the value of `detail`. Subsequent reads from it will return its default value.
+  public mutating func clearDetail() {self._detail = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum OneOf_Target: Equatable, Sendable {
+    case sourceID(AppDaemonSourceId)
+    case pageID(AppDaemonPageId)
+
+  }
+
+  public init() {}
+
+  fileprivate var _reason: String? = nil
+  fileprivate var _result: AppDaemonQueueReportTargetResult? = nil
+  fileprivate var _detail: String? = nil
+}
+
+public nonisolated struct AppDaemonQueueReportTargetResult: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var outcome: AppDaemonQueueReportTargetResult.OneOf_Outcome? = nil
+
+  public var outputReference: AppDaemonQueueReportTargetResult.OutputReference {
+    get {
+      if case .outputReference(let v)? = outcome {return v}
+      return AppDaemonQueueReportTargetResult.OutputReference()
+    }
+    set {outcome = .outputReference(newValue)}
+  }
+
+  public var noContent: AppDaemonQueueReportTargetResult.NoContent {
+    get {
+      if case .noContent(let v)? = outcome {return v}
+      return AppDaemonQueueReportTargetResult.NoContent()
+    }
+    set {outcome = .noContent(newValue)}
+  }
+
+  public var unavailable: AppDaemonQueueReportTargetResult.Unavailable {
+    get {
+      if case .unavailable(let v)? = outcome {return v}
+      return AppDaemonQueueReportTargetResult.Unavailable()
+    }
+    set {outcome = .unavailable(newValue)}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum OneOf_Outcome: Equatable, Sendable {
+    case outputReference(AppDaemonQueueReportTargetResult.OutputReference)
+    case noContent(AppDaemonQueueReportTargetResult.NoContent)
+    case unavailable(AppDaemonQueueReportTargetResult.Unavailable)
+
+  }
+
+  public nonisolated struct OutputReference: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var versionID: String {
+      get {_versionID ?? String()}
+      set {_versionID = newValue}
+    }
+    /// Returns true if `versionID` has been explicitly set.
+    public var hasVersionID: Bool {self._versionID != nil}
+    /// Clears the value of `versionID`. Subsequent reads from it will return its default value.
+    public mutating func clearVersionID() {self._versionID = nil}
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+
+    fileprivate var _versionID: String? = nil
+  }
+
+  public nonisolated struct NoContent: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+  }
+
+  public nonisolated struct Unavailable: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+  }
+
+  public init() {}
+}
+
+public nonisolated struct AppDaemonQueueReportScope: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var selection: AppDaemonQueueReportScope.OneOf_Selection? = nil
+
+  public var targets: AppDaemonQueueReportScope.Targets {
+    get {
+      if case .targets(let v)? = selection {return v}
+      return AppDaemonQueueReportScope.Targets()
+    }
+    set {selection = .targets(newValue)}
+  }
+
+  public var wholeWiki: AppDaemonQueueReportScope.WholeWiki {
+    get {
+      if case .wholeWiki(let v)? = selection {return v}
+      return AppDaemonQueueReportScope.WholeWiki()
+    }
+    set {selection = .wholeWiki(newValue)}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum OneOf_Selection: Equatable, Sendable {
+    case targets(AppDaemonQueueReportScope.Targets)
+    case wholeWiki(AppDaemonQueueReportScope.WholeWiki)
+
+  }
+
+  public nonisolated struct Targets: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var records: [AppDaemonQueueReportTargetRecord] = []
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+  }
+
+  public nonisolated struct WholeWiki: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+  }
+
+  public init() {}
+}
+
+public nonisolated struct AppDaemonQueueReportUsage: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var inputTokens: Int64 = 0
+
+  public var outputTokens: Int64 = 0
+
+  public var cachedReadTokens: Int64 {
+    get {_cachedReadTokens ?? 0}
+    set {_cachedReadTokens = newValue}
+  }
+  /// Returns true if `cachedReadTokens` has been explicitly set.
+  public var hasCachedReadTokens: Bool {self._cachedReadTokens != nil}
+  /// Clears the value of `cachedReadTokens`. Subsequent reads from it will return its default value.
+  public mutating func clearCachedReadTokens() {self._cachedReadTokens = nil}
+
+  public var thoughtTokens: Int64 {
+    get {_thoughtTokens ?? 0}
+    set {_thoughtTokens = newValue}
+  }
+  /// Returns true if `thoughtTokens` has been explicitly set.
+  public var hasThoughtTokens: Bool {self._thoughtTokens != nil}
+  /// Clears the value of `thoughtTokens`. Subsequent reads from it will return its default value.
+  public mutating func clearThoughtTokens() {self._thoughtTokens = nil}
+
+  public var cost: Double {
+    get {_cost ?? 0}
+    set {_cost = newValue}
+  }
+  /// Returns true if `cost` has been explicitly set.
+  public var hasCost: Bool {self._cost != nil}
+  /// Clears the value of `cost`. Subsequent reads from it will return its default value.
+  public mutating func clearCost() {self._cost = nil}
+
+  public var currency: String {
+    get {_currency ?? String()}
+    set {_currency = newValue}
+  }
+  /// Returns true if `currency` has been explicitly set.
+  public var hasCurrency: Bool {self._currency != nil}
+  /// Clears the value of `currency`. Subsequent reads from it will return its default value.
+  public mutating func clearCurrency() {self._currency = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _cachedReadTokens: Int64? = nil
+  fileprivate var _thoughtTokens: Int64? = nil
+  fileprivate var _cost: Double? = nil
+  fileprivate var _currency: String? = nil
+}
+
+public nonisolated struct AppDaemonQueueReportOutputs: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var pages: [AppDaemonQueueReportOutputs.Page] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated struct Page: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var pageID: AppDaemonPageId {
+      get {_pageID ?? AppDaemonPageId()}
+      set {_pageID = newValue}
+    }
+    /// Returns true if `pageID` has been explicitly set.
+    public var hasPageID: Bool {self._pageID != nil}
+    /// Clears the value of `pageID`. Subsequent reads from it will return its default value.
+    public mutating func clearPageID() {self._pageID = nil}
+
+    public var title: String {
+      get {_title ?? String()}
+      set {_title = newValue}
+    }
+    /// Returns true if `title` has been explicitly set.
+    public var hasTitle: Bool {self._title != nil}
+    /// Clears the value of `title`. Subsequent reads from it will return its default value.
+    public mutating func clearTitle() {self._title = nil}
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+
+    fileprivate var _pageID: AppDaemonPageId? = nil
+    fileprivate var _title: String? = nil
+  }
+
+  public init() {}
 }
 
 public nonisolated struct AppDaemonQueueReportSection: Sendable {
@@ -1266,9 +2267,20 @@ public nonisolated struct AppDaemonLoadQueueReportReply: Sendable {
     // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
     // methods supported on all messages.
 
+    public var reason: String {
+      get {_reason ?? String()}
+      set {_reason = newValue}
+    }
+    /// Returns true if `reason` has been explicitly set.
+    public var hasReason: Bool {self._reason != nil}
+    /// Clears the value of `reason`. Subsequent reads from it will return its default value.
+    public mutating func clearReason() {self._reason = nil}
+
     public var unknownFields = SwiftProtobuf.UnknownStorage()
 
     public init() {}
+
+    fileprivate var _reason: String? = nil
   }
 
   public init() {}
@@ -1321,13 +2333,63 @@ public nonisolated struct AppDaemonQueueReportSummary: Sendable {
   /// Clears the value of `updatedAt`. Subsequent reads from it will return its default value.
   public mutating func clearUpdatedAt() {self._updatedAt = nil}
 
+  public var attempt: UInt64 {
+    get {_attempt ?? 0}
+    set {_attempt = newValue}
+  }
+  /// Returns true if `attempt` has been explicitly set.
+  public var hasAttempt: Bool {self._attempt != nil}
+  /// Clears the value of `attempt`. Subsequent reads from it will return its default value.
+  public mutating func clearAttempt() {self._attempt = nil}
+
+  public var revision: Int64 {
+    get {_revision ?? 0}
+    set {_revision = newValue}
+  }
+  /// Returns true if `revision` has been explicitly set.
+  public var hasRevision: Bool {self._revision != nil}
+  /// Clears the value of `revision`. Subsequent reads from it will return its default value.
+  public mutating func clearRevision() {self._revision = nil}
+
+  public var phase: AppDaemonQueueReportPhase = .unspecified
+
+  public var availability: AppDaemonQueueReportAvailability = .unspecified
+
+  public var phaseCounts: [AppDaemonQueueReportSummary.PhaseCount] = []
+
+  public var searchText: String {
+    get {_searchText ?? String()}
+    set {_searchText = newValue}
+  }
+  /// Returns true if `searchText` has been explicitly set.
+  public var hasSearchText: Bool {self._searchText != nil}
+  /// Clears the value of `searchText`. Subsequent reads from it will return its default value.
+  public mutating func clearSearchText() {self._searchText = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated struct PhaseCount: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var state: AppDaemonQueueReportTargetState = .unspecified
+
+    public var count: UInt64 = 0
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+  }
 
   public init() {}
 
   fileprivate var _itemID: AppDaemonQueueItemId? = nil
   fileprivate var _summary: String? = nil
   fileprivate var _updatedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+  fileprivate var _attempt: UInt64? = nil
+  fileprivate var _revision: Int64? = nil
+  fileprivate var _searchText: String? = nil
 }
 
 public nonisolated struct AppDaemonLoadQueueReportSummariesReply: Sendable {
@@ -1339,9 +2401,20 @@ public nonisolated struct AppDaemonLoadQueueReportSummariesReply: Sendable {
   /// resolve are absent, mirroring the legacy partial-match behavior.
   public var summaries: [AppDaemonQueueReportSummary] = []
 
+  public var unavailableReason: String {
+    get {_unavailableReason ?? String()}
+    set {_unavailableReason = newValue}
+  }
+  /// Returns true if `unavailableReason` has been explicitly set.
+  public var hasUnavailableReason: Bool {self._unavailableReason != nil}
+  /// Clears the value of `unavailableReason`. Subsequent reads from it will return its default value.
+  public mutating func clearUnavailableReason() {self._unavailableReason = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _unavailableReason: String? = nil
 }
 
 public nonisolated struct AppDaemonGetQueueOwnershipStatusRequest: Sendable {
@@ -1446,8 +2519,28 @@ nonisolated extension AppDaemonQueueKind: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0QUEUE_KIND_UNSPECIFIED\0\u{1}QUEUE_KIND_INGESTION\0\u{1}QUEUE_KIND_TRANSCRIPTION\0")
 }
 
+nonisolated extension AppDaemonQueueWorkKind: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0QUEUE_WORK_KIND_UNSPECIFIED\0\u{1}QUEUE_WORK_KIND_INGESTION\0\u{1}QUEUE_WORK_KIND_TRANSCRIPTION\0\u{1}QUEUE_WORK_KIND_EXTRACTION\0")
+}
+
 nonisolated extension AppDaemonQueueItemState: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0QUEUE_ITEM_STATE_UNSPECIFIED\0\u{1}QUEUE_ITEM_STATE_QUEUED\0\u{1}QUEUE_ITEM_STATE_RUNNING\0\u{1}QUEUE_ITEM_STATE_COMPLETED\0\u{1}QUEUE_ITEM_STATE_FAILED\0\u{1}QUEUE_ITEM_STATE_CANCELLED\0")
+}
+
+nonisolated extension AppDaemonQueueReportOperation: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0QUEUE_REPORT_OPERATION_UNSPECIFIED\0\u{1}QUEUE_REPORT_OPERATION_INGEST\0\u{1}QUEUE_REPORT_OPERATION_EXTRACT\0\u{1}QUEUE_REPORT_OPERATION_LINT\0")
+}
+
+nonisolated extension AppDaemonQueueReportPhase: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0QUEUE_REPORT_PHASE_UNSPECIFIED\0\u{1}QUEUE_REPORT_PHASE_PLANNED\0\u{1}QUEUE_REPORT_PHASE_STAGING\0\u{1}QUEUE_REPORT_PHASE_LAUNCHING\0\u{1}QUEUE_REPORT_PHASE_RUNNING\0\u{1}QUEUE_REPORT_PHASE_MERGING\0\u{1}QUEUE_REPORT_PHASE_PERSISTING\0\u{1}QUEUE_REPORT_PHASE_FINISHED\0")
+}
+
+nonisolated extension AppDaemonQueueReportAvailability: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0QUEUE_REPORT_AVAILABILITY_UNSPECIFIED\0\u{1}QUEUE_REPORT_AVAILABILITY_AVAILABLE\0\u{1}QUEUE_REPORT_AVAILABILITY_REPORTING_UNAVAILABLE\0\u{1}QUEUE_REPORT_AVAILABILITY_NOT_REPORTED\0")
+}
+
+nonisolated extension AppDaemonQueueReportTargetState: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0QUEUE_REPORT_TARGET_STATE_UNSPECIFIED\0\u{1}QUEUE_REPORT_TARGET_STATE_PLANNED\0\u{1}QUEUE_REPORT_TARGET_STATE_PREPARING\0\u{1}QUEUE_REPORT_TARGET_STATE_SUBMITTED\0\u{1}QUEUE_REPORT_TARGET_STATE_PROCESSING\0\u{1}QUEUE_REPORT_TARGET_STATE_SUCCEEDED\0\u{1}QUEUE_REPORT_TARGET_STATE_SKIPPED\0\u{1}QUEUE_REPORT_TARGET_STATE_FAILED\0\u{1}QUEUE_REPORT_TARGET_STATE_INTERRUPTED\0\u{1}QUEUE_REPORT_TARGET_STATE_NOT_REPORTED\0")
 }
 
 nonisolated extension AppDaemonQueueItemId: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
@@ -1570,78 +2663,174 @@ nonisolated extension AppDaemonGetQueueSnapshotRequest: SwiftProtobuf.Message, S
 
 nonisolated extension AppDaemonQueueSnapshotRow: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".QueueSnapshotRow"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}item_id\0\u{1}kind\0\u{1}state\0\u{1}order\0\u{1}attempt\0\u{3}wiki_id\0\u{3}enqueued_at\0\u{3}started_at\0\u{3}finished_at\0\u{3}failure_summary\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}item_id\0\u{1}kind\0\u{1}state\0\u{1}order\0\u{1}attempt\0\u{3}wiki_id\0\u{3}enqueued_at\0\u{3}started_at\0\u{3}finished_at\0\u{3}failure_summary\0\u{3}item_payload\0\u{3}ordering_key\0\u{3}provider_id\0\u{3}admission_reason\0\u{3}admission_checked_at\0\u{3}work_kind\0")
+
+  fileprivate class _StorageClass {
+    var _itemID: AppDaemonQueueItemId? = nil
+    var _kind: AppDaemonQueueKind = .unspecified
+    var _state: AppDaemonQueueItemState = .unspecified
+    var _order: UInt64 = 0
+    var _attempt: UInt64 = 0
+    var _wikiID: AppDaemonWikiId? = nil
+    var _enqueuedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+    var _startedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+    var _finishedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+    var _failureSummary: String? = nil
+    var _itemPayload: AppDaemonQueueItemPayload? = nil
+    var _orderingKey: Int64? = nil
+    var _providerID: String? = nil
+    var _admissionReason: String? = nil
+    var _admissionCheckedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+    var _workKind: AppDaemonQueueWorkKind = .unspecified
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _itemID = source._itemID
+      _kind = source._kind
+      _state = source._state
+      _order = source._order
+      _attempt = source._attempt
+      _wikiID = source._wikiID
+      _enqueuedAt = source._enqueuedAt
+      _startedAt = source._startedAt
+      _finishedAt = source._finishedAt
+      _failureSummary = source._failureSummary
+      _itemPayload = source._itemPayload
+      _orderingKey = source._orderingKey
+      _providerID = source._providerID
+      _admissionReason = source._admissionReason
+      _admissionCheckedAt = source._admissionCheckedAt
+      _workKind = source._workKind
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularMessageField(value: &self._itemID) }()
-      case 2: try { try decoder.decodeSingularEnumField(value: &self.kind) }()
-      case 3: try { try decoder.decodeSingularEnumField(value: &self.state) }()
-      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.order) }()
-      case 5: try { try decoder.decodeSingularUInt64Field(value: &self.attempt) }()
-      case 6: try { try decoder.decodeSingularMessageField(value: &self._wikiID) }()
-      case 7: try { try decoder.decodeSingularMessageField(value: &self._enqueuedAt) }()
-      case 8: try { try decoder.decodeSingularMessageField(value: &self._startedAt) }()
-      case 9: try { try decoder.decodeSingularMessageField(value: &self._finishedAt) }()
-      case 10: try { try decoder.decodeSingularStringField(value: &self._failureSummary) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularMessageField(value: &_storage._itemID) }()
+        case 2: try { try decoder.decodeSingularEnumField(value: &_storage._kind) }()
+        case 3: try { try decoder.decodeSingularEnumField(value: &_storage._state) }()
+        case 4: try { try decoder.decodeSingularUInt64Field(value: &_storage._order) }()
+        case 5: try { try decoder.decodeSingularUInt64Field(value: &_storage._attempt) }()
+        case 6: try { try decoder.decodeSingularMessageField(value: &_storage._wikiID) }()
+        case 7: try { try decoder.decodeSingularMessageField(value: &_storage._enqueuedAt) }()
+        case 8: try { try decoder.decodeSingularMessageField(value: &_storage._startedAt) }()
+        case 9: try { try decoder.decodeSingularMessageField(value: &_storage._finishedAt) }()
+        case 10: try { try decoder.decodeSingularStringField(value: &_storage._failureSummary) }()
+        case 11: try { try decoder.decodeSingularMessageField(value: &_storage._itemPayload) }()
+        case 12: try { try decoder.decodeSingularInt64Field(value: &_storage._orderingKey) }()
+        case 13: try { try decoder.decodeSingularStringField(value: &_storage._providerID) }()
+        case 14: try { try decoder.decodeSingularStringField(value: &_storage._admissionReason) }()
+        case 15: try { try decoder.decodeSingularMessageField(value: &_storage._admissionCheckedAt) }()
+        case 16: try { try decoder.decodeSingularEnumField(value: &_storage._workKind) }()
+        default: break
+        }
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    try { if let v = self._itemID {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
-    } }()
-    if self.kind != .unspecified {
-      try visitor.visitSingularEnumField(value: self.kind, fieldNumber: 2)
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      try { if let v = _storage._itemID {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+      } }()
+      if _storage._kind != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._kind, fieldNumber: 2)
+      }
+      if _storage._state != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._state, fieldNumber: 3)
+      }
+      if _storage._order != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._order, fieldNumber: 4)
+      }
+      if _storage._attempt != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._attempt, fieldNumber: 5)
+      }
+      try { if let v = _storage._wikiID {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+      } }()
+      try { if let v = _storage._enqueuedAt {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+      } }()
+      try { if let v = _storage._startedAt {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+      } }()
+      try { if let v = _storage._finishedAt {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+      } }()
+      try { if let v = _storage._failureSummary {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 10)
+      } }()
+      try { if let v = _storage._itemPayload {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
+      } }()
+      try { if let v = _storage._orderingKey {
+        try visitor.visitSingularInt64Field(value: v, fieldNumber: 12)
+      } }()
+      try { if let v = _storage._providerID {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 13)
+      } }()
+      try { if let v = _storage._admissionReason {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 14)
+      } }()
+      try { if let v = _storage._admissionCheckedAt {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 15)
+      } }()
+      if _storage._workKind != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._workKind, fieldNumber: 16)
+      }
     }
-    if self.state != .unspecified {
-      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 3)
-    }
-    if self.order != 0 {
-      try visitor.visitSingularUInt64Field(value: self.order, fieldNumber: 4)
-    }
-    if self.attempt != 0 {
-      try visitor.visitSingularUInt64Field(value: self.attempt, fieldNumber: 5)
-    }
-    try { if let v = self._wikiID {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
-    } }()
-    try { if let v = self._enqueuedAt {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
-    } }()
-    try { if let v = self._startedAt {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
-    } }()
-    try { if let v = self._finishedAt {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
-    } }()
-    try { if let v = self._failureSummary {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 10)
-    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonQueueSnapshotRow, rhs: AppDaemonQueueSnapshotRow) -> Bool {
-    if lhs._itemID != rhs._itemID {return false}
-    if lhs.kind != rhs.kind {return false}
-    if lhs.state != rhs.state {return false}
-    if lhs.order != rhs.order {return false}
-    if lhs.attempt != rhs.attempt {return false}
-    if lhs._wikiID != rhs._wikiID {return false}
-    if lhs._enqueuedAt != rhs._enqueuedAt {return false}
-    if lhs._startedAt != rhs._startedAt {return false}
-    if lhs._finishedAt != rhs._finishedAt {return false}
-    if lhs._failureSummary != rhs._failureSummary {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._itemID != rhs_storage._itemID {return false}
+        if _storage._kind != rhs_storage._kind {return false}
+        if _storage._state != rhs_storage._state {return false}
+        if _storage._order != rhs_storage._order {return false}
+        if _storage._attempt != rhs_storage._attempt {return false}
+        if _storage._wikiID != rhs_storage._wikiID {return false}
+        if _storage._enqueuedAt != rhs_storage._enqueuedAt {return false}
+        if _storage._startedAt != rhs_storage._startedAt {return false}
+        if _storage._finishedAt != rhs_storage._finishedAt {return false}
+        if _storage._failureSummary != rhs_storage._failureSummary {return false}
+        if _storage._itemPayload != rhs_storage._itemPayload {return false}
+        if _storage._orderingKey != rhs_storage._orderingKey {return false}
+        if _storage._providerID != rhs_storage._providerID {return false}
+        if _storage._admissionReason != rhs_storage._admissionReason {return false}
+        if _storage._admissionCheckedAt != rhs_storage._admissionCheckedAt {return false}
+        if _storage._workKind != rhs_storage._workKind {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1649,7 +2838,7 @@ nonisolated extension AppDaemonQueueSnapshotRow: SwiftProtobuf.Message, SwiftPro
 
 nonisolated extension AppDaemonGetQueueSnapshotReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GetQueueSnapshotReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}ownership\0\u{1}rows\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}ownership\0\u{1}rows\0\u{3}run_states\0\u{3}provider_counts\0\u{3}active_ingestion_wikis\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1659,6 +2848,9 @@ nonisolated extension AppDaemonGetQueueSnapshotReply: SwiftProtobuf.Message, Swi
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularMessageField(value: &self._ownership) }()
       case 2: try { try decoder.decodeRepeatedMessageField(value: &self.rows) }()
+      case 3: try { try decoder.decodeRepeatedMessageField(value: &self.runStates) }()
+      case 4: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufUInt64>.self, value: &self.providerCounts) }()
+      case 5: try { try decoder.decodeRepeatedMessageField(value: &self.activeIngestionWikis) }()
       default: break
       }
     }
@@ -1675,15 +2867,66 @@ nonisolated extension AppDaemonGetQueueSnapshotReply: SwiftProtobuf.Message, Swi
     if !self.rows.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.rows, fieldNumber: 2)
     }
+    if !self.runStates.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.runStates, fieldNumber: 3)
+    }
+    if !self.providerCounts.isEmpty {
+      try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufUInt64>.self, value: self.providerCounts, fieldNumber: 4)
+    }
+    if !self.activeIngestionWikis.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.activeIngestionWikis, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonGetQueueSnapshotReply, rhs: AppDaemonGetQueueSnapshotReply) -> Bool {
     if lhs._ownership != rhs._ownership {return false}
     if lhs.rows != rhs.rows {return false}
+    if lhs.runStates != rhs.runStates {return false}
+    if lhs.providerCounts != rhs.providerCounts {return false}
+    if lhs.activeIngestionWikis != rhs.activeIngestionWikis {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
+}
+
+nonisolated extension AppDaemonQueueLaneState: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".QueueLaneState"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}kind\0\u{1}state\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.kind) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self.state) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.kind != .unspecified {
+      try visitor.visitSingularEnumField(value: self.kind, fieldNumber: 1)
+    }
+    if self.state != .unspecified {
+      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonQueueLaneState, rhs: AppDaemonQueueLaneState) -> Bool {
+    if lhs.kind != rhs.kind {return false}
+    if lhs.state != rhs.state {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueLaneState.State: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0STATE_UNSPECIFIED\0\u{1}STATE_RUNNING\0\u{1}STATE_PAUSED\0")
 }
 
 nonisolated extension AppDaemonIngestionPayload: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
@@ -1830,7 +3073,145 @@ nonisolated extension AppDaemonTranscriptionPayload: SwiftProtobuf.Message, Swif
 
 nonisolated extension AppDaemonEnqueueItemRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".EnqueueItemRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}wiki_id\0\u{1}kind\0\u{1}ingestion\0\u{1}transcription\0\u{3}dedupe_key\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}wiki_id\0\u{1}kind\0\u{1}ingestion\0\u{1}transcription\0\u{3}dedupe_key\0\u{3}item_payload\0\u{3}work_kind\0")
+
+  fileprivate class _StorageClass {
+    var _wikiID: AppDaemonWikiId? = nil
+    var _kind: AppDaemonQueueKind = .unspecified
+    var _payload: AppDaemonEnqueueItemRequest.OneOf_Payload?
+    var _dedupeKey: String? = nil
+    var _itemPayload: AppDaemonQueueItemPayload? = nil
+    var _workKind: AppDaemonQueueWorkKind = .unspecified
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _wikiID = source._wikiID
+      _kind = source._kind
+      _payload = source._payload
+      _dedupeKey = source._dedupeKey
+      _itemPayload = source._itemPayload
+      _workKind = source._workKind
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularMessageField(value: &_storage._wikiID) }()
+        case 2: try { try decoder.decodeSingularEnumField(value: &_storage._kind) }()
+        case 3: try {
+          var v: AppDaemonIngestionPayload?
+          var hadOneofValue = false
+          if let current = _storage._payload {
+            hadOneofValue = true
+            if case .ingestion(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._payload = .ingestion(v)
+          }
+        }()
+        case 4: try {
+          var v: AppDaemonTranscriptionPayload?
+          var hadOneofValue = false
+          if let current = _storage._payload {
+            hadOneofValue = true
+            if case .transcription(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._payload = .transcription(v)
+          }
+        }()
+        case 5: try { try decoder.decodeSingularStringField(value: &_storage._dedupeKey) }()
+        case 6: try { try decoder.decodeSingularMessageField(value: &_storage._itemPayload) }()
+        case 7: try { try decoder.decodeSingularEnumField(value: &_storage._workKind) }()
+        default: break
+        }
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      try { if let v = _storage._wikiID {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+      } }()
+      if _storage._kind != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._kind, fieldNumber: 2)
+      }
+      switch _storage._payload {
+      case .ingestion?: try {
+        guard case .ingestion(let v)? = _storage._payload else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+      }()
+      case .transcription?: try {
+        guard case .transcription(let v)? = _storage._payload else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+      }()
+      case nil: break
+      }
+      try { if let v = _storage._dedupeKey {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 5)
+      } }()
+      try { if let v = _storage._itemPayload {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+      } }()
+      if _storage._workKind != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._workKind, fieldNumber: 7)
+      }
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonEnqueueItemRequest, rhs: AppDaemonEnqueueItemRequest) -> Bool {
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._wikiID != rhs_storage._wikiID {return false}
+        if _storage._kind != rhs_storage._kind {return false}
+        if _storage._payload != rhs_storage._payload {return false}
+        if _storage._dedupeKey != rhs_storage._dedupeKey {return false}
+        if _storage._itemPayload != rhs_storage._itemPayload {return false}
+        if _storage._workKind != rhs_storage._workKind {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueItemPayload: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".QueueItemPayload"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}source_ids\0\u{3}stage_routing\0\u{3}chained_item_id\0\u{3}lint_selection\0\u{3}recorded_names\0\u{3}acp_session_id\0\u{3}transcription_intent\0\u{3}workload_intent\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1838,35 +3219,14 @@ nonisolated extension AppDaemonEnqueueItemRequest: SwiftProtobuf.Message, SwiftP
       // allocates stack space for every case branch when no optimizations are
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
-      case 1: try { try decoder.decodeSingularMessageField(value: &self._wikiID) }()
-      case 2: try { try decoder.decodeSingularEnumField(value: &self.kind) }()
-      case 3: try {
-        var v: AppDaemonIngestionPayload?
-        var hadOneofValue = false
-        if let current = self.payload {
-          hadOneofValue = true
-          if case .ingestion(let m) = current {v = m}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.payload = .ingestion(v)
-        }
-      }()
-      case 4: try {
-        var v: AppDaemonTranscriptionPayload?
-        var hadOneofValue = false
-        if let current = self.payload {
-          hadOneofValue = true
-          if case .transcription(let m) = current {v = m}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.payload = .transcription(v)
-        }
-      }()
-      case 5: try { try decoder.decodeSingularStringField(value: &self._dedupeKey) }()
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.sourceIds) }()
+      case 2: try { try decoder.decodeSingularMessageField(value: &self._stageRouting) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._chainedItemID) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._lintSelection) }()
+      case 5: try { try decoder.decodeSingularMessageField(value: &self._recordedNames) }()
+      case 6: try { try decoder.decodeSingularMessageField(value: &self._acpSessionID) }()
+      case 7: try { try decoder.decodeSingularEnumField(value: &self._transcriptionIntent) }()
+      case 8: try { try decoder.decodeSingularEnumField(value: &self._workloadIntent) }()
       default: break
       }
     }
@@ -1877,34 +3237,80 @@ nonisolated extension AppDaemonEnqueueItemRequest: SwiftProtobuf.Message, SwiftP
     // allocates stack space for every if/case branch local when no optimizations
     // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
     // https://github.com/apple/swift-protobuf/issues/1182
-    try { if let v = self._wikiID {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    if !self.sourceIds.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.sourceIds, fieldNumber: 1)
+    }
+    try { if let v = self._stageRouting {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
     } }()
-    if self.kind != .unspecified {
-      try visitor.visitSingularEnumField(value: self.kind, fieldNumber: 2)
-    }
-    switch self.payload {
-    case .ingestion?: try {
-      guard case .ingestion(let v)? = self.payload else { preconditionFailure() }
+    try { if let v = self._chainedItemID {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
-    }()
-    case .transcription?: try {
-      guard case .transcription(let v)? = self.payload else { preconditionFailure() }
+    } }()
+    try { if let v = self._lintSelection {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
-    }()
-    case nil: break
-    }
-    try { if let v = self._dedupeKey {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 5)
+    } }()
+    try { if let v = self._recordedNames {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    } }()
+    try { if let v = self._acpSessionID {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+    } }()
+    try { if let v = self._transcriptionIntent {
+      try visitor.visitSingularEnumField(value: v, fieldNumber: 7)
+    } }()
+    try { if let v = self._workloadIntent {
+      try visitor.visitSingularEnumField(value: v, fieldNumber: 8)
     } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: AppDaemonEnqueueItemRequest, rhs: AppDaemonEnqueueItemRequest) -> Bool {
-    if lhs._wikiID != rhs._wikiID {return false}
-    if lhs.kind != rhs.kind {return false}
-    if lhs.payload != rhs.payload {return false}
-    if lhs._dedupeKey != rhs._dedupeKey {return false}
+  public static func ==(lhs: AppDaemonQueueItemPayload, rhs: AppDaemonQueueItemPayload) -> Bool {
+    if lhs.sourceIds != rhs.sourceIds {return false}
+    if lhs._stageRouting != rhs._stageRouting {return false}
+    if lhs._chainedItemID != rhs._chainedItemID {return false}
+    if lhs._lintSelection != rhs._lintSelection {return false}
+    if lhs._recordedNames != rhs._recordedNames {return false}
+    if lhs._acpSessionID != rhs._acpSessionID {return false}
+    if lhs._transcriptionIntent != rhs._transcriptionIntent {return false}
+    if lhs._workloadIntent != rhs._workloadIntent {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueItemPayload.TranscriptionIntent: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0TRANSCRIPTION_INTENT_UNSPECIFIED\0\u{1}TRANSCRIPTION_INTENT_CAPTIONS\0\u{1}TRANSCRIPTION_INTENT_ON_DEVICE_SPEECH\0")
+}
+
+nonisolated extension AppDaemonQueueItemPayload.WorkloadIntent: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0WORKLOAD_INTENT_UNSPECIFIED\0\u{1}WORKLOAD_INTENT_IMPORT_CONVERSION\0\u{1}WORKLOAD_INTENT_REFRESH_SOURCE\0")
+}
+
+nonisolated extension AppDaemonQueueItemPayload.StringMap: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonQueueItemPayload.protoMessageName + ".StringMap"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}entries\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.entries) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.entries.isEmpty {
+      try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: self.entries, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonQueueItemPayload.StringMap, rhs: AppDaemonQueueItemPayload.StringMap) -> Bool {
+    if lhs.entries != rhs.entries {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -2581,7 +3987,7 @@ nonisolated extension AppDaemonLoadQueueTranscriptRequest: SwiftProtobuf.Message
 
 nonisolated extension AppDaemonLoadQueueTranscriptReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".LoadQueueTranscriptReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}rows\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}rows\0\u{1}items\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2590,6 +3996,7 @@ nonisolated extension AppDaemonLoadQueueTranscriptReply: SwiftProtobuf.Message, 
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.rows) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.items) }()
       default: break
       }
     }
@@ -2599,11 +4006,15 @@ nonisolated extension AppDaemonLoadQueueTranscriptReply: SwiftProtobuf.Message, 
     if !self.rows.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.rows, fieldNumber: 1)
     }
+    if !self.items.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.items, fieldNumber: 2)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonLoadQueueTranscriptReply, rhs: AppDaemonLoadQueueTranscriptReply) -> Bool {
     if lhs.rows != rhs.rows {return false}
+    if lhs.items != rhs.items {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -2611,58 +4022,132 @@ nonisolated extension AppDaemonLoadQueueTranscriptReply: SwiftProtobuf.Message, 
 
 nonisolated extension AppDaemonQueueActivityRow: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".QueueActivityRow"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}item_id\0\u{1}kind\0\u{1}state\0\u{1}title\0\u{1}detail\0\u{3}updated_at\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}item_id\0\u{1}kind\0\u{1}state\0\u{1}title\0\u{1}detail\0\u{3}updated_at\0\u{1}usage\0\u{3}log_url\0\u{3}debug_url\0\u{3}progress_log\0")
+
+  fileprivate class _StorageClass {
+    var _itemID: AppDaemonQueueItemId? = nil
+    var _kind: AppDaemonQueueKind = .unspecified
+    var _state: AppDaemonQueueItemState = .unspecified
+    var _title: String? = nil
+    var _detail: String? = nil
+    var _updatedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+    var _usage: AppDaemonSessionUsage? = nil
+    var _logURL: String? = nil
+    var _debugURL: String? = nil
+    var _progressLog: String? = nil
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _itemID = source._itemID
+      _kind = source._kind
+      _state = source._state
+      _title = source._title
+      _detail = source._detail
+      _updatedAt = source._updatedAt
+      _usage = source._usage
+      _logURL = source._logURL
+      _debugURL = source._debugURL
+      _progressLog = source._progressLog
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularMessageField(value: &self._itemID) }()
-      case 2: try { try decoder.decodeSingularEnumField(value: &self.kind) }()
-      case 3: try { try decoder.decodeSingularEnumField(value: &self.state) }()
-      case 4: try { try decoder.decodeSingularStringField(value: &self._title) }()
-      case 5: try { try decoder.decodeSingularStringField(value: &self._detail) }()
-      case 6: try { try decoder.decodeSingularMessageField(value: &self._updatedAt) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularMessageField(value: &_storage._itemID) }()
+        case 2: try { try decoder.decodeSingularEnumField(value: &_storage._kind) }()
+        case 3: try { try decoder.decodeSingularEnumField(value: &_storage._state) }()
+        case 4: try { try decoder.decodeSingularStringField(value: &_storage._title) }()
+        case 5: try { try decoder.decodeSingularStringField(value: &_storage._detail) }()
+        case 6: try { try decoder.decodeSingularMessageField(value: &_storage._updatedAt) }()
+        case 7: try { try decoder.decodeSingularMessageField(value: &_storage._usage) }()
+        case 8: try { try decoder.decodeSingularStringField(value: &_storage._logURL) }()
+        case 9: try { try decoder.decodeSingularStringField(value: &_storage._debugURL) }()
+        case 10: try { try decoder.decodeSingularStringField(value: &_storage._progressLog) }()
+        default: break
+        }
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    try { if let v = self._itemID {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
-    } }()
-    if self.kind != .unspecified {
-      try visitor.visitSingularEnumField(value: self.kind, fieldNumber: 2)
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      try { if let v = _storage._itemID {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+      } }()
+      if _storage._kind != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._kind, fieldNumber: 2)
+      }
+      if _storage._state != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._state, fieldNumber: 3)
+      }
+      try { if let v = _storage._title {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+      } }()
+      try { if let v = _storage._detail {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 5)
+      } }()
+      try { if let v = _storage._updatedAt {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+      } }()
+      try { if let v = _storage._usage {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+      } }()
+      try { if let v = _storage._logURL {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 8)
+      } }()
+      try { if let v = _storage._debugURL {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 9)
+      } }()
+      try { if let v = _storage._progressLog {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 10)
+      } }()
     }
-    if self.state != .unspecified {
-      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 3)
-    }
-    try { if let v = self._title {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
-    } }()
-    try { if let v = self._detail {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 5)
-    } }()
-    try { if let v = self._updatedAt {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
-    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonQueueActivityRow, rhs: AppDaemonQueueActivityRow) -> Bool {
-    if lhs._itemID != rhs._itemID {return false}
-    if lhs.kind != rhs.kind {return false}
-    if lhs.state != rhs.state {return false}
-    if lhs._title != rhs._title {return false}
-    if lhs._detail != rhs._detail {return false}
-    if lhs._updatedAt != rhs._updatedAt {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._itemID != rhs_storage._itemID {return false}
+        if _storage._kind != rhs_storage._kind {return false}
+        if _storage._state != rhs_storage._state {return false}
+        if _storage._title != rhs_storage._title {return false}
+        if _storage._detail != rhs_storage._detail {return false}
+        if _storage._updatedAt != rhs_storage._updatedAt {return false}
+        if _storage._usage != rhs_storage._usage {return false}
+        if _storage._logURL != rhs_storage._logURL {return false}
+        if _storage._debugURL != rhs_storage._debugURL {return false}
+        if _storage._progressLog != rhs_storage._progressLog {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -2753,7 +4238,189 @@ nonisolated extension AppDaemonLoadQueueReportRequest: SwiftProtobuf.Message, Sw
 
 nonisolated extension AppDaemonQueueReport: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".QueueReport"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}item_id\0\u{1}attempt\0\u{3}started_at\0\u{3}finished_at\0\u{1}sections\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}item_id\0\u{1}attempt\0\u{3}started_at\0\u{3}finished_at\0\u{1}sections\0\u{3}execution_id\0\u{1}revision\0\u{1}operation\0\u{1}scope\0\u{1}phase\0\u{3}provider_id\0\u{1}model\0\u{1}availability\0\u{3}result_summary\0\u{1}usage\0\u{1}outputs\0\u{1}targets\0")
+
+  fileprivate class _StorageClass {
+    var _itemID: AppDaemonQueueItemId? = nil
+    var _attempt: UInt64 = 0
+    var _startedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+    var _finishedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+    var _sections: [AppDaemonQueueReportSection] = []
+    var _executionID: String? = nil
+    var _revision: Int64? = nil
+    var _operation: AppDaemonQueueReportOperation = .unspecified
+    var _scope: AppDaemonQueueReportScope? = nil
+    var _phase: AppDaemonQueueReportPhase = .unspecified
+    var _providerID: String? = nil
+    var _model: String? = nil
+    var _availability: AppDaemonQueueReportAvailability = .unspecified
+    var _resultSummary: String? = nil
+    var _usage: AppDaemonQueueReportUsage? = nil
+    var _outputs: AppDaemonQueueReportOutputs? = nil
+    var _targets: [AppDaemonQueueReportTargetRecord] = []
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _itemID = source._itemID
+      _attempt = source._attempt
+      _startedAt = source._startedAt
+      _finishedAt = source._finishedAt
+      _sections = source._sections
+      _executionID = source._executionID
+      _revision = source._revision
+      _operation = source._operation
+      _scope = source._scope
+      _phase = source._phase
+      _providerID = source._providerID
+      _model = source._model
+      _availability = source._availability
+      _resultSummary = source._resultSummary
+      _usage = source._usage
+      _outputs = source._outputs
+      _targets = source._targets
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularMessageField(value: &_storage._itemID) }()
+        case 2: try { try decoder.decodeSingularUInt64Field(value: &_storage._attempt) }()
+        case 3: try { try decoder.decodeSingularMessageField(value: &_storage._startedAt) }()
+        case 4: try { try decoder.decodeSingularMessageField(value: &_storage._finishedAt) }()
+        case 5: try { try decoder.decodeRepeatedMessageField(value: &_storage._sections) }()
+        case 6: try { try decoder.decodeSingularStringField(value: &_storage._executionID) }()
+        case 7: try { try decoder.decodeSingularInt64Field(value: &_storage._revision) }()
+        case 8: try { try decoder.decodeSingularEnumField(value: &_storage._operation) }()
+        case 9: try { try decoder.decodeSingularMessageField(value: &_storage._scope) }()
+        case 10: try { try decoder.decodeSingularEnumField(value: &_storage._phase) }()
+        case 11: try { try decoder.decodeSingularStringField(value: &_storage._providerID) }()
+        case 12: try { try decoder.decodeSingularStringField(value: &_storage._model) }()
+        case 13: try { try decoder.decodeSingularEnumField(value: &_storage._availability) }()
+        case 14: try { try decoder.decodeSingularStringField(value: &_storage._resultSummary) }()
+        case 15: try { try decoder.decodeSingularMessageField(value: &_storage._usage) }()
+        case 16: try { try decoder.decodeSingularMessageField(value: &_storage._outputs) }()
+        case 17: try { try decoder.decodeRepeatedMessageField(value: &_storage._targets) }()
+        default: break
+        }
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      try { if let v = _storage._itemID {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+      } }()
+      if _storage._attempt != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._attempt, fieldNumber: 2)
+      }
+      try { if let v = _storage._startedAt {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+      } }()
+      try { if let v = _storage._finishedAt {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+      } }()
+      if !_storage._sections.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._sections, fieldNumber: 5)
+      }
+      try { if let v = _storage._executionID {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 6)
+      } }()
+      try { if let v = _storage._revision {
+        try visitor.visitSingularInt64Field(value: v, fieldNumber: 7)
+      } }()
+      if _storage._operation != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._operation, fieldNumber: 8)
+      }
+      try { if let v = _storage._scope {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+      } }()
+      if _storage._phase != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._phase, fieldNumber: 10)
+      }
+      try { if let v = _storage._providerID {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 11)
+      } }()
+      try { if let v = _storage._model {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 12)
+      } }()
+      if _storage._availability != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._availability, fieldNumber: 13)
+      }
+      try { if let v = _storage._resultSummary {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 14)
+      } }()
+      try { if let v = _storage._usage {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 15)
+      } }()
+      try { if let v = _storage._outputs {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 16)
+      } }()
+      if !_storage._targets.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._targets, fieldNumber: 17)
+      }
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonQueueReport, rhs: AppDaemonQueueReport) -> Bool {
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._itemID != rhs_storage._itemID {return false}
+        if _storage._attempt != rhs_storage._attempt {return false}
+        if _storage._startedAt != rhs_storage._startedAt {return false}
+        if _storage._finishedAt != rhs_storage._finishedAt {return false}
+        if _storage._sections != rhs_storage._sections {return false}
+        if _storage._executionID != rhs_storage._executionID {return false}
+        if _storage._revision != rhs_storage._revision {return false}
+        if _storage._operation != rhs_storage._operation {return false}
+        if _storage._scope != rhs_storage._scope {return false}
+        if _storage._phase != rhs_storage._phase {return false}
+        if _storage._providerID != rhs_storage._providerID {return false}
+        if _storage._model != rhs_storage._model {return false}
+        if _storage._availability != rhs_storage._availability {return false}
+        if _storage._resultSummary != rhs_storage._resultSummary {return false}
+        if _storage._usage != rhs_storage._usage {return false}
+        if _storage._outputs != rhs_storage._outputs {return false}
+        if _storage._targets != rhs_storage._targets {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueReportTargetRecord: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".QueueReportTargetRecord"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}source_id\0\u{3}page_id\0\u{3}display_name\0\u{1}state\0\u{1}reason\0\u{1}result\0\u{1}detail\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2761,11 +4428,37 @@ nonisolated extension AppDaemonQueueReport: SwiftProtobuf.Message, SwiftProtobuf
       // allocates stack space for every case branch when no optimizations are
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
-      case 1: try { try decoder.decodeSingularMessageField(value: &self._itemID) }()
-      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.attempt) }()
-      case 3: try { try decoder.decodeSingularMessageField(value: &self._startedAt) }()
-      case 4: try { try decoder.decodeSingularMessageField(value: &self._finishedAt) }()
-      case 5: try { try decoder.decodeRepeatedMessageField(value: &self.sections) }()
+      case 1: try {
+        var v: AppDaemonSourceId?
+        var hadOneofValue = false
+        if let current = self.target {
+          hadOneofValue = true
+          if case .sourceID(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.target = .sourceID(v)
+        }
+      }()
+      case 2: try {
+        var v: AppDaemonPageId?
+        var hadOneofValue = false
+        if let current = self.target {
+          hadOneofValue = true
+          if case .pageID(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.target = .pageID(v)
+        }
+      }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.displayName) }()
+      case 4: try { try decoder.decodeSingularEnumField(value: &self.state) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self._reason) }()
+      case 6: try { try decoder.decodeSingularMessageField(value: &self._result) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self._detail) }()
       default: break
       }
     }
@@ -2776,30 +4469,442 @@ nonisolated extension AppDaemonQueueReport: SwiftProtobuf.Message, SwiftProtobuf
     // allocates stack space for every if/case branch local when no optimizations
     // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
     // https://github.com/apple/swift-protobuf/issues/1182
-    try { if let v = self._itemID {
+    switch self.target {
+    case .sourceID?: try {
+      guard case .sourceID(let v)? = self.target else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
-    } }()
-    if self.attempt != 0 {
-      try visitor.visitSingularUInt64Field(value: self.attempt, fieldNumber: 2)
+    }()
+    case .pageID?: try {
+      guard case .pageID(let v)? = self.target else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    }()
+    case nil: break
     }
-    try { if let v = self._startedAt {
+    if !self.displayName.isEmpty {
+      try visitor.visitSingularStringField(value: self.displayName, fieldNumber: 3)
+    }
+    if self.state != .unspecified {
+      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 4)
+    }
+    try { if let v = self._reason {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 5)
+    } }()
+    try { if let v = self._result {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+    } }()
+    try { if let v = self._detail {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 7)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonQueueReportTargetRecord, rhs: AppDaemonQueueReportTargetRecord) -> Bool {
+    if lhs.target != rhs.target {return false}
+    if lhs.displayName != rhs.displayName {return false}
+    if lhs.state != rhs.state {return false}
+    if lhs._reason != rhs._reason {return false}
+    if lhs._result != rhs._result {return false}
+    if lhs._detail != rhs._detail {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueReportTargetResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".QueueReportTargetResult"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}output_reference\0\u{3}no_content\0\u{1}unavailable\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try {
+        var v: AppDaemonQueueReportTargetResult.OutputReference?
+        var hadOneofValue = false
+        if let current = self.outcome {
+          hadOneofValue = true
+          if case .outputReference(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.outcome = .outputReference(v)
+        }
+      }()
+      case 2: try {
+        var v: AppDaemonQueueReportTargetResult.NoContent?
+        var hadOneofValue = false
+        if let current = self.outcome {
+          hadOneofValue = true
+          if case .noContent(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.outcome = .noContent(v)
+        }
+      }()
+      case 3: try {
+        var v: AppDaemonQueueReportTargetResult.Unavailable?
+        var hadOneofValue = false
+        if let current = self.outcome {
+          hadOneofValue = true
+          if case .unavailable(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.outcome = .unavailable(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    switch self.outcome {
+    case .outputReference?: try {
+      guard case .outputReference(let v)? = self.outcome else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    }()
+    case .noContent?: try {
+      guard case .noContent(let v)? = self.outcome else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    }()
+    case .unavailable?: try {
+      guard case .unavailable(let v)? = self.outcome else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
-    } }()
-    try { if let v = self._finishedAt {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
-    } }()
-    if !self.sections.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.sections, fieldNumber: 5)
+    }()
+    case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: AppDaemonQueueReport, rhs: AppDaemonQueueReport) -> Bool {
-    if lhs._itemID != rhs._itemID {return false}
-    if lhs.attempt != rhs.attempt {return false}
-    if lhs._startedAt != rhs._startedAt {return false}
-    if lhs._finishedAt != rhs._finishedAt {return false}
-    if lhs.sections != rhs.sections {return false}
+  public static func ==(lhs: AppDaemonQueueReportTargetResult, rhs: AppDaemonQueueReportTargetResult) -> Bool {
+    if lhs.outcome != rhs.outcome {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueReportTargetResult.OutputReference: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonQueueReportTargetResult.protoMessageName + ".OutputReference"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}version_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self._versionID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._versionID {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 1)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonQueueReportTargetResult.OutputReference, rhs: AppDaemonQueueReportTargetResult.OutputReference) -> Bool {
+    if lhs._versionID != rhs._versionID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueReportTargetResult.NoContent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonQueueReportTargetResult.protoMessageName + ".NoContent"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonQueueReportTargetResult.NoContent, rhs: AppDaemonQueueReportTargetResult.NoContent) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueReportTargetResult.Unavailable: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonQueueReportTargetResult.protoMessageName + ".Unavailable"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonQueueReportTargetResult.Unavailable, rhs: AppDaemonQueueReportTargetResult.Unavailable) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueReportScope: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".QueueReportScope"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}targets\0\u{3}whole_wiki\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try {
+        var v: AppDaemonQueueReportScope.Targets?
+        var hadOneofValue = false
+        if let current = self.selection {
+          hadOneofValue = true
+          if case .targets(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.selection = .targets(v)
+        }
+      }()
+      case 2: try {
+        var v: AppDaemonQueueReportScope.WholeWiki?
+        var hadOneofValue = false
+        if let current = self.selection {
+          hadOneofValue = true
+          if case .wholeWiki(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.selection = .wholeWiki(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    switch self.selection {
+    case .targets?: try {
+      guard case .targets(let v)? = self.selection else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    }()
+    case .wholeWiki?: try {
+      guard case .wholeWiki(let v)? = self.selection else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    }()
+    case nil: break
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonQueueReportScope, rhs: AppDaemonQueueReportScope) -> Bool {
+    if lhs.selection != rhs.selection {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueReportScope.Targets: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonQueueReportScope.protoMessageName + ".Targets"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}records\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.records) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.records.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.records, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonQueueReportScope.Targets, rhs: AppDaemonQueueReportScope.Targets) -> Bool {
+    if lhs.records != rhs.records {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueReportScope.WholeWiki: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonQueueReportScope.protoMessageName + ".WholeWiki"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonQueueReportScope.WholeWiki, rhs: AppDaemonQueueReportScope.WholeWiki) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueReportUsage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".QueueReportUsage"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}input_tokens\0\u{3}output_tokens\0\u{3}cached_read_tokens\0\u{3}thought_tokens\0\u{1}cost\0\u{1}currency\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularInt64Field(value: &self.inputTokens) }()
+      case 2: try { try decoder.decodeSingularInt64Field(value: &self.outputTokens) }()
+      case 3: try { try decoder.decodeSingularInt64Field(value: &self._cachedReadTokens) }()
+      case 4: try { try decoder.decodeSingularInt64Field(value: &self._thoughtTokens) }()
+      case 5: try { try decoder.decodeSingularDoubleField(value: &self._cost) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self._currency) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.inputTokens != 0 {
+      try visitor.visitSingularInt64Field(value: self.inputTokens, fieldNumber: 1)
+    }
+    if self.outputTokens != 0 {
+      try visitor.visitSingularInt64Field(value: self.outputTokens, fieldNumber: 2)
+    }
+    try { if let v = self._cachedReadTokens {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 3)
+    } }()
+    try { if let v = self._thoughtTokens {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 4)
+    } }()
+    try { if let v = self._cost {
+      try visitor.visitSingularDoubleField(value: v, fieldNumber: 5)
+    } }()
+    try { if let v = self._currency {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 6)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonQueueReportUsage, rhs: AppDaemonQueueReportUsage) -> Bool {
+    if lhs.inputTokens != rhs.inputTokens {return false}
+    if lhs.outputTokens != rhs.outputTokens {return false}
+    if lhs._cachedReadTokens != rhs._cachedReadTokens {return false}
+    if lhs._thoughtTokens != rhs._thoughtTokens {return false}
+    if lhs._cost != rhs._cost {return false}
+    if lhs._currency != rhs._currency {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueReportOutputs: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".QueueReportOutputs"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}pages\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.pages) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.pages.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.pages, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonQueueReportOutputs, rhs: AppDaemonQueueReportOutputs) -> Bool {
+    if lhs.pages != rhs.pages {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueReportOutputs.Page: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonQueueReportOutputs.protoMessageName + ".Page"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}page_id\0\u{1}title\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._pageID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self._title) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._pageID {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    try { if let v = self._title {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 2)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonQueueReportOutputs.Page, rhs: AppDaemonQueueReportOutputs.Page) -> Bool {
+    if lhs._pageID != rhs._pageID {return false}
+    if lhs._title != rhs._title {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -2945,18 +5050,33 @@ nonisolated extension AppDaemonLoadQueueReportReply.NotReported: SwiftProtobuf.M
 
 nonisolated extension AppDaemonLoadQueueReportReply.Unavailable: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = AppDaemonLoadQueueReportReply.protoMessageName + ".Unavailable"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{c}\u{1}\u{10}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\u{11}reason\0\u{c}\u{1}\u{10}")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    // Load everything into unknown fields
-    while try decoder.nextFieldNumber() != nil {}
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 17: try { try decoder.decodeSingularStringField(value: &self._reason) }()
+      default: break
+      }
+    }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._reason {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 17)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonLoadQueueReportReply.Unavailable, rhs: AppDaemonLoadQueueReportReply.Unavailable) -> Bool {
+    if lhs._reason != rhs._reason {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -2994,7 +5114,7 @@ nonisolated extension AppDaemonLoadQueueReportSummariesRequest: SwiftProtobuf.Me
 
 nonisolated extension AppDaemonQueueReportSummary: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".QueueReportSummary"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}item_id\0\u{1}summary\0\u{3}updated_at\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}item_id\0\u{1}summary\0\u{3}updated_at\0\u{1}attempt\0\u{1}revision\0\u{1}phase\0\u{1}availability\0\u{3}phase_counts\0\u{3}search_text\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3005,6 +5125,12 @@ nonisolated extension AppDaemonQueueReportSummary: SwiftProtobuf.Message, SwiftP
       case 1: try { try decoder.decodeSingularMessageField(value: &self._itemID) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self._summary) }()
       case 3: try { try decoder.decodeSingularMessageField(value: &self._updatedAt) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self._attempt) }()
+      case 5: try { try decoder.decodeSingularInt64Field(value: &self._revision) }()
+      case 6: try { try decoder.decodeSingularEnumField(value: &self.phase) }()
+      case 7: try { try decoder.decodeSingularEnumField(value: &self.availability) }()
+      case 8: try { try decoder.decodeRepeatedMessageField(value: &self.phaseCounts) }()
+      case 9: try { try decoder.decodeSingularStringField(value: &self._searchText) }()
       default: break
       }
     }
@@ -3024,6 +5150,24 @@ nonisolated extension AppDaemonQueueReportSummary: SwiftProtobuf.Message, SwiftP
     try { if let v = self._updatedAt {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
     } }()
+    try { if let v = self._attempt {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 4)
+    } }()
+    try { if let v = self._revision {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 5)
+    } }()
+    if self.phase != .unspecified {
+      try visitor.visitSingularEnumField(value: self.phase, fieldNumber: 6)
+    }
+    if self.availability != .unspecified {
+      try visitor.visitSingularEnumField(value: self.availability, fieldNumber: 7)
+    }
+    if !self.phaseCounts.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.phaseCounts, fieldNumber: 8)
+    }
+    try { if let v = self._searchText {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 9)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -3031,6 +5175,47 @@ nonisolated extension AppDaemonQueueReportSummary: SwiftProtobuf.Message, SwiftP
     if lhs._itemID != rhs._itemID {return false}
     if lhs._summary != rhs._summary {return false}
     if lhs._updatedAt != rhs._updatedAt {return false}
+    if lhs._attempt != rhs._attempt {return false}
+    if lhs._revision != rhs._revision {return false}
+    if lhs.phase != rhs.phase {return false}
+    if lhs.availability != rhs.availability {return false}
+    if lhs.phaseCounts != rhs.phaseCounts {return false}
+    if lhs._searchText != rhs._searchText {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueReportSummary.PhaseCount: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonQueueReportSummary.protoMessageName + ".PhaseCount"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}state\0\u{1}count\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.state) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.count) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.state != .unspecified {
+      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 1)
+    }
+    if self.count != 0 {
+      try visitor.visitSingularUInt64Field(value: self.count, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonQueueReportSummary.PhaseCount, rhs: AppDaemonQueueReportSummary.PhaseCount) -> Bool {
+    if lhs.state != rhs.state {return false}
+    if lhs.count != rhs.count {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -3038,7 +5223,7 @@ nonisolated extension AppDaemonQueueReportSummary: SwiftProtobuf.Message, SwiftP
 
 nonisolated extension AppDaemonLoadQueueReportSummariesReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".LoadQueueReportSummariesReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}summaries\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}summaries\0\u{3}unavailable_reason\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3047,20 +5232,29 @@ nonisolated extension AppDaemonLoadQueueReportSummariesReply: SwiftProtobuf.Mess
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.summaries) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self._unavailableReason) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.summaries.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.summaries, fieldNumber: 1)
     }
+    try { if let v = self._unavailableReason {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 2)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonLoadQueueReportSummariesReply, rhs: AppDaemonLoadQueueReportSummariesReply) -> Bool {
     if lhs.summaries != rhs.summaries {return false}
+    if lhs._unavailableReason != rhs._unavailableReason {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

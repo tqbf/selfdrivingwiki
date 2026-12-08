@@ -15,6 +15,11 @@
 /// Redaction rule: diagnostics never carry raw user or assistant text,
 /// tool inputs, credential values, fingerprint keys, or unredacted stderr.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
+import Foundation
+#endif
 import SwiftProtobuf
 
 // If the compiler emits an error on this type, it is because this file
@@ -131,6 +136,15 @@ public nonisolated struct AppDaemonSubmitChatTurnRequest: Sendable {
     set {target = .existing(newValue)}
   }
 
+  public var submission: AppDaemonChatTurnSubmission {
+    get {_submission ?? AppDaemonChatTurnSubmission()}
+    set {_submission = newValue}
+  }
+  /// Returns true if `submission` has been explicitly set.
+  public var hasSubmission: Bool {self._submission != nil}
+  /// Clears the value of `submission`. Subsequent reads from it will return its default value.
+  public mutating func clearSubmission() {self._submission = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   /// Tagged target: a draft session (carrying overrides) or an existing
@@ -177,6 +191,7 @@ public nonisolated struct AppDaemonSubmitChatTurnRequest: Sendable {
   public init() {}
 
   fileprivate var _wikiID: AppDaemonWikiId? = nil
+  fileprivate var _submission: AppDaemonChatTurnSubmission? = nil
 }
 
 /// The typed submission context.
@@ -438,72 +453,251 @@ public nonisolated struct AppDaemonGetChatSessionStateRequest: Sendable {
 /// The authoritative live-session projection. Typed fields replace the
 /// legacy run-flag cluster; absent fields mean "not present", not a
 /// default value.
-public nonisolated struct AppDaemonGetChatSessionStateReply: Sendable {
+public nonisolated struct AppDaemonGetChatSessionStateReply: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var lifecycle: AppDaemonGetChatSessionStateReply.Lifecycle = .unspecified
+  public var lifecycle: AppDaemonGetChatSessionStateReply.Lifecycle {
+    get {_storage._lifecycle}
+    set {_uniqueStorage()._lifecycle = newValue}
+  }
 
-  public var turnState: AppDaemonGetChatSessionStateReply.TurnState = .unspecified
+  public var turnState: AppDaemonGetChatSessionStateReply.TurnState {
+    get {_storage._turnState}
+    set {_uniqueStorage()._turnState = newValue}
+  }
 
   /// Queued turn count awaiting generation.
-  public var queuedTurns: UInt32 = 0
+  public var queuedTurns: UInt32 {
+    get {_storage._queuedTurns}
+    set {_uniqueStorage()._queuedTurns = newValue}
+  }
 
   /// Provider and model identifiers of the live session.
   public var providerID: String {
-    get {_providerID ?? String()}
-    set {_providerID = newValue}
+    get {_storage._providerID ?? String()}
+    set {_uniqueStorage()._providerID = newValue}
   }
   /// Returns true if `providerID` has been explicitly set.
-  public var hasProviderID: Bool {self._providerID != nil}
+  public var hasProviderID: Bool {_storage._providerID != nil}
   /// Clears the value of `providerID`. Subsequent reads from it will return its default value.
-  public mutating func clearProviderID() {self._providerID = nil}
+  public mutating func clearProviderID() {_uniqueStorage()._providerID = nil}
 
   public var modelID: String {
-    get {_modelID ?? String()}
-    set {_modelID = newValue}
+    get {_storage._modelID ?? String()}
+    set {_uniqueStorage()._modelID = newValue}
   }
   /// Returns true if `modelID` has been explicitly set.
-  public var hasModelID: Bool {self._modelID != nil}
+  public var hasModelID: Bool {_storage._modelID != nil}
   /// Clears the value of `modelID`. Subsequent reads from it will return its default value.
-  public mutating func clearModelID() {self._modelID = nil}
+  public mutating func clearModelID() {_uniqueStorage()._modelID = nil}
 
   /// Attention marker count for the session.
-  public var attentionCount: UInt32 = 0
+  public var attentionCount: UInt32 {
+    get {_storage._attentionCount}
+    set {_uniqueStorage()._attentionCount = newValue}
+  }
 
   /// Usage totals for the session lifetime.
   public var usage: AppDaemonChatUsage {
-    get {_usage ?? AppDaemonChatUsage()}
-    set {_usage = newValue}
+    get {_storage._usage ?? AppDaemonChatUsage()}
+    set {_uniqueStorage()._usage = newValue}
   }
   /// Returns true if `usage` has been explicitly set.
-  public var hasUsage: Bool {self._usage != nil}
+  public var hasUsage: Bool {_storage._usage != nil}
   /// Clears the value of `usage`. Subsequent reads from it will return its default value.
-  public mutating func clearUsage() {self._usage = nil}
+  public mutating func clearUsage() {_uniqueStorage()._usage = nil}
 
   /// The active transcript content (bounded batch; see family bounds).
-  public var transcript: [AppDaemonChatTranscriptRow] = []
+  public var transcript: [AppDaemonChatTranscriptRow] {
+    get {_storage._transcript}
+    set {_uniqueStorage()._transcript = newValue}
+  }
 
   /// Present when a permission request is pending.
   public var pendingPermission: AppDaemonChatPendingPermission {
-    get {_pendingPermission ?? AppDaemonChatPendingPermission()}
-    set {_pendingPermission = newValue}
+    get {_storage._pendingPermission ?? AppDaemonChatPendingPermission()}
+    set {_uniqueStorage()._pendingPermission = newValue}
   }
   /// Returns true if `pendingPermission` has been explicitly set.
-  public var hasPendingPermission: Bool {self._pendingPermission != nil}
+  public var hasPendingPermission: Bool {_storage._pendingPermission != nil}
   /// Clears the value of `pendingPermission`. Subsequent reads from it will return its default value.
-  public mutating func clearPendingPermission() {self._pendingPermission = nil}
+  public mutating func clearPendingPermission() {_uniqueStorage()._pendingPermission = nil}
 
   /// Present when a run is active; run metadata only.
   public var runMetadata: AppDaemonChatRunMetadata {
-    get {_runMetadata ?? AppDaemonChatRunMetadata()}
-    set {_runMetadata = newValue}
+    get {_storage._runMetadata ?? AppDaemonChatRunMetadata()}
+    set {_uniqueStorage()._runMetadata = newValue}
   }
   /// Returns true if `runMetadata` has been explicitly set.
-  public var hasRunMetadata: Bool {self._runMetadata != nil}
+  public var hasRunMetadata: Bool {_storage._runMetadata != nil}
   /// Clears the value of `runMetadata`. Subsequent reads from it will return its default value.
-  public mutating func clearRunMetadata() {self._runMetadata = nil}
+  public mutating func clearRunMetadata() {_uniqueStorage()._runMetadata = nil}
+
+  public var chatID: AppDaemonChatId {
+    get {_storage._chatID ?? AppDaemonChatId()}
+    set {_uniqueStorage()._chatID = newValue}
+  }
+  /// Returns true if `chatID` has been explicitly set.
+  public var hasChatID: Bool {_storage._chatID != nil}
+  /// Clears the value of `chatID`. Subsequent reads from it will return its default value.
+  public mutating func clearChatID() {_uniqueStorage()._chatID = nil}
+
+  public var events: [AppDaemonAgentEvent] {
+    get {_storage._events}
+    set {_uniqueStorage()._events = newValue}
+  }
+
+  public var isRunning: Bool {
+    get {_storage._isRunning ?? false}
+    set {_uniqueStorage()._isRunning = newValue}
+  }
+  /// Returns true if `isRunning` has been explicitly set.
+  public var hasIsRunning: Bool {_storage._isRunning != nil}
+  /// Clears the value of `isRunning`. Subsequent reads from it will return its default value.
+  public mutating func clearIsRunning() {_uniqueStorage()._isRunning = nil}
+
+  public var isGenerating: Bool {
+    get {_storage._isGenerating ?? false}
+    set {_uniqueStorage()._isGenerating = newValue}
+  }
+  /// Returns true if `isGenerating` has been explicitly set.
+  public var hasIsGenerating: Bool {_storage._isGenerating != nil}
+  /// Clears the value of `isGenerating`. Subsequent reads from it will return its default value.
+  public mutating func clearIsGenerating() {_uniqueStorage()._isGenerating = nil}
+
+  public var isAwaitingGenerationSlot: Bool {
+    get {_storage._isAwaitingGenerationSlot ?? false}
+    set {_uniqueStorage()._isAwaitingGenerationSlot = newValue}
+  }
+  /// Returns true if `isAwaitingGenerationSlot` has been explicitly set.
+  public var hasIsAwaitingGenerationSlot: Bool {_storage._isAwaitingGenerationSlot != nil}
+  /// Clears the value of `isAwaitingGenerationSlot`. Subsequent reads from it will return its default value.
+  public mutating func clearIsAwaitingGenerationSlot() {_uniqueStorage()._isAwaitingGenerationSlot = nil}
+
+  public var preflightError: String {
+    get {_storage._preflightError ?? String()}
+    set {_uniqueStorage()._preflightError = newValue}
+  }
+  /// Returns true if `preflightError` has been explicitly set.
+  public var hasPreflightError: Bool {_storage._preflightError != nil}
+  /// Clears the value of `preflightError`. Subsequent reads from it will return its default value.
+  public mutating func clearPreflightError() {_uniqueStorage()._preflightError = nil}
+
+  public var thinkingOption: AppDaemonChatThinkingEffortOption {
+    get {_storage._thinkingOption ?? AppDaemonChatThinkingEffortOption()}
+    set {_uniqueStorage()._thinkingOption = newValue}
+  }
+  /// Returns true if `thinkingOption` has been explicitly set.
+  public var hasThinkingOption: Bool {_storage._thinkingOption != nil}
+  /// Clears the value of `thinkingOption`. Subsequent reads from it will return its default value.
+  public mutating func clearThinkingOption() {_uniqueStorage()._thinkingOption = nil}
+
+  public var sessionUsage: AppDaemonSessionUsage {
+    get {_storage._sessionUsage ?? AppDaemonSessionUsage()}
+    set {_uniqueStorage()._sessionUsage = newValue}
+  }
+  /// Returns true if `sessionUsage` has been explicitly set.
+  public var hasSessionUsage: Bool {_storage._sessionUsage != nil}
+  /// Clears the value of `sessionUsage`. Subsequent reads from it will return its default value.
+  public mutating func clearSessionUsage() {_uniqueStorage()._sessionUsage = nil}
+
+  public var logFileURL: String {
+    get {_storage._logFileURL ?? String()}
+    set {_uniqueStorage()._logFileURL = newValue}
+  }
+  /// Returns true if `logFileURL` has been explicitly set.
+  public var hasLogFileURL: Bool {_storage._logFileURL != nil}
+  /// Clears the value of `logFileURL`. Subsequent reads from it will return its default value.
+  public mutating func clearLogFileURL() {_uniqueStorage()._logFileURL = nil}
+
+  public var debugFolderURL: String {
+    get {_storage._debugFolderURL ?? String()}
+    set {_uniqueStorage()._debugFolderURL = newValue}
+  }
+  /// Returns true if `debugFolderURL` has been explicitly set.
+  public var hasDebugFolderURL: Bool {_storage._debugFolderURL != nil}
+  /// Clears the value of `debugFolderURL`. Subsequent reads from it will return its default value.
+  public mutating func clearDebugFolderURL() {_uniqueStorage()._debugFolderURL = nil}
+
+  public var runKindRaw: String {
+    get {_storage._runKindRaw ?? String()}
+    set {_uniqueStorage()._runKindRaw = newValue}
+  }
+  /// Returns true if `runKindRaw` has been explicitly set.
+  public var hasRunKindRaw: Bool {_storage._runKindRaw != nil}
+  /// Clears the value of `runKindRaw`. Subsequent reads from it will return its default value.
+  public mutating func clearRunKindRaw() {_uniqueStorage()._runKindRaw = nil}
+
+  public var runStartedAt: SwiftProtobuf.Google_Protobuf_Timestamp {
+    get {_storage._runStartedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_uniqueStorage()._runStartedAt = newValue}
+  }
+  /// Returns true if `runStartedAt` has been explicitly set.
+  public var hasRunStartedAt: Bool {_storage._runStartedAt != nil}
+  /// Clears the value of `runStartedAt`. Subsequent reads from it will return its default value.
+  public mutating func clearRunStartedAt() {_uniqueStorage()._runStartedAt = nil}
+
+  public var stderr: String {
+    get {_storage._stderr ?? String()}
+    set {_uniqueStorage()._stderr = newValue}
+  }
+  /// Returns true if `stderr` has been explicitly set.
+  public var hasStderr: Bool {_storage._stderr != nil}
+  /// Clears the value of `stderr`. Subsequent reads from it will return its default value.
+  public mutating func clearStderr() {_uniqueStorage()._stderr = nil}
+
+  public var lastActivityAt: SwiftProtobuf.Google_Protobuf_Timestamp {
+    get {_storage._lastActivityAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_uniqueStorage()._lastActivityAt = newValue}
+  }
+  /// Returns true if `lastActivityAt` has been explicitly set.
+  public var hasLastActivityAt: Bool {_storage._lastActivityAt != nil}
+  /// Clears the value of `lastActivityAt`. Subsequent reads from it will return its default value.
+  public mutating func clearLastActivityAt() {_uniqueStorage()._lastActivityAt = nil}
+
+  public var currentProcessID: Int64 {
+    get {_storage._currentProcessID ?? 0}
+    set {_uniqueStorage()._currentProcessID = newValue}
+  }
+  /// Returns true if `currentProcessID` has been explicitly set.
+  public var hasCurrentProcessID: Bool {_storage._currentProcessID != nil}
+  /// Clears the value of `currentProcessID`. Subsequent reads from it will return its default value.
+  public mutating func clearCurrentProcessID() {_uniqueStorage()._currentProcessID = nil}
+
+  public var generation: String {
+    get {_storage._generation ?? String()}
+    set {_uniqueStorage()._generation = newValue}
+  }
+  /// Returns true if `generation` has been explicitly set.
+  public var hasGeneration: Bool {_storage._generation != nil}
+  /// Clears the value of `generation`. Subsequent reads from it will return its default value.
+  public mutating func clearGeneration() {_uniqueStorage()._generation = nil}
+
+  public var lastIncludedSequence: Int64 {
+    get {_storage._lastIncludedSequence ?? 0}
+    set {_uniqueStorage()._lastIncludedSequence = newValue}
+  }
+  /// Returns true if `lastIncludedSequence` has been explicitly set.
+  public var hasLastIncludedSequence: Bool {_storage._lastIncludedSequence != nil}
+  /// Clears the value of `lastIncludedSequence`. Subsequent reads from it will return its default value.
+  public mutating func clearLastIncludedSequence() {_uniqueStorage()._lastIncludedSequence = nil}
+
+  public var committedCursor: AppDaemonChatTranscriptCursor {
+    get {_storage._committedCursor ?? AppDaemonChatTranscriptCursor()}
+    set {_uniqueStorage()._committedCursor = newValue}
+  }
+  /// Returns true if `committedCursor` has been explicitly set.
+  public var hasCommittedCursor: Bool {_storage._committedCursor != nil}
+  /// Clears the value of `committedCursor`. Subsequent reads from it will return its default value.
+  public mutating func clearCommittedCursor() {_uniqueStorage()._committedCursor = nil}
+
+  /// Versioned ChatSyncSnapshotEnvelope JSON, as served by the legacy endpoint.
+  public var syncSnapshotEnvelope: Data {
+    get {_storage._syncSnapshotEnvelope}
+    set {_uniqueStorage()._syncSnapshotEnvelope = newValue}
+  }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -593,11 +787,148 @@ public nonisolated struct AppDaemonGetChatSessionStateReply: Sendable {
 
   public init() {}
 
-  fileprivate var _providerID: String? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+public nonisolated struct AppDaemonChatThinkingEffortOption: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var configID: String = String()
+
+  public var currentValue: String = String()
+
+  public var choices: [AppDaemonChatThinkingEffortOption.Choice] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated struct Choice: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    public var value: String = String()
+
+    public var label: String = String()
+
+    public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    public init() {}
+  }
+
+  public init() {}
+}
+
+public nonisolated struct AppDaemonSessionUsage: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var inputTokens: Int64 = 0
+
+  public var outputTokens: Int64 = 0
+
+  public var totalTokens: Int64 = 0
+
+  public var cachedReadTokens: Int64 {
+    get {_cachedReadTokens ?? 0}
+    set {_cachedReadTokens = newValue}
+  }
+  /// Returns true if `cachedReadTokens` has been explicitly set.
+  public var hasCachedReadTokens: Bool {self._cachedReadTokens != nil}
+  /// Clears the value of `cachedReadTokens`. Subsequent reads from it will return its default value.
+  public mutating func clearCachedReadTokens() {self._cachedReadTokens = nil}
+
+  public var cachedWriteTokens: Int64 {
+    get {_cachedWriteTokens ?? 0}
+    set {_cachedWriteTokens = newValue}
+  }
+  /// Returns true if `cachedWriteTokens` has been explicitly set.
+  public var hasCachedWriteTokens: Bool {self._cachedWriteTokens != nil}
+  /// Clears the value of `cachedWriteTokens`. Subsequent reads from it will return its default value.
+  public mutating func clearCachedWriteTokens() {self._cachedWriteTokens = nil}
+
+  public var thoughtTokens: Int64 {
+    get {_thoughtTokens ?? 0}
+    set {_thoughtTokens = newValue}
+  }
+  /// Returns true if `thoughtTokens` has been explicitly set.
+  public var hasThoughtTokens: Bool {self._thoughtTokens != nil}
+  /// Clears the value of `thoughtTokens`. Subsequent reads from it will return its default value.
+  public mutating func clearThoughtTokens() {self._thoughtTokens = nil}
+
+  public var cost: Double {
+    get {_cost ?? 0}
+    set {_cost = newValue}
+  }
+  /// Returns true if `cost` has been explicitly set.
+  public var hasCost: Bool {self._cost != nil}
+  /// Clears the value of `cost`. Subsequent reads from it will return its default value.
+  public mutating func clearCost() {self._cost = nil}
+
+  public var currency: String {
+    get {_currency ?? String()}
+    set {_currency = newValue}
+  }
+  /// Returns true if `currency` has been explicitly set.
+  public var hasCurrency: Bool {self._currency != nil}
+  /// Clears the value of `currency`. Subsequent reads from it will return its default value.
+  public mutating func clearCurrency() {self._currency = nil}
+
+  public var contextUsed: Int64 = 0
+
+  public var contextSize: Int64 = 0
+
+  public var providerLabel: String {
+    get {_providerLabel ?? String()}
+    set {_providerLabel = newValue}
+  }
+  /// Returns true if `providerLabel` has been explicitly set.
+  public var hasProviderLabel: Bool {self._providerLabel != nil}
+  /// Clears the value of `providerLabel`. Subsequent reads from it will return its default value.
+  public mutating func clearProviderLabel() {self._providerLabel = nil}
+
+  public var modelID: String {
+    get {_modelID ?? String()}
+    set {_modelID = newValue}
+  }
+  /// Returns true if `modelID` has been explicitly set.
+  public var hasModelID: Bool {self._modelID != nil}
+  /// Clears the value of `modelID`. Subsequent reads from it will return its default value.
+  public mutating func clearModelID() {self._modelID = nil}
+
+  public var modelName: String {
+    get {_modelName ?? String()}
+    set {_modelName = newValue}
+  }
+  /// Returns true if `modelName` has been explicitly set.
+  public var hasModelName: Bool {self._modelName != nil}
+  /// Clears the value of `modelName`. Subsequent reads from it will return its default value.
+  public mutating func clearModelName() {self._modelName = nil}
+
+  public var thinkingLevel: String {
+    get {_thinkingLevel ?? String()}
+    set {_thinkingLevel = newValue}
+  }
+  /// Returns true if `thinkingLevel` has been explicitly set.
+  public var hasThinkingLevel: Bool {self._thinkingLevel != nil}
+  /// Clears the value of `thinkingLevel`. Subsequent reads from it will return its default value.
+  public mutating func clearThinkingLevel() {self._thinkingLevel = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _cachedReadTokens: Int64? = nil
+  fileprivate var _cachedWriteTokens: Int64? = nil
+  fileprivate var _thoughtTokens: Int64? = nil
+  fileprivate var _cost: Double? = nil
+  fileprivate var _currency: String? = nil
+  fileprivate var _providerLabel: String? = nil
   fileprivate var _modelID: String? = nil
-  fileprivate var _usage: AppDaemonChatUsage? = nil
-  fileprivate var _pendingPermission: AppDaemonChatPendingPermission? = nil
-  fileprivate var _runMetadata: AppDaemonChatRunMetadata? = nil
+  fileprivate var _modelName: String? = nil
+  fileprivate var _thinkingLevel: String? = nil
 }
 
 public nonisolated struct AppDaemonChatUsage: Sendable {
@@ -1101,7 +1432,7 @@ nonisolated extension AppDaemonStartChatReply: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension AppDaemonSubmitChatTurnRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SubmitChatTurnRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}wiki_id\0\u{1}draft\0\u{1}existing\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}wiki_id\0\u{1}draft\0\u{1}existing\0\u{1}submission\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1136,6 +1467,7 @@ nonisolated extension AppDaemonSubmitChatTurnRequest: SwiftProtobuf.Message, Swi
           self.target = .existing(v)
         }
       }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._submission) }()
       default: break
       }
     }
@@ -1160,12 +1492,16 @@ nonisolated extension AppDaemonSubmitChatTurnRequest: SwiftProtobuf.Message, Swi
     }()
     case nil: break
     }
+    try { if let v = self._submission {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonSubmitChatTurnRequest, rhs: AppDaemonSubmitChatTurnRequest) -> Bool {
     if lhs._wikiID != rhs._wikiID {return false}
     if lhs.target != rhs.target {return false}
+    if lhs._submission != rhs._submission {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1612,78 +1948,265 @@ nonisolated extension AppDaemonGetChatSessionStateRequest: SwiftProtobuf.Message
 
 nonisolated extension AppDaemonGetChatSessionStateReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GetChatSessionStateReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}lifecycle\0\u{3}turn_state\0\u{3}queued_turns\0\u{3}provider_id\0\u{3}model_id\0\u{3}attention_count\0\u{1}usage\0\u{1}transcript\0\u{3}pending_permission\0\u{3}run_metadata\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}lifecycle\0\u{3}turn_state\0\u{3}queued_turns\0\u{3}provider_id\0\u{3}model_id\0\u{3}attention_count\0\u{1}usage\0\u{1}transcript\0\u{3}pending_permission\0\u{3}run_metadata\0\u{3}chat_id\0\u{1}events\0\u{3}is_running\0\u{3}is_generating\0\u{3}is_awaiting_generation_slot\0\u{3}preflight_error\0\u{3}thinking_option\0\u{3}session_usage\0\u{3}log_file_url\0\u{3}debug_folder_url\0\u{3}run_kind_raw\0\u{3}run_started_at\0\u{1}stderr\0\u{3}last_activity_at\0\u{3}current_process_id\0\u{1}generation\0\u{3}last_included_sequence\0\u{3}committed_cursor\0\u{3}sync_snapshot_envelope\0")
+
+  fileprivate class _StorageClass {
+    var _lifecycle: AppDaemonGetChatSessionStateReply.Lifecycle = .unspecified
+    var _turnState: AppDaemonGetChatSessionStateReply.TurnState = .unspecified
+    var _queuedTurns: UInt32 = 0
+    var _providerID: String? = nil
+    var _modelID: String? = nil
+    var _attentionCount: UInt32 = 0
+    var _usage: AppDaemonChatUsage? = nil
+    var _transcript: [AppDaemonChatTranscriptRow] = []
+    var _pendingPermission: AppDaemonChatPendingPermission? = nil
+    var _runMetadata: AppDaemonChatRunMetadata? = nil
+    var _chatID: AppDaemonChatId? = nil
+    var _events: [AppDaemonAgentEvent] = []
+    var _isRunning: Bool? = nil
+    var _isGenerating: Bool? = nil
+    var _isAwaitingGenerationSlot: Bool? = nil
+    var _preflightError: String? = nil
+    var _thinkingOption: AppDaemonChatThinkingEffortOption? = nil
+    var _sessionUsage: AppDaemonSessionUsage? = nil
+    var _logFileURL: String? = nil
+    var _debugFolderURL: String? = nil
+    var _runKindRaw: String? = nil
+    var _runStartedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+    var _stderr: String? = nil
+    var _lastActivityAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+    var _currentProcessID: Int64? = nil
+    var _generation: String? = nil
+    var _lastIncludedSequence: Int64? = nil
+    var _committedCursor: AppDaemonChatTranscriptCursor? = nil
+    var _syncSnapshotEnvelope: Data = Data()
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _lifecycle = source._lifecycle
+      _turnState = source._turnState
+      _queuedTurns = source._queuedTurns
+      _providerID = source._providerID
+      _modelID = source._modelID
+      _attentionCount = source._attentionCount
+      _usage = source._usage
+      _transcript = source._transcript
+      _pendingPermission = source._pendingPermission
+      _runMetadata = source._runMetadata
+      _chatID = source._chatID
+      _events = source._events
+      _isRunning = source._isRunning
+      _isGenerating = source._isGenerating
+      _isAwaitingGenerationSlot = source._isAwaitingGenerationSlot
+      _preflightError = source._preflightError
+      _thinkingOption = source._thinkingOption
+      _sessionUsage = source._sessionUsage
+      _logFileURL = source._logFileURL
+      _debugFolderURL = source._debugFolderURL
+      _runKindRaw = source._runKindRaw
+      _runStartedAt = source._runStartedAt
+      _stderr = source._stderr
+      _lastActivityAt = source._lastActivityAt
+      _currentProcessID = source._currentProcessID
+      _generation = source._generation
+      _lastIncludedSequence = source._lastIncludedSequence
+      _committedCursor = source._committedCursor
+      _syncSnapshotEnvelope = source._syncSnapshotEnvelope
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularEnumField(value: &self.lifecycle) }()
-      case 2: try { try decoder.decodeSingularEnumField(value: &self.turnState) }()
-      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.queuedTurns) }()
-      case 4: try { try decoder.decodeSingularStringField(value: &self._providerID) }()
-      case 5: try { try decoder.decodeSingularStringField(value: &self._modelID) }()
-      case 6: try { try decoder.decodeSingularUInt32Field(value: &self.attentionCount) }()
-      case 7: try { try decoder.decodeSingularMessageField(value: &self._usage) }()
-      case 8: try { try decoder.decodeRepeatedMessageField(value: &self.transcript) }()
-      case 9: try { try decoder.decodeSingularMessageField(value: &self._pendingPermission) }()
-      case 10: try { try decoder.decodeSingularMessageField(value: &self._runMetadata) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularEnumField(value: &_storage._lifecycle) }()
+        case 2: try { try decoder.decodeSingularEnumField(value: &_storage._turnState) }()
+        case 3: try { try decoder.decodeSingularUInt32Field(value: &_storage._queuedTurns) }()
+        case 4: try { try decoder.decodeSingularStringField(value: &_storage._providerID) }()
+        case 5: try { try decoder.decodeSingularStringField(value: &_storage._modelID) }()
+        case 6: try { try decoder.decodeSingularUInt32Field(value: &_storage._attentionCount) }()
+        case 7: try { try decoder.decodeSingularMessageField(value: &_storage._usage) }()
+        case 8: try { try decoder.decodeRepeatedMessageField(value: &_storage._transcript) }()
+        case 9: try { try decoder.decodeSingularMessageField(value: &_storage._pendingPermission) }()
+        case 10: try { try decoder.decodeSingularMessageField(value: &_storage._runMetadata) }()
+        case 11: try { try decoder.decodeSingularMessageField(value: &_storage._chatID) }()
+        case 12: try { try decoder.decodeRepeatedMessageField(value: &_storage._events) }()
+        case 13: try { try decoder.decodeSingularBoolField(value: &_storage._isRunning) }()
+        case 14: try { try decoder.decodeSingularBoolField(value: &_storage._isGenerating) }()
+        case 15: try { try decoder.decodeSingularBoolField(value: &_storage._isAwaitingGenerationSlot) }()
+        case 16: try { try decoder.decodeSingularStringField(value: &_storage._preflightError) }()
+        case 17: try { try decoder.decodeSingularMessageField(value: &_storage._thinkingOption) }()
+        case 18: try { try decoder.decodeSingularMessageField(value: &_storage._sessionUsage) }()
+        case 19: try { try decoder.decodeSingularStringField(value: &_storage._logFileURL) }()
+        case 20: try { try decoder.decodeSingularStringField(value: &_storage._debugFolderURL) }()
+        case 21: try { try decoder.decodeSingularStringField(value: &_storage._runKindRaw) }()
+        case 22: try { try decoder.decodeSingularMessageField(value: &_storage._runStartedAt) }()
+        case 23: try { try decoder.decodeSingularStringField(value: &_storage._stderr) }()
+        case 24: try { try decoder.decodeSingularMessageField(value: &_storage._lastActivityAt) }()
+        case 25: try { try decoder.decodeSingularInt64Field(value: &_storage._currentProcessID) }()
+        case 26: try { try decoder.decodeSingularStringField(value: &_storage._generation) }()
+        case 27: try { try decoder.decodeSingularInt64Field(value: &_storage._lastIncludedSequence) }()
+        case 28: try { try decoder.decodeSingularMessageField(value: &_storage._committedCursor) }()
+        case 29: try { try decoder.decodeSingularBytesField(value: &_storage._syncSnapshotEnvelope) }()
+        default: break
+        }
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    if self.lifecycle != .unspecified {
-      try visitor.visitSingularEnumField(value: self.lifecycle, fieldNumber: 1)
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if _storage._lifecycle != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._lifecycle, fieldNumber: 1)
+      }
+      if _storage._turnState != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._turnState, fieldNumber: 2)
+      }
+      if _storage._queuedTurns != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._queuedTurns, fieldNumber: 3)
+      }
+      try { if let v = _storage._providerID {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+      } }()
+      try { if let v = _storage._modelID {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 5)
+      } }()
+      if _storage._attentionCount != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._attentionCount, fieldNumber: 6)
+      }
+      try { if let v = _storage._usage {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+      } }()
+      if !_storage._transcript.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._transcript, fieldNumber: 8)
+      }
+      try { if let v = _storage._pendingPermission {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+      } }()
+      try { if let v = _storage._runMetadata {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+      } }()
+      try { if let v = _storage._chatID {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
+      } }()
+      if !_storage._events.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._events, fieldNumber: 12)
+      }
+      try { if let v = _storage._isRunning {
+        try visitor.visitSingularBoolField(value: v, fieldNumber: 13)
+      } }()
+      try { if let v = _storage._isGenerating {
+        try visitor.visitSingularBoolField(value: v, fieldNumber: 14)
+      } }()
+      try { if let v = _storage._isAwaitingGenerationSlot {
+        try visitor.visitSingularBoolField(value: v, fieldNumber: 15)
+      } }()
+      try { if let v = _storage._preflightError {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 16)
+      } }()
+      try { if let v = _storage._thinkingOption {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
+      } }()
+      try { if let v = _storage._sessionUsage {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
+      } }()
+      try { if let v = _storage._logFileURL {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 19)
+      } }()
+      try { if let v = _storage._debugFolderURL {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 20)
+      } }()
+      try { if let v = _storage._runKindRaw {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 21)
+      } }()
+      try { if let v = _storage._runStartedAt {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 22)
+      } }()
+      try { if let v = _storage._stderr {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 23)
+      } }()
+      try { if let v = _storage._lastActivityAt {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 24)
+      } }()
+      try { if let v = _storage._currentProcessID {
+        try visitor.visitSingularInt64Field(value: v, fieldNumber: 25)
+      } }()
+      try { if let v = _storage._generation {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 26)
+      } }()
+      try { if let v = _storage._lastIncludedSequence {
+        try visitor.visitSingularInt64Field(value: v, fieldNumber: 27)
+      } }()
+      try { if let v = _storage._committedCursor {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 28)
+      } }()
+      if !_storage._syncSnapshotEnvelope.isEmpty {
+        try visitor.visitSingularBytesField(value: _storage._syncSnapshotEnvelope, fieldNumber: 29)
+      }
     }
-    if self.turnState != .unspecified {
-      try visitor.visitSingularEnumField(value: self.turnState, fieldNumber: 2)
-    }
-    if self.queuedTurns != 0 {
-      try visitor.visitSingularUInt32Field(value: self.queuedTurns, fieldNumber: 3)
-    }
-    try { if let v = self._providerID {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
-    } }()
-    try { if let v = self._modelID {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 5)
-    } }()
-    if self.attentionCount != 0 {
-      try visitor.visitSingularUInt32Field(value: self.attentionCount, fieldNumber: 6)
-    }
-    try { if let v = self._usage {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
-    } }()
-    if !self.transcript.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.transcript, fieldNumber: 8)
-    }
-    try { if let v = self._pendingPermission {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
-    } }()
-    try { if let v = self._runMetadata {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
-    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonGetChatSessionStateReply, rhs: AppDaemonGetChatSessionStateReply) -> Bool {
-    if lhs.lifecycle != rhs.lifecycle {return false}
-    if lhs.turnState != rhs.turnState {return false}
-    if lhs.queuedTurns != rhs.queuedTurns {return false}
-    if lhs._providerID != rhs._providerID {return false}
-    if lhs._modelID != rhs._modelID {return false}
-    if lhs.attentionCount != rhs.attentionCount {return false}
-    if lhs._usage != rhs._usage {return false}
-    if lhs.transcript != rhs.transcript {return false}
-    if lhs._pendingPermission != rhs._pendingPermission {return false}
-    if lhs._runMetadata != rhs._runMetadata {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._lifecycle != rhs_storage._lifecycle {return false}
+        if _storage._turnState != rhs_storage._turnState {return false}
+        if _storage._queuedTurns != rhs_storage._queuedTurns {return false}
+        if _storage._providerID != rhs_storage._providerID {return false}
+        if _storage._modelID != rhs_storage._modelID {return false}
+        if _storage._attentionCount != rhs_storage._attentionCount {return false}
+        if _storage._usage != rhs_storage._usage {return false}
+        if _storage._transcript != rhs_storage._transcript {return false}
+        if _storage._pendingPermission != rhs_storage._pendingPermission {return false}
+        if _storage._runMetadata != rhs_storage._runMetadata {return false}
+        if _storage._chatID != rhs_storage._chatID {return false}
+        if _storage._events != rhs_storage._events {return false}
+        if _storage._isRunning != rhs_storage._isRunning {return false}
+        if _storage._isGenerating != rhs_storage._isGenerating {return false}
+        if _storage._isAwaitingGenerationSlot != rhs_storage._isAwaitingGenerationSlot {return false}
+        if _storage._preflightError != rhs_storage._preflightError {return false}
+        if _storage._thinkingOption != rhs_storage._thinkingOption {return false}
+        if _storage._sessionUsage != rhs_storage._sessionUsage {return false}
+        if _storage._logFileURL != rhs_storage._logFileURL {return false}
+        if _storage._debugFolderURL != rhs_storage._debugFolderURL {return false}
+        if _storage._runKindRaw != rhs_storage._runKindRaw {return false}
+        if _storage._runStartedAt != rhs_storage._runStartedAt {return false}
+        if _storage._stderr != rhs_storage._stderr {return false}
+        if _storage._lastActivityAt != rhs_storage._lastActivityAt {return false}
+        if _storage._currentProcessID != rhs_storage._currentProcessID {return false}
+        if _storage._generation != rhs_storage._generation {return false}
+        if _storage._lastIncludedSequence != rhs_storage._lastIncludedSequence {return false}
+        if _storage._committedCursor != rhs_storage._committedCursor {return false}
+        if _storage._syncSnapshotEnvelope != rhs_storage._syncSnapshotEnvelope {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1695,6 +2218,180 @@ nonisolated extension AppDaemonGetChatSessionStateReply.Lifecycle: SwiftProtobuf
 
 nonisolated extension AppDaemonGetChatSessionStateReply.TurnState: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0TURN_STATE_UNSPECIFIED\0\u{1}TURN_STATE_IDLE\0\u{1}TURN_STATE_GENERATING\0\u{1}TURN_STATE_FAILED\0")
+}
+
+nonisolated extension AppDaemonChatThinkingEffortOption: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ChatThinkingEffortOption"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}config_id\0\u{3}current_value\0\u{1}choices\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.configID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.currentValue) }()
+      case 3: try { try decoder.decodeRepeatedMessageField(value: &self.choices) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.configID.isEmpty {
+      try visitor.visitSingularStringField(value: self.configID, fieldNumber: 1)
+    }
+    if !self.currentValue.isEmpty {
+      try visitor.visitSingularStringField(value: self.currentValue, fieldNumber: 2)
+    }
+    if !self.choices.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.choices, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonChatThinkingEffortOption, rhs: AppDaemonChatThinkingEffortOption) -> Bool {
+    if lhs.configID != rhs.configID {return false}
+    if lhs.currentValue != rhs.currentValue {return false}
+    if lhs.choices != rhs.choices {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonChatThinkingEffortOption.Choice: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = AppDaemonChatThinkingEffortOption.protoMessageName + ".Choice"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}value\0\u{1}label\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.value) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.label) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.value.isEmpty {
+      try visitor.visitSingularStringField(value: self.value, fieldNumber: 1)
+    }
+    if !self.label.isEmpty {
+      try visitor.visitSingularStringField(value: self.label, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonChatThinkingEffortOption.Choice, rhs: AppDaemonChatThinkingEffortOption.Choice) -> Bool {
+    if lhs.value != rhs.value {return false}
+    if lhs.label != rhs.label {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonSessionUsage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SessionUsage"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}input_tokens\0\u{3}output_tokens\0\u{3}total_tokens\0\u{3}cached_read_tokens\0\u{3}cached_write_tokens\0\u{3}thought_tokens\0\u{1}cost\0\u{1}currency\0\u{3}context_used\0\u{3}context_size\0\u{3}provider_label\0\u{3}model_id\0\u{3}model_name\0\u{3}thinking_level\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularInt64Field(value: &self.inputTokens) }()
+      case 2: try { try decoder.decodeSingularInt64Field(value: &self.outputTokens) }()
+      case 3: try { try decoder.decodeSingularInt64Field(value: &self.totalTokens) }()
+      case 4: try { try decoder.decodeSingularInt64Field(value: &self._cachedReadTokens) }()
+      case 5: try { try decoder.decodeSingularInt64Field(value: &self._cachedWriteTokens) }()
+      case 6: try { try decoder.decodeSingularInt64Field(value: &self._thoughtTokens) }()
+      case 7: try { try decoder.decodeSingularDoubleField(value: &self._cost) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self._currency) }()
+      case 9: try { try decoder.decodeSingularInt64Field(value: &self.contextUsed) }()
+      case 10: try { try decoder.decodeSingularInt64Field(value: &self.contextSize) }()
+      case 11: try { try decoder.decodeSingularStringField(value: &self._providerLabel) }()
+      case 12: try { try decoder.decodeSingularStringField(value: &self._modelID) }()
+      case 13: try { try decoder.decodeSingularStringField(value: &self._modelName) }()
+      case 14: try { try decoder.decodeSingularStringField(value: &self._thinkingLevel) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.inputTokens != 0 {
+      try visitor.visitSingularInt64Field(value: self.inputTokens, fieldNumber: 1)
+    }
+    if self.outputTokens != 0 {
+      try visitor.visitSingularInt64Field(value: self.outputTokens, fieldNumber: 2)
+    }
+    if self.totalTokens != 0 {
+      try visitor.visitSingularInt64Field(value: self.totalTokens, fieldNumber: 3)
+    }
+    try { if let v = self._cachedReadTokens {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 4)
+    } }()
+    try { if let v = self._cachedWriteTokens {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 5)
+    } }()
+    try { if let v = self._thoughtTokens {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 6)
+    } }()
+    try { if let v = self._cost {
+      try visitor.visitSingularDoubleField(value: v, fieldNumber: 7)
+    } }()
+    try { if let v = self._currency {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 8)
+    } }()
+    if self.contextUsed != 0 {
+      try visitor.visitSingularInt64Field(value: self.contextUsed, fieldNumber: 9)
+    }
+    if self.contextSize != 0 {
+      try visitor.visitSingularInt64Field(value: self.contextSize, fieldNumber: 10)
+    }
+    try { if let v = self._providerLabel {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 11)
+    } }()
+    try { if let v = self._modelID {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 12)
+    } }()
+    try { if let v = self._modelName {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 13)
+    } }()
+    try { if let v = self._thinkingLevel {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 14)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonSessionUsage, rhs: AppDaemonSessionUsage) -> Bool {
+    if lhs.inputTokens != rhs.inputTokens {return false}
+    if lhs.outputTokens != rhs.outputTokens {return false}
+    if lhs.totalTokens != rhs.totalTokens {return false}
+    if lhs._cachedReadTokens != rhs._cachedReadTokens {return false}
+    if lhs._cachedWriteTokens != rhs._cachedWriteTokens {return false}
+    if lhs._thoughtTokens != rhs._thoughtTokens {return false}
+    if lhs._cost != rhs._cost {return false}
+    if lhs._currency != rhs._currency {return false}
+    if lhs.contextUsed != rhs.contextUsed {return false}
+    if lhs.contextSize != rhs.contextSize {return false}
+    if lhs._providerLabel != rhs._providerLabel {return false}
+    if lhs._modelID != rhs._modelID {return false}
+    if lhs._modelName != rhs._modelName {return false}
+    if lhs._thinkingLevel != rhs._thinkingLevel {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
 }
 
 nonisolated extension AppDaemonChatUsage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
