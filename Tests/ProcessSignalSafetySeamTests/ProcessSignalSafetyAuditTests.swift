@@ -111,7 +111,9 @@ struct ProcessSignalSafetyAuditTests {
                     + "provides cleanup while the shell still owns the child job"),
             .init(path: "scripts/test-signed-app-daemon-grpc.sh",
                   primitive: .shellSignal):
-                (2, "guarded: stale-daemon cleanup before reinstalling the app (a launchd-"
+                (3, "guarded: log-stream cleanup signals the shell's only background job "
+                     + "by jobspec (%+), not numeric PID. The shared TERM site serves the "
+                     + "reconnect check and stale-daemon cleanup before reinstalling (a launchd-"
                     + "spawned wikid from the previous bundle keeps the search-socket flock "
                     + "and every fresh daemon exits already-running). Targets are selected "
                     + "by exact process name (pgrep -x wikid) and each PID's executable "
