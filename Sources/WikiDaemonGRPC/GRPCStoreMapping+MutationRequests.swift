@@ -30,9 +30,8 @@ extension GRPCStoreMapping {
     private static func mutationPayload(
         _ arm: AppDaemonStoreMutationRequest.OneOf_Operation
     ) throws -> (DaemonStoreOperation, Data) {
-        let encoder = JSONEncoder()
         func encode(_ operation: DaemonStoreOperation, _ dto: some Encodable) throws -> (DaemonStoreOperation, Data) {
-            (operation, try encoder.encode(dto))
+            (operation, try encodeLegacyRequest(dto))
         }
         switch arm {
         case .abandonWorkspace(let r):

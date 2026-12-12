@@ -53,10 +53,8 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
             payload = try await Self.sendList(session, operation: operation, wikiID: store.wikiID, payload: store.payload)
         case .blob:
             payload = try await Self.sendBlob(session, operation: operation, store: store)
-        case .mutationPending:
-            // Recovery must use the same payload digest as the daemon before submission is enabled.
-            throw AppDaemonFailure(code: .capabilityMismatch,
-                                   message: "Mutation submission over gRPC is not enabled yet: \(operation.rawValue)")
+        case .mutation:
+            payload = try await Self.sendMutation(operation, store: store, session: session)
         case .notMapped:
             throw AppDaemonFailure(code: .capabilityMismatch,
                                    message: "Store operation is not mapped to gRPC: \(operation.rawValue)")

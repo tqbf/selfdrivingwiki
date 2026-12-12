@@ -73,23 +73,131 @@ struct GRPCStoreDispatchTests {
         // those handlers even though the legacy payload is malformed.
         try await withSession(in: directory, handlers: .init(listWikis: { .init() })) { transport in
             let malformed = Data("not JSON".utf8)
+            let mutations = DaemonStoreOperation.allCases.filter { GRPCStoreTransport.route(for: $0) == .mutation }
+            let mutationOperationCount = 50
+            #expect(mutations.count == mutationOperationCount)
             for operation in DaemonStoreOperation.allCases {
-                switch GRPCStoreTransport.route(for: operation) {
-                case .small, .list, .blob: break
-                case .dedicated, .mutationPending, .notMapped: continue
+                let route = GRPCStoreTransport.route(for: operation)
+                let stamp: DaemonMutationStamp?
+                switch route {
+                case .mutation:
+                    stamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
+                case .small, .list, .blob:
+                    stamp = nil
+                case .dedicated, .notMapped: continue
                 }
                 do {
-                    _ = try await send(operation, payload: malformed, wiki: wiki, transport: transport)
+                    _ = try await send(operation, payload: malformed, wiki: wiki, transport: transport, stamp: stamp)
                     Issue.record("Unexpected success for \(operation)")
                 } catch let failure as AppDaemonFailure {
                     let expected: AppDaemonFailure.Code = Self.noRequestDTO.contains(operation)
                         ? .unavailable : .invalidRequest
                     #expect(failure.code == expected, "\(operation): \(failure)")
                 } catch {
-                    #expect(!Self.noRequestDTO.contains(operation) && error is DecodingError,
+                    #expect(route != .mutation && !Self.noRequestDTO.contains(operation) && error is DecodingError,
                             "\(operation): \(error)")
                 }
             }
+        }
+    }
+
+    @Test func stampedMutationsMatchLegacyExporter() async throws {
+        let directory = try makeDirectory()
+        defer { remove(directory) }
+        let daemon = WikiDaemon(containerDirectory: directory)
+        let wiki = try createWiki(daemon)
+        let legacyWiki = try createWiki(daemon, name: "Legacy mutation fixture")
+        let exporter = WikiDaemonExporter(daemon: daemon)
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+            func compare<Input: Encodable, Reply: Decodable>(
+                _ operation: DaemonStoreOperation, _ input: Input, legacyInput: Input? = nil,
+                as type: Reply.Type, outcome: KeyPath<Reply, DaemonMutationOutcome>,
+                events: KeyPath<Reply, [DaemonResourceChangeEvent]>
+            ) async throws -> (Reply, Reply) {
+                let stamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
+                let legacyStamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
+                let reply = try await send(operation, payload: JSONEncoder().encode(input),
+                                           wiki: wiki, transport: transport, stamp: stamp)
+                let legacy = try await legacyReply(operation, payload: JSONEncoder().encode(legacyInput ?? input),
+                                                   wiki: legacyWiki, exporter: exporter, stamp: legacyStamp)
+                let actual = try JSONDecoder().decode(type, from: #require(reply.payload))
+                let expected = try JSONDecoder().decode(type, from: legacy)
+                #expect(actual[keyPath: outcome].stamp == stamp)
+                #expect(expected[keyPath: outcome].stamp == legacyStamp)
+                #expect(actual[keyPath: outcome].status == .committed)
+                #expect(expected[keyPath: outcome].status == .committed)
+                #expect(actual[keyPath: events].map(\.kind) == expected[keyPath: events].map(\.kind))
+                #expect(actual[keyPath: events].map(\.change) == expected[keyPath: events].map(\.change))
+                return (actual, expected)
+            }
+
+            let (log, legacyLog) = try await compare(.appendLog,
+                DaemonAppendLogRequest(kind: .lint, title: "Fixture log", note: "Parity"),
+                as: DaemonAppendLogReply.self, outcome: \.outcome, events: \.events)
+            #expect(log.entry.kind == legacyLog.entry.kind)
+            #expect(log.entry.title == legacyLog.entry.title)
+            #expect(log.entry.note == legacyLog.entry.note)
+
+            let rootPosition = 0
+            let (folder, legacyFolder) = try await compare(.createBookmarkNode,
+                DaemonCreateBookmarkNodeRequest(parentID: nil, position: rootPosition, content: .folder(label: "Fixture")),
+                as: DaemonCreateBookmarkNodeReply.self, outcome: \.outcome, events: \.events)
+            #expect(folder.node.content == legacyFolder.node.content)
+            #expect(folder.node.position == legacyFolder.node.position)
+            #expect(folder.node.parentID == legacyFolder.node.parentID)
+
+            _ = try await compare(.renameBookmarkFolder,
+                DaemonRenameBookmarkFolderRequest(id: folder.node.id, to: "Renamed"),
+                legacyInput: DaemonRenameBookmarkFolderRequest(id: legacyFolder.node.id, to: "Renamed"),
+                as: DaemonRenameBookmarkFolderReply.self, outcome: \.outcome, events: \.events)
+            _ = try await compare(.deleteBookmarkNode,
+                DaemonDeleteBookmarkNodeRequest(id: folder.node.id),
+                legacyInput: DaemonDeleteBookmarkNodeRequest(id: legacyFolder.node.id),
+                as: DaemonDeleteBookmarkNodeReply.self, outcome: \.outcome, events: \.events)
+        }
+    }
+
+    @Test func mutationRetryAndRecovery() async throws {
+        let directory = try makeDirectory()
+        defer { remove(directory) }
+        let daemon = WikiDaemon(containerDirectory: directory)
+        let wiki = try createWiki(daemon)
+        let operation = DaemonStoreOperation.appendLog
+        let stamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
+        let input = DaemonAppendLogRequest(kind: .lint, title: "Fixture", note: "Retry")
+        let payload = try GRPCStoreMapping.encodeLegacyRequest(input)
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+            let first = try await send(operation, payload: payload, wiki: wiki, transport: transport, stamp: stamp)
+            let replay = try await send(operation, payload: payload, wiki: wiki, transport: transport, stamp: stamp)
+            let firstBytes = try #require(first.payload)
+            #expect(try #require(replay.payload) == firstBytes)
+            let decoder = JSONDecoder()
+            let original = try decoder.decode(DaemonAppendLogReply.self, from: firstBytes)
+            #expect(original.outcome.status == .committed)
+
+            let changed = DaemonAppendLogRequest(kind: input.kind, title: "Changed", note: input.note)
+            do {
+                _ = try await send(operation, payload: GRPCStoreMapping.encodeLegacyRequest(changed),
+                                   wiki: wiki, transport: transport, stamp: stamp)
+                Issue.record("Reusing a mutation ID with different content succeeded")
+            } catch let failure as AppDaemonFailure {
+                #expect(failure.code == .storeUnexpected)
+                let context = try #require(failure.context)
+                #expect(context.unexpected.diagnostic.contains("fingerprint"))
+            }
+
+            var hash = SHA256()
+            hash.update(data: Data(operation.rawValue.utf8))
+            hash.update(data: payload)
+            let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
+            let recovery = DaemonResolveOutcomeRequest(wikiID: wiki.rawValue, stamp: stamp,
+                operation: operation.rawValue, payloadFingerprintSHA256Hex: digest)
+            let reply = try await send(.resolveOutcome, payload: GRPCStoreMapping.encodeLegacyRequest(recovery),
+                                       wiki: wiki, transport: transport)
+            let resolved = try decoder.decode(DaemonResolveOutcomeReply.self, from: #require(reply.payload))
+            #expect(resolved.status == .committed)
+            let recovered = try decoder.decode(DaemonAppendLogReply.self, from: #require(resolved.result))
+            #expect(recovered == original)
         }
     }
 

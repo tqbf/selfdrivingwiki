@@ -43,7 +43,7 @@ struct GRPCStoreOperationRouteTests {
                 .storeChatChunks, .storePageChunks, .storeSourceChunks, .updatePage, .updateWikiIndex,
                 .workspacePageBody, .workspaceWritePage,
             ],
-            .mutationPending: [
+            .mutation: [
                 .abandonWorkspace, .addBytelessSource, .appendLog, .cancelUnclaimedPersistedChatTurn,
                 .correctPageOKFVerification, .correctSourceMarkdownOKFVerification, .createBookmarkNode,
                 .createChat, .createWorkspace, .deleteBookmarkNode, .deleteChat, .deleteResources,

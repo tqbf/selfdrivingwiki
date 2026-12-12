@@ -7,8 +7,8 @@ import WikiDaemonGRPCContract
 extension GRPCStoreTransport {
     /// The caller supplies its original ULID and expected epoch. Do not mint a
     /// new stamp, retry, or fall back to another transport after submission.
-    /// The daemon re-encodes the legacy DTO: its ledger payload digest can
-    /// differ from the caller's digest of the original JSON bytes.
+    /// To resolve an outcome, hash the operation name followed by the legacy
+    /// DTO encoded with `GRPCStoreMapping.encodeLegacyRequest` using SHA-256.
     static func sendMutation(
         _ operation: DaemonStoreOperation, store: DaemonStoreRequest, session: AppDaemonSessionClient
     ) async throws -> Data {
@@ -442,7 +442,10 @@ extension GRPCStoreTransport {
             default: throw mutationInvalidReply
             }
             let value = try make(.init(stamp: stamp, status: status), changes.map(mutationEvent))
-            do { return try JSONEncoder().encode(value) }
+            // The typed wire reply is rebuilt even when the daemon replays a cached outcome.
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            do { return try encoder.encode(value) }
             catch { throw mutationInvalidReply }
         }
         switch (operation, reply.operation) {

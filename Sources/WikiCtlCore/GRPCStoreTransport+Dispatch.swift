@@ -4,7 +4,10 @@ import WikiDaemonContract
 extension GRPCStoreTransport {
     /// The family that `send` uses for one store operation.
     enum StoreOperationRoute: Hashable {
-        case dedicated, small, list, blob, mutationPending, notMapped
+        case dedicated, small, list, blob
+        /// Submit a stamped write through the typed StoreMutation RPC.
+        case mutation
+        case notMapped
     }
 
     /// The one exhaustive classification of every store operation. A new
@@ -58,7 +61,7 @@ extension GRPCStoreTransport {
              .setSourceMarkdownOKFStatus, .updateChatAcpSessionId, .updateChatModelAndThinkingSelection,
              .updateChatModelOverride, .updateMessageSummary, .updatePersistedChatTurnUsage,
              .workspaceMerge, .workspaceRefresh, .workspaceResolveConflict, .workspaceRetryMerge:
-            return .mutationPending
+            return .mutation
         case .getPage, .upsertPage, .sessionBootstrap, .sinkHandshake:
             return .notMapped
         }

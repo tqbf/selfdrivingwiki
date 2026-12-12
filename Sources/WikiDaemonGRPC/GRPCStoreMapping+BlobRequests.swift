@@ -67,7 +67,7 @@ extension GRPCStoreMapping {
     ) throws -> (operation: String, stamp: DaemonMutationStamp?, payload: Data?) {
         let stamp = try blobMutationStamp(from: arm)
         func encode<T: Encodable>(_ operation: DaemonStoreOperation, _ dto: T) throws -> (String, DaemonMutationStamp?, Data?) {
-            (operation.rawValue, stamp, try JSONEncoder().encode(dto))
+            (operation.rawValue, stamp, try encodeLegacyRequest(dto))
         }
         func handle(_ ref: AppDaemonPayloadHandleRef) throws -> DaemonPayloadHandle {
             guard !ref.id.isEmpty else { throw invalidBlob("A staged payload ID is required.") }

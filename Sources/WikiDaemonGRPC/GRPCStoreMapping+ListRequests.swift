@@ -94,7 +94,7 @@ extension GRPCStoreMapping {
     }
 
     private static func encodeList(_ request: AppDaemonChatMessagesRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonChatMessagesRequest(chatID: request.chatID.value))
+        try encodeLegacyRequest(DaemonChatMessagesRequest(chatID: request.chatID.value))
     }
 
     private static func encodeList(_ request: AppDaemonDeletionImpactRequest) throws -> Data {
@@ -106,65 +106,65 @@ extension GRPCStoreMapping {
                 throw AppDaemonFailure(code: .invalidRequest, message: "Deletion target must name a page or source.")
             }
         }
-        return try JSONEncoder().encode(DaemonDeletionImpactRequest(targets: targets))
+        return try encodeLegacyRequest(DaemonDeletionImpactRequest(targets: targets))
     }
 
     private static func encodeList(_: AppDaemonEmbedDescriptorsRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonEmbedDescriptorsRequest())
+        try encodeLegacyRequest(DaemonEmbedDescriptorsRequest())
     }
 
     private static func encodeList(_: AppDaemonListAllChatsOrderedByIDRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonListAllChatsOrderedByIDRequest())
+        try encodeLegacyRequest(DaemonListAllChatsOrderedByIDRequest())
     }
 
     private static func encodeList(_: AppDaemonListBookmarkNodesRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonListBookmarkNodesRequest())
+        try encodeLegacyRequest(DaemonListBookmarkNodesRequest())
     }
 
     private static func encodeList(_: AppDaemonListChatsRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonListChatsRequest())
+        try encodeLegacyRequest(DaemonListChatsRequest())
     }
 
     private static func encodeList(_ request: AppDaemonListPersistedChatTurnsRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonListPersistedChatTurnsRequest(chatID: request.chatID.value))
+        try encodeLegacyRequest(DaemonListPersistedChatTurnsRequest(chatID: request.chatID.value))
     }
 
     private static func encodeList(_: AppDaemonListSourcesRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonListSourcesRequest())
+        try encodeLegacyRequest(DaemonListSourcesRequest())
     }
 
     private static func encodeList(_: AppDaemonMarkedSourceIDsRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonMarkedSourceIDsRequest())
+        try encodeLegacyRequest(DaemonMarkedSourceIDsRequest())
     }
 
     private static func encodeList(_ request: AppDaemonPageEditHistoryRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonPageEditHistoryRequest(pageID: request.pageID.value))
+        try encodeLegacyRequest(DaemonPageEditHistoryRequest(pageID: request.pageID.value))
     }
 
     private static func encodeList(_ request: AppDaemonPagesCitingSourcesRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonPagesCitingSourcesRequest(
+        try encodeLegacyRequest(DaemonPagesCitingSourcesRequest(
             sourceIDs: request.sourceIds.map(\.value), limit: Int(request.limit)
         ))
     }
 
     private static func encodeList(_ request: AppDaemonPageVersionHistoryRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonPageVersionHistoryRequest(pageID: request.pageID.value))
+        try encodeLegacyRequest(DaemonPageVersionHistoryRequest(pageID: request.pageID.value))
     }
 
     private static func encodeList(_ request: AppDaemonProcessedMarkdownAgentNamesRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonProcessedMarkdownAgentNamesRequest(sourceID: request.sourceID.value))
+        try encodeLegacyRequest(DaemonProcessedMarkdownAgentNamesRequest(sourceID: request.sourceID.value))
     }
 
     private static func encodeList(_ request: AppDaemonProcessedMarkdownAlternativesRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonProcessedMarkdownAlternativesRequest(sourceID: request.sourceID.value))
+        try encodeLegacyRequest(DaemonProcessedMarkdownAlternativesRequest(sourceID: request.sourceID.value))
     }
 
     private static func encodeList(_ request: AppDaemonProcessedMarkdownHistoryRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonProcessedMarkdownHistoryRequest(sourceID: request.sourceID.value))
+        try encodeLegacyRequest(DaemonProcessedMarkdownHistoryRequest(sourceID: request.sourceID.value))
     }
 
     private static func encodeList(_ request: AppDaemonReadChatTranscriptPageRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonReadChatTranscriptPageRequest(
+        try encodeLegacyRequest(DaemonReadChatTranscriptPageRequest(
             chatID: request.chatID.value,
             after: request.hasAfter ? DaemonChatTranscriptCursor(rawValue: request.after.rawValue) : nil,
             limit: Int(request.limit)
@@ -172,35 +172,35 @@ extension GRPCStoreMapping {
     }
 
     private static func encodeList(_ request: AppDaemonRecentLogEntriesRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonRecentLogEntriesRequest(limit: Int(request.limit)))
+        try encodeLegacyRequest(DaemonRecentLogEntriesRequest(limit: Int(request.limit)))
     }
 
     private static func encodeList(_: AppDaemonSiblingImageResolversRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonSiblingImageResolversRequest())
+        try encodeLegacyRequest(DaemonSiblingImageResolversRequest())
     }
 
     private static func encodeList(_: AppDaemonSourceDerivedChainsRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonSourceDerivedChainsRequest())
+        try encodeLegacyRequest(DaemonSourceDerivedChainsRequest())
     }
 
     private static func encodeList(_ request: AppDaemonSourceEditHistoryRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonSourceEditHistoryRequest(sourceID: request.sourceID.value))
+        try encodeLegacyRequest(DaemonSourceEditHistoryRequest(sourceID: request.sourceID.value))
     }
 
     private static func encodeList(_: AppDaemonSourceOriginsBySourceRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonSourceOriginsBySourceRequest())
+        try encodeLegacyRequest(DaemonSourceOriginsBySourceRequest())
     }
 
     private static func encodeList(_: AppDaemonSourcesWithPendingFormatJobsRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonSourcesWithPendingFormatJobsRequest())
+        try encodeLegacyRequest(DaemonSourcesWithPendingFormatJobsRequest())
     }
 
     private static func encodeList(_ request: AppDaemonWorkspaceConflictsRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonWorkspaceConflictsRequest(workspaceID: request.workspaceID.value))
+        try encodeLegacyRequest(DaemonWorkspaceConflictsRequest(workspaceID: request.workspaceID.value))
     }
 
     private static func encodeList(_ request: AppDaemonWorkspaceRefsRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonWorkspaceRefsRequest(workspaceID: request.workspaceID.value))
+        try encodeLegacyRequest(DaemonWorkspaceRefsRequest(workspaceID: request.workspaceID.value))
     }
 }
 #endif

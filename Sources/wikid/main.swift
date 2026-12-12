@@ -1726,7 +1726,7 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                         id: read.handleID, connectionID: session.connectionID)
                     let result = try await grpcStoreResult(
                         daemon, session: session, operation: DaemonStoreOperation.payloadRead.rawValue,
-                        payload: JSONEncoder().encode(read))
+                        payload: GRPCStoreMapping.encodeLegacyRequest(read))
                     return try GRPCStoreMapping.readPayloadChunkReply(result)
                 },
                 resolveStoreOutcome: { session, request in
@@ -1734,7 +1734,7 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     let result = try await grpcStoreResult(
                         daemon, session: session, wikiID: resolve.wikiID,
                         operation: DaemonStoreOperation.resolveOutcome.rawValue,
-                        payload: JSONEncoder().encode(resolve))
+                        payload: GRPCStoreMapping.encodeLegacyRequest(resolve))
                     return try GRPCStoreMapping.resolveStoreOutcomeReply(result)
                 },
                 getStoreSessionBootstrap: { session, request in

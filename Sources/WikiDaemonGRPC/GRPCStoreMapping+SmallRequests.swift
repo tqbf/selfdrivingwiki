@@ -5,73 +5,73 @@ import WikiDaemonGRPCContract
 
 extension GRPCStoreMapping {
     private static func encodeSmall(_ request: AppDaemonActiveContentVersionRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonActiveContentVersionRequest(sourceID: request.sourceID.value))
+        try encodeLegacyRequest(DaemonActiveContentVersionRequest(sourceID: request.sourceID.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonActiveExtractionProvenanceRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonActiveExtractionProvenanceRequest(sourceID: request.sourceID.value))
+        try encodeLegacyRequest(DaemonActiveExtractionProvenanceRequest(sourceID: request.sourceID.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonChatAttachmentsRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonChatAttachmentsRequest(chatID: request.chatID.value))
+        try encodeLegacyRequest(DaemonChatAttachmentsRequest(chatID: request.chatID.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonChatTranscriptCheckpointRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonChatTranscriptCheckpointRequest(chatID: request.chatID.value))
+        try encodeLegacyRequest(DaemonChatTranscriptCheckpointRequest(chatID: request.chatID.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonChatUsageSummaryRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonChatUsageSummaryRequest(chatID: request.chatID.value))
+        try encodeLegacyRequest(DaemonChatUsageSummaryRequest(chatID: request.chatID.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonFetchStateRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonFetchStateRequest(sourceID: request.sourceID.value))
+        try encodeLegacyRequest(DaemonFetchStateRequest(sourceID: request.sourceID.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonGetChatRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonGetChatRequest(id: request.id.value))
+        try encodeLegacyRequest(DaemonGetChatRequest(id: request.id.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonGetMetadataRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonGetMetadataRequest(key: request.key))
+        try encodeLegacyRequest(DaemonGetMetadataRequest(key: request.key))
     }
 
     private static func encodeSmall(_: AppDaemonGetWikiStrategyStateRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonGetWikiStrategyStateRequest())
+        try encodeLegacyRequest(DaemonGetWikiStrategyStateRequest())
     }
 
     private static func encodeSmall(_ request: AppDaemonHasImageSiblingsRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonHasImageSiblingsRequest(sourceID: request.sourceID.value))
+        try encodeLegacyRequest(DaemonHasImageSiblingsRequest(sourceID: request.sourceID.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonHasProcessedMarkdownRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonHasProcessedMarkdownRequest(sourceID: request.sourceID.value))
+        try encodeLegacyRequest(DaemonHasProcessedMarkdownRequest(sourceID: request.sourceID.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonInitialContentVersionRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonInitialContentVersionRequest(sourceID: request.sourceID.value))
+        try encodeLegacyRequest(DaemonInitialContentVersionRequest(sourceID: request.sourceID.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonPageHeadSourcesRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonPageHeadSourcesRequest(pageID: request.pageID.value))
+        try encodeLegacyRequest(DaemonPageHeadSourcesRequest(pageID: request.pageID.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonPageHeadVersionIDRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonPageHeadVersionIDRequest(pageID: request.pageID.value))
+        try encodeLegacyRequest(DaemonPageHeadVersionIDRequest(pageID: request.pageID.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonPageOKFMetadataRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonPageOKFMetadataRequest(
+        try encodeLegacyRequest(DaemonPageOKFMetadataRequest(
             versionID: request.versionID, includeCorrected: request.includeCorrected
         ))
     }
 
     private static func encodeSmall(_ request: AppDaemonPageOriginRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonPageOriginRequest(pageID: request.pageID.value))
+        try encodeLegacyRequest(DaemonPageOriginRequest(pageID: request.pageID.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonPageVersionSourcesRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonPageVersionSourcesRequest(versionID: request.versionID))
+        try encodeLegacyRequest(DaemonPageVersionSourcesRequest(versionID: request.versionID))
     }
 
     private static func encodeSmall(_ request: AppDaemonRendererInputByteCountRequest) throws -> Data {
@@ -88,27 +88,27 @@ extension GRPCStoreMapping {
         case nil:
             throw AppDaemonFailure(code: .invalidRequest, message: "Renderer input is required.")
         }
-        return try JSONEncoder().encode(DaemonRendererInputByteCountRequest(input: input))
+        return try encodeLegacyRequest(DaemonRendererInputByteCountRequest(input: input))
     }
 
     private static func encodeSmall(_ request: AppDaemonRendererSourcePreferenceRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonRendererSourcePreferenceRequest(sourceID: request.sourceID.value))
+        try encodeLegacyRequest(DaemonRendererSourcePreferenceRequest(sourceID: request.sourceID.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonRendererSourcePresentationRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonRendererSourcePresentationRequest(sourceID: request.sourceID.value))
+        try encodeLegacyRequest(DaemonRendererSourcePresentationRequest(sourceID: request.sourceID.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonResolveChatByTitleRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonResolveChatByTitleRequest(title: request.title))
+        try encodeLegacyRequest(DaemonResolveChatByTitleRequest(title: request.title))
     }
 
     private static func encodeSmall(_ request: AppDaemonResolveSourceByNameRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonResolveSourceByNameRequest(displayName: request.displayName))
+        try encodeLegacyRequest(DaemonResolveSourceByNameRequest(displayName: request.displayName))
     }
 
     private static func encodeSmall(_ request: AppDaemonResolveTitleToIDRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonResolveTitleToIDRequest(title: request.title))
+        try encodeLegacyRequest(DaemonResolveTitleToIDRequest(title: request.title))
     }
 
     private static func encodeSmall(_ request: AppDaemonSearchSimilarRequest) throws -> Data {
@@ -118,7 +118,7 @@ extension GRPCStoreMapping {
                 updatedAt: page.updatedAt.date, createdAt: page.createdAt.date
             )
         } : nil
-        return try JSONEncoder().encode(DaemonSearchSimilarRequest(
+        return try encodeLegacyRequest(DaemonSearchSimilarRequest(
             query: request.query, limit: Int(request.limit), bm25Leg: leg
         ))
     }
@@ -142,7 +142,7 @@ extension GRPCStoreMapping {
                 effectiveThinkingOptionID: chat.hasEffectiveThinkingOptionID ? chat.effectiveThinkingOptionID.value : nil
             )
         } : nil
-        return try JSONEncoder().encode(DaemonSearchSimilarChatsRequest(
+        return try encodeLegacyRequest(DaemonSearchSimilarChatsRequest(
             query: request.query, limit: Int(request.limit), bm25Leg: leg
         ))
     }
@@ -166,57 +166,57 @@ extension GRPCStoreMapping {
                 displayName: source.hasDisplayName ? source.displayName : nil, role: role
             )
         } : nil
-        return try JSONEncoder().encode(DaemonSearchSimilarSourcesRequest(
+        return try encodeLegacyRequest(DaemonSearchSimilarSourcesRequest(
             query: request.query, limit: Int(request.limit), bm25Leg: leg
         ))
     }
 
     private static func encodeSmall(_ request: AppDaemonSetMetadataRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonSetMetadataRequest(key: request.key, value: request.value))
+        try encodeLegacyRequest(DaemonSetMetadataRequest(key: request.key, value: request.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonSourceMarkdownOKFMetadataRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonSourceMarkdownOKFMetadataRequest(
+        try encodeLegacyRequest(DaemonSourceMarkdownOKFMetadataRequest(
             versionID: request.versionID, includeCorrected: request.includeCorrected
         ))
     }
 
     private static func encodeSmall(_ request: AppDaemonSourceMatchingURLIdentityRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonSourceMatchingURLIdentityRequest(identity: request.identity))
+        try encodeLegacyRequest(DaemonSourceMatchingURLIdentityRequest(identity: request.identity))
     }
 
     private static func encodeSmall(_ request: AppDaemonSourceOriginRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonSourceOriginRequest(sourceID: request.sourceID.value))
+        try encodeLegacyRequest(DaemonSourceOriginRequest(sourceID: request.sourceID.value))
     }
 
     private static func encodeSmall(_ request: AppDaemonSourceVersionRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonSourceVersionRequest(versionID: request.versionID))
+        try encodeLegacyRequest(DaemonSourceVersionRequest(versionID: request.versionID))
     }
 
     private static func encodeSmall(_ request: AppDaemonVacuumActivitiesRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonVacuumActivitiesRequest(dryRun: request.dryRun))
+        try encodeLegacyRequest(DaemonVacuumActivitiesRequest(dryRun: request.dryRun))
     }
 
     private static func encodeSmall(_ request: AppDaemonVacuumBlobsRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonVacuumBlobsRequest(dryRun: request.dryRun))
+        try encodeLegacyRequest(DaemonVacuumBlobsRequest(dryRun: request.dryRun))
     }
 
     private static func encodeSmall(_ request: AppDaemonVacuumPageVersionsRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonVacuumPageVersionsRequest(dryRun: request.dryRun))
+        try encodeLegacyRequest(DaemonVacuumPageVersionsRequest(dryRun: request.dryRun))
     }
 
     private static func encodeSmall(_: AppDaemonWikiStrategyRevisionRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonWikiStrategyRevisionRequest())
+        try encodeLegacyRequest(DaemonWikiStrategyRevisionRequest())
     }
 
     private static func encodeSmall(_ request: AppDaemonWorkspacePageVersionRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonWorkspacePageVersionRequest(
+        try encodeLegacyRequest(DaemonWorkspacePageVersionRequest(
             workspaceID: request.workspaceID, pageID: request.pageID.value
         ))
     }
 
     private static func encodeSmall(_ request: AppDaemonWorkspaceSummaryRequest) throws -> Data {
-        try JSONEncoder().encode(DaemonWorkspaceSummaryRequest(id: request.id))
+        try encodeLegacyRequest(DaemonWorkspaceSummaryRequest(id: request.id))
     }
 
     /// Proto arm → (operation raw value, JSON-encoded DTO payload).
