@@ -1257,6 +1257,8 @@ message WorkspaceSummaryReply {
 
 message StoreSmallRequest {
   WikiId wiki_id = 38;
+  // Present only for set_metadata, vacuum_activities, vacuum_blobs, and vacuum_page_versions; absent for reads.
+  MutationStamp stamp = 39;
   oneof operation {
   ActiveContentVersionRequest active_content_version = 1; // arm 1: activeContentVersion
   ActiveExtractionProvenanceRequest active_extraction_provenance = 2; // arm 2: activeExtractionProvenance
@@ -3343,4 +3345,11 @@ message GetStoreSessionBootstrapReply {
   repeated string registered_renderer_source_types = 2;
   optional string change_token = 3;
   optional string strategy_state = 4;
+  // The value a client puts in MutationStamp.expected_epoch.
+  uint64 daemon_epoch = 5;
+  // Store event position captured before this snapshot was read. Resuming from
+  // this position delivers every store event after the snapshot. Same shape as
+  // StoreEventCursor in events.proto, which cannot be referenced here.
+  uint64 event_cursor_epoch = 6;
+  uint64 event_cursor_sequence = 7;
 }

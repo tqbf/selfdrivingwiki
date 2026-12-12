@@ -302,6 +302,25 @@ extension GRPCStoreMapping {
         }
     }
 
+    public static func smallRequest(
+        from request: AppDaemonStoreSmallRequest
+    ) throws -> (operation: String, payload: Data?, stamp: DaemonMutationStamp?) {
+        guard let arm = request.operation else {
+            throw AppDaemonFailure(code: .invalidRequest, message: "StoreSmall carries no operation")
+        }
+        let (operation, payload) = try smallRequest(from: arm)
+        guard request.hasStamp else { return (operation, payload, nil) }
+        guard let kind = DaemonStoreOperation(rawValue: operation),
+              DaemonStoreOperation.smallMutators.contains(kind) else {
+            throw AppDaemonFailure(code: .invalidRequest, message: "StoreSmall reads cannot carry a mutation stamp")
+        }
+        guard let requestID = String(bytes: request.stamp.requestID, encoding: .utf8),
+              isCanonicalMutationRequestID(requestID) else {
+            throw AppDaemonFailure(code: .invalidRequest, message: "Invalid mutation stamp request ID")
+        }
+        return (operation, payload, .init(requestID: requestID, expectedEpoch: request.stamp.expectedEpoch))
+    }
+
     /// The wikiID to echo into the DaemonStoreRequest envelope.
     static func smallRequestWikiID(
         from request: AppDaemonStoreSmallRequest

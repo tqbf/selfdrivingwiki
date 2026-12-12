@@ -1648,14 +1648,10 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     return try GRPCStoreMapping.upgradeSearchIndexReply(result)
                 },
                 storeSmall: { session, request in
-                    guard let arm = request.operation else {
-                        throw AppDaemonFailure(
-                            code: .invalidRequest, message: "StoreSmall carries no operation")
-                    }
                     let wikiID = request.wikiID.value
-                    let (operation, payload) = try GRPCStoreMapping.smallRequest(from: arm)
+                    let (operation, payload, stamp) = try GRPCStoreMapping.smallRequest(from: request)
                     let resultJSON = try await grpcStoreResult(
-                        daemon, session: session, wikiID: wikiID, operation: operation, payload: payload)
+                        daemon, session: session, wikiID: wikiID, operation: operation, stamp: stamp, payload: payload)
                     let replyArm = try GRPCStoreMapping.smallReply(
                         operation: operation, resultJSON: resultJSON)
                     return AppDaemonStoreSmallReply.with {
@@ -1739,10 +1735,13 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                 },
                 getStoreSessionBootstrap: { session, request in
                     let wikiID = try GRPCStoreMapping.stagingWikiID(request.wikiID, present: request.hasWikiID)
+                    let cursor = daemon.storeEvents.startCursor(wikiID: WikiID(rawValue: wikiID))
                     let result = try await grpcStoreResult(
                         daemon, session: session, wikiID: wikiID,
                         operation: DaemonStoreOperation.sessionBootstrap.rawValue)
-                    return try GRPCStoreMapping.storeSessionBootstrapReply(result)
+                    return try GRPCStoreMapping.storeSessionBootstrapReply(
+                        result, daemonEpoch: daemon.daemonEpoch,
+                        eventCursorEpoch: cursor.epoch, eventCursorSequence: cursor.sequence)
                 })
     handlers.storeEvents = { request, write in
         let wikiID = WikiID(rawValue: try GRPCStoreMapping.stagingWikiID(request.wikiID, present: request.hasWikiID))

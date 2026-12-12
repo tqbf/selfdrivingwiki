@@ -657,10 +657,6 @@ final class DaemonStoreCommandExecutor: @unchecked Sendable {
 
     // MARK: - reply shaping
 
-    private static let smallMutators: Set<DaemonStoreOperation> = [
-        .setMetadata, .vacuumActivities, .vacuumBlobs, .vacuumPageVersions,
-    ]
-
     /// Domain-level typed `invalidRequest` (the established domain-command
     /// style): the outer envelope was undecodable, carried the wrong version,
     /// or named an unknown operation.
@@ -1121,7 +1117,7 @@ final class DaemonStoreCommandExecutor: @unchecked Sendable {
     ) async throws -> Data {
         switch operation.family {
         case .small:
-            guard Self.smallMutators.contains(operation) == false else {
+            guard DaemonStoreOperation.smallMutators.contains(operation) == false else {
                 throw DaemonStoreError.unexpected(
                     "\(operation.rawValue) is a mutation and requires "
                         + "an admission stamp")

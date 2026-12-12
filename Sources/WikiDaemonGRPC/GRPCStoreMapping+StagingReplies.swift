@@ -58,7 +58,13 @@ extension GRPCStoreMapping {
         }
     }
 
-    public static func storeSessionBootstrapReply(_ result: Data) throws -> AppDaemonGetStoreSessionBootstrapReply {
+    /// Builds the wire bootstrap reply. The caller captures the event position
+    /// before it reads the snapshot. A subscription that resumes from that
+    /// position then receives every event after the snapshot.
+    public static func storeSessionBootstrapReply(
+        _ result: Data, daemonEpoch: UInt64,
+        eventCursorEpoch: UInt64, eventCursorSequence: UInt64
+    ) throws -> AppDaemonGetStoreSessionBootstrapReply {
         let reply = try JSONDecoder().decode(DaemonStoreSessionBootstrap.self, from: result)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -74,11 +80,38 @@ extension GRPCStoreMapping {
             $0.registeredExtractionInputs = extractionInputs
             $0.registeredRendererSourceTypes = reply.registeredRendererSourceTypes.map(\.descriptorReference)
             $0.changeToken = reply.changeToken
+            $0.daemonEpoch = daemonEpoch
+            $0.eventCursorEpoch = eventCursorEpoch
+            $0.eventCursorSequence = eventCursorSequence
             if let strategy { $0.strategyState = strategy }
         }
     }
 
-    private struct ExtractionClaim: Encodable {
+    public static func storeSessionBootstrap(
+        from reply: AppDaemonGetStoreSessionBootstrapReply
+    ) throws -> DaemonStoreSessionBootstrap {
+        let decoder = JSONDecoder()
+        let claims = try reply.registeredExtractionInputs.map { encoded in
+            let claim = try decoder.decode(ExtractionClaim.self, from: Data(encoded.utf8))
+            return DaemonRegisteredExtractionInputs.Claim(
+                kind: claim.kind, mimeTypes: Set(claim.mimeTypes),
+                filenameExtensions: Set(claim.filenameExtensions), wantsAgentCleanup: claim.wantsAgentCleanup)
+        }
+        let strategy = reply.hasStrategyState
+            ? try decoder.decode(DaemonStrategySnapshot.self, from: Data(reply.strategyState.utf8))
+            : nil
+        // The wire carries references only, not renderer presentation or routing metadata.
+        let renderers = reply.registeredRendererSourceTypes.sorted().map { reference in
+            DaemonRendererSourceClaim(descriptorReference: reference, displayName: "",
+                                      canonicalMIMEType: "", mimeAliases: [], filenameExtensions: [])
+        }
+        // The legacy DTO requires a token; the empty string represents a missing wire token.
+        return .init(registeredExtractionInputs: .init(claims: Set(claims)),
+                     registeredRendererSourceTypes: renderers,
+                     changeToken: reply.hasChangeToken ? reply.changeToken : "", strategySnapshot: strategy)
+    }
+
+    private struct ExtractionClaim: Codable {
         let kind: String
         let mimeTypes: [String]
         let filenameExtensions: [String]

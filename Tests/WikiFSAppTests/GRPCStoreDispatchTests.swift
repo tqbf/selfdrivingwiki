@@ -55,7 +55,7 @@ struct GRPCStoreDispatchTests {
         catch { Issue.record("Fixture cleanup failed: \(error)") }
     }
 
-    private func send(_ operation: DaemonStoreOperation, payload: Data, wiki: WikiID,
+    private func send(_ operation: DaemonStoreOperation, payload: Data?, wiki: WikiID,
                       transport: GRPCStoreTransport, stamp: DaemonMutationStamp? = nil) async throws -> DaemonDomainReply {
         let envelope = try GRPCStoreMapping.storeEnvelope(
             wikiID: wiki.rawValue, operation: operation.rawValue, stamp: stamp, payload: payload)
@@ -201,12 +201,108 @@ struct GRPCStoreDispatchTests {
         }
     }
 
+    @Test func smallMutationsMatchLegacyAndEnforceStampPolicy() async throws {
+        let directory = try makeDirectory()
+        defer { remove(directory) }
+        let daemon = WikiDaemon(containerDirectory: directory)
+        let wiki = try createWiki(daemon)
+        let exporter = WikiDaemonExporter(daemon: daemon)
+        func stamp() -> DaemonMutationStamp {
+            .init(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
+        }
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+            let encoder = JSONEncoder()
+            let decoder = JSONDecoder()
+            let key = "stamp-parity"
+            let metadata = try encoder.encode(DaemonSetMetadataRequest(key: key, value: "fixture"))
+            do {
+                _ = try await send(.setMetadata, payload: metadata, wiki: wiki, transport: transport)
+                Issue.record("Unstamped metadata write succeeded")
+            } catch let failure as AppDaemonFailure {
+                #expect(failure.code == .storeUnexpected)
+            }
+            let read = try encoder.encode(DaemonGetWikiStrategyStateRequest())
+            do {
+                _ = try await send(.getWikiStrategyState, payload: read, wiki: wiki, transport: transport, stamp: stamp())
+                Issue.record("Stamped metadata read succeeded")
+            } catch let failure as AppDaemonFailure {
+                #expect(failure.code == .invalidRequest)
+            }
+            let grpcMetadata = try await send(.setMetadata, payload: metadata, wiki: wiki,
+                                              transport: transport, stamp: stamp())
+            let legacyMetadata = try await legacyReply(.setMetadata, payload: metadata, wiki: wiki,
+                                                       exporter: exporter, stamp: stamp())
+            let actualMetadata = try decoder.decode(DaemonSetMetadataReply.self, from: #require(grpcMetadata.payload))
+            let expectedMetadata = try decoder.decode(DaemonSetMetadataReply.self, from: legacyMetadata)
+            #expect(actualMetadata.outcome.status == expectedMetadata.outcome.status)
+            #expect(actualMetadata.outcome.stamp != expectedMetadata.outcome.stamp)
+
+            let vacuum = try encoder.encode(DaemonVacuumActivitiesRequest(dryRun: true))
+            let grpcVacuum = try await send(.vacuumActivities, payload: vacuum, wiki: wiki,
+                                            transport: transport, stamp: stamp())
+            let legacyVacuum = try await legacyReply(.vacuumActivities, payload: vacuum, wiki: wiki,
+                                                     exporter: exporter, stamp: stamp())
+            let actualVacuum = try decoder.decode(DaemonVacuumActivitiesReply.self, from: #require(grpcVacuum.payload))
+            let expectedVacuum = try decoder.decode(DaemonVacuumActivitiesReply.self, from: legacyVacuum)
+            #expect(actualVacuum.report == expectedVacuum.report)
+            #expect(actualVacuum.outcome.status == expectedVacuum.outcome.status)
+            #expect(actualVacuum.outcome.stamp != expectedVacuum.outcome.stamp)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func bootstrapMatchesLegacy(withStrategy: Bool) async throws {
+        let directory = try makeDirectory()
+        defer { remove(directory) }
+        let daemon = WikiDaemon(containerDirectory: directory)
+        let wiki = try createWiki(daemon)
+        let exporter = WikiDaemonExporter(daemon: daemon)
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+            if withStrategy {
+                let instructions = try await stage(Data("Keep references current.".utf8)) { operation, payload, stamp in
+                    let reply = try await send(operation, payload: payload, wiki: wiki,
+                                               transport: transport, stamp: stamp)
+                    if operation == .payloadChunk, reply.error == nil { return Data() }
+                    return try #require(reply.payload)
+                }
+                let input = DaemonSaveWikiStrategyRequest(
+                    name: "Fixture", instructions: instructions, expectedRevision: nil)
+                let stamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
+                let reply = try await send(.saveWikiStrategy, payload: JSONEncoder().encode(input), wiki: wiki,
+                                           transport: transport, stamp: stamp)
+                _ = try #require(reply.payload)
+            }
+            let reply = try await send(.sessionBootstrap, payload: nil, wiki: wiki, transport: transport)
+            let legacy = try await legacyReply(.sessionBootstrap, payload: nil, wiki: wiki, exporter: exporter)
+            let decoder = JSONDecoder()
+            let actual = try decoder.decode(DaemonStoreSessionBootstrap.self, from: #require(reply.payload))
+            let expected = try decoder.decode(DaemonStoreSessionBootstrap.self, from: legacy)
+            #expect(actual == expected)
+            #expect((actual.strategySnapshot != nil) == withStrategy)
+        }
+    }
+
+    private func stage(
+        _ bytes: Data, using call: (DaemonStoreOperation, Data, DaemonMutationStamp?) async throws -> Data
+    ) async throws -> DaemonPayloadHandle {
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let begin = try await call(.payloadBegin, encoder.encode(DaemonPayloadBeginRequest(
+            declaredByteCount: bytes.count, sha256Hex: digest)), nil)
+        let upload = try decoder.decode(DaemonPayloadBeginReply.self, from: begin)
+        _ = try await call(.payloadChunk, encoder.encode(DaemonPayloadChunkRequest(
+            uploadID: upload.uploadID, orderIndex: 0, bytes: bytes, runningSHA256Hex: digest)), nil)
+        let commit = try await call(.payloadCommit, encoder.encode(DaemonPayloadCommitRequest(uploadID: upload.uploadID)), nil)
+        return try decoder.decode(DaemonPayloadCommitReply.self, from: commit).handle
+    }
+
     private func createWiki(_ daemon: WikiDaemon, name: String = "gRPC dispatch fixture") throws -> WikiID {
         let data = try #require(daemon.testFixtureCreateWiki(name: name))
         return try JSONDecoder().decode(WikiDescriptor.self, from: data).id
     }
 
-    private func legacyReply(_ operation: DaemonStoreOperation, payload: Data, wiki: WikiID,
+    private func legacyReply(_ operation: DaemonStoreOperation, payload: Data?, wiki: WikiID,
                              exporter: WikiDaemonExporter, stamp: DaemonMutationStamp? = nil) async throws -> Data {
         let envelope = try GRPCStoreMapping.storeEnvelope(
             wikiID: wiki.rawValue, operation: operation.rawValue, stamp: stamp, payload: payload)
@@ -295,18 +391,6 @@ struct GRPCStoreDispatchTests {
             }
             func legacy(_ operation: DaemonStoreOperation, _ payload: Data, _ stamp: DaemonMutationStamp?) async throws -> Data {
                 try await legacyReply(operation, payload: payload, wiki: legacyWiki, exporter: exporter, stamp: stamp)
-            }
-            func stage(_ bytes: Data, using call: (DaemonStoreOperation, Data, DaemonMutationStamp?) async throws -> Data) async throws -> DaemonPayloadHandle {
-                let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-                let encoder = JSONEncoder()
-                let decoder = JSONDecoder()
-                let begin = try await call(.payloadBegin, encoder.encode(DaemonPayloadBeginRequest(
-                    declaredByteCount: bytes.count, sha256Hex: digest)), nil)
-                let upload = try decoder.decode(DaemonPayloadBeginReply.self, from: begin)
-                _ = try await call(.payloadChunk, encoder.encode(DaemonPayloadChunkRequest(
-                    uploadID: upload.uploadID, orderIndex: 0, bytes: bytes, runningSHA256Hex: digest)), nil)
-                let commit = try await call(.payloadCommit, encoder.encode(DaemonPayloadCommitRequest(uploadID: upload.uploadID)), nil)
-                return try decoder.decode(DaemonPayloadCommitReply.self, from: commit).handle
             }
             func compare<Input: Encodable, Reply: Decodable>(
                 _ operation: DaemonStoreOperation, _ grpcInput: Input, _ legacyInput: Input, as: Reply.Type,

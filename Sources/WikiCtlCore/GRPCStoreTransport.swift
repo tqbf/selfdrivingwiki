@@ -3,6 +3,7 @@ import Foundation
 import WikiDaemonContract
 import WikiDaemonGRPC
 import WikiDaemonGRPCContract
+import WikiFSTypes
 
 /// Store requests that exchange staging handles must share one admitted session.
 public struct GRPCStoreTransport: RemoteWikiStoreTransport {
@@ -63,9 +64,24 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
                      operation: request.operation, payload: payload)
     }
 
+    /// Returns the snapshot and the positions needed to begin writes and subscriptions.
+    public func sessionBootstrap(
+        wikiID: WikiID
+    ) async throws -> (snapshot: DaemonStoreSessionBootstrap, daemonEpoch: UInt64, eventCursor: AppDaemonStoreEventCursor) {
+        let reply = try await session.getStoreSessionBootstrap(.with { $0.wikiID.value = wikiID.rawValue })
+        let cursor = AppDaemonStoreEventCursor.with {
+            $0.epoch = reply.eventCursorEpoch
+            $0.sequence = reply.eventCursorSequence
+        }
+        return (try GRPCStoreMapping.storeSessionBootstrap(from: reply), reply.daemonEpoch, cursor)
+    }
+
     private func sendDedicated(_ operation: DaemonStoreOperation, store: DaemonStoreRequest) async throws -> Data? {
         let payload: Data?
         switch operation {
+        case .sessionBootstrap:
+            let bootstrap = try await sessionBootstrap(wikiID: WikiID(rawValue: store.wikiID))
+            payload = try JSONEncoder().encode(bootstrap.snapshot)
         case .chatTranscriptCheckpoint:
             let input = try Self.decode(DaemonChatTranscriptCheckpointRequest.self, store.payload)
             let output = try await session.storeSmall(.with {
@@ -352,6 +368,19 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
             return try JSONEncoder().encode(reply)
         }
 
+        if store.stamp != nil, !DaemonStoreOperation.smallMutators.contains(operation) {
+            throw AppDaemonFailure(code: .invalidRequest, message: "StoreSmall reads cannot carry a mutation stamp")
+        }
+        let stamp = try store.stamp.map(Self.mutationWireStamp(for:))
+
+        func encodeMutationReply<Input: Decodable, Reply: Encodable>(
+            using mapping: (Input, String, AppDaemonSessionClient, AppDaemonMutationStamp?) async throws -> Reply
+        ) async throws -> Data {
+            let input = try Self.decode(Input.self, store.payload)
+            let reply = try await mapping(input, store.wikiID, session, stamp)
+            return try JSONEncoder().encode(reply)
+        }
+
         switch operation {
         case .activeExtractionProvenance: return try await encodeReply(using: Self.activeExtractionProvenance)
         case .chatUsageSummary: return try await encodeReply(using: Self.chatUsageSummary)
@@ -365,13 +394,13 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
         case .searchSimilar: return try await encodeReply(using: Self.searchSimilar)
         case .searchSimilarChats: return try await encodeReply(using: Self.searchSimilarChats)
         case .searchSimilarSources: return try await encodeReply(using: Self.searchSimilarSources)
-        case .setMetadata: return try await encodeReply(using: Self.setMetadata)
+        case .setMetadata: return try await encodeMutationReply(using: Self.setMetadata)
         case .sourceMarkdownOKFMetadata: return try await encodeReply(using: Self.sourceMarkdownOKFMetadata)
         case .sourceMatchingURLIdentity: return try await encodeReply(using: Self.sourceMatchingURLIdentity)
         case .sourceOrigin: return try await encodeReply(using: Self.sourceOrigin)
-        case .vacuumActivities: return try await encodeReply(using: Self.vacuumActivities)
-        case .vacuumBlobs: return try await encodeReply(using: Self.vacuumBlobs)
-        case .vacuumPageVersions: return try await encodeReply(using: Self.vacuumPageVersions)
+        case .vacuumActivities: return try await encodeMutationReply(using: Self.vacuumActivities)
+        case .vacuumBlobs: return try await encodeMutationReply(using: Self.vacuumBlobs)
+        case .vacuumPageVersions: return try await encodeMutationReply(using: Self.vacuumPageVersions)
         case .workspaceSummary: return try await encodeReply(using: Self.workspaceSummary)
         default:
             throw AppDaemonFailure(code: .capabilityMismatch,

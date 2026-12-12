@@ -401,9 +401,17 @@ struct StoreStagingRecoveryTests {
         }
         let request = AppDaemonGetStoreSessionBootstrapRequest.with { $0.wikiID = fixture.wireWiki }
         #expect(try GRPCStoreMapping.stagingWikiID(request.wikiID, present: request.hasWikiID) == fixture.wiki.rawValue)
+        let daemonEpoch = fixture.daemon.daemonEpoch
+        let cursor = fixture.daemon.storeEvents.startCursor(wikiID: fixture.wiki)
         let raw = try await fixture.result(.sessionBootstrap)
-        let reply = try GRPCStoreMapping.storeSessionBootstrapReply(raw)
-        let second = try GRPCStoreMapping.storeSessionBootstrapReply(await fixture.result(.sessionBootstrap))
+        let reply = try GRPCStoreMapping.storeSessionBootstrapReply(
+            raw, daemonEpoch: daemonEpoch,
+            eventCursorEpoch: cursor.epoch, eventCursorSequence: cursor.sequence)
+        let secondCursor = fixture.daemon.storeEvents.startCursor(wikiID: fixture.wiki)
+        let secondResult = try await fixture.result(.sessionBootstrap)
+        let second = try GRPCStoreMapping.storeSessionBootstrapReply(
+            secondResult, daemonEpoch: daemonEpoch,
+            eventCursorEpoch: secondCursor.epoch, eventCursorSequence: secondCursor.sequence)
         #expect(reply.registeredExtractionInputs == second.registeredExtractionInputs)
         #expect(reply.registeredExtractionInputs == reply.registeredExtractionInputs.sorted())
         struct Claim: Decodable, Equatable {
@@ -428,8 +436,15 @@ struct StoreStagingRecoveryTests {
         #expect(strategy["name"] as? String == "Recovery strategy")
         #expect(strategy["instructions"] as? String == "Keep pages short.")
         #expect(strategy["revision"] as? Int64 == revision.rawValue)
+        #expect(reply.daemonEpoch == daemonEpoch)
+        #expect(reply.eventCursorEpoch == cursor.epoch)
+        #expect(reply.eventCursorSequence == cursor.sequence)
         let wire = try #require(JSONSerialization.jsonObject(with: reply.jsonUTF8Data()) as? [String: Any])
-        #expect(Set(wire.keys).subtracting(["registeredExtractionInputs", "registeredRendererSourceTypes", "changeToken", "strategyState"]).isEmpty)
+        // The reply carries the bootstrap snapshot, the daemon epoch, and the
+        // event position. Nothing else belongs on this reply.
+        let replyFields = ["registeredExtractionInputs", "registeredRendererSourceTypes", "changeToken", "strategyState",
+                           "daemonEpoch", "eventCursorEpoch", "eventCursorSequence"]
+        #expect(Set(wire.keys).subtracting(replyFields).isEmpty)
     }
 
     @Test func coordinatorDispatchesProductionStagingHandler() async throws {

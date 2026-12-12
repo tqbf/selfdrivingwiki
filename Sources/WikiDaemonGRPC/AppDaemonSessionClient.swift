@@ -289,6 +289,12 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
         try await unary(request) { try await stub.upgradeSearchIndex(request: $0, options: $1) }
     }
 
+    public func getStoreSessionBootstrap(
+        _ request: AppDaemonGetStoreSessionBootstrapRequest
+    ) async throws -> AppDaemonGetStoreSessionBootstrapReply {
+        try await unary(request) { try await stub.getStoreSessionBootstrap(request: $0, options: $1) }
+    }
+
     public func beginPayloadUpload(_ request: AppDaemonBeginPayloadUploadRequest) async throws -> AppDaemonBeginPayloadUploadReply {
         try await unary(request) { try await stub.beginPayloadUpload(request: $0, options: $1) }
     }
