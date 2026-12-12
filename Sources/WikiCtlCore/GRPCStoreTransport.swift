@@ -44,6 +44,29 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
         let store = try Self.decode(DaemonStoreRequest.self, envelope)
         guard store.operation == request.operation else { throw Self.invalidRequest }
         let payload: Data?
+        switch Self.route(for: operation) {
+        case .dedicated:
+            payload = try await sendDedicated(operation, store: store)
+        case .small:
+            payload = try await sendSmall(operation, store: store)
+        case .list:
+            payload = try await Self.sendList(session, operation: operation, wikiID: store.wikiID, payload: store.payload)
+        case .blob:
+            payload = try await Self.sendBlob(session, operation: operation, wikiID: store.wikiID, payload: store.payload)
+        case .mutationPending:
+            // Recovery must use the same payload digest as the daemon before submission is enabled.
+            throw AppDaemonFailure(code: .capabilityMismatch,
+                                   message: "Mutation submission over gRPC is not enabled yet: \(operation.rawValue)")
+        case .notMapped:
+            throw AppDaemonFailure(code: .capabilityMismatch,
+                                   message: "Store operation is not mapped to gRPC: \(operation.rawValue)")
+        }
+        return .init(version: request.version, requestID: request.requestID, family: request.family,
+                     operation: request.operation, payload: payload)
+    }
+
+    private func sendDedicated(_ operation: DaemonStoreOperation, store: DaemonStoreRequest) async throws -> Data? {
+        let payload: Data?
         switch operation {
         case .chatTranscriptCheckpoint:
             let input = try Self.decode(DaemonChatTranscriptCheckpointRequest.self, store.payload)
@@ -319,8 +342,43 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
         default:
             throw AppDaemonFailure(code: .capabilityMismatch, message: "Store operation is not mapped to gRPC: \(operation.rawValue)")
         }
-        return .init(version: request.version, requestID: request.requestID, family: request.family,
-                     operation: request.operation, payload: payload)
+        return payload
+    }
+
+    private func sendSmall(_ operation: DaemonStoreOperation, store: DaemonStoreRequest) async throws -> Data {
+        func encodeReply<Input: Decodable, Reply: Encodable>(
+            using mapping: (Input, String, AppDaemonSessionClient) async throws -> Reply
+        ) async throws -> Data {
+            let input = try Self.decode(Input.self, store.payload)
+            let reply = try await mapping(input, store.wikiID, session)
+            return try JSONEncoder().encode(reply)
+        }
+
+        switch operation {
+        case .activeExtractionProvenance: return try await encodeReply(using: Self.activeExtractionProvenance)
+        case .chatUsageSummary: return try await encodeReply(using: Self.chatUsageSummary)
+        case .getChat: return try await encodeReply(using: Self.getChat)
+        case .getWikiStrategyState: return try await encodeReply(using: Self.getWikiStrategyState)
+        case .pageOKFMetadata: return try await encodeReply(using: Self.pageOKFMetadata)
+        case .pageOrigin: return try await encodeReply(using: Self.pageOrigin)
+        case .rendererInputByteCount: return try await encodeReply(using: Self.rendererInputByteCount)
+        case .rendererSourcePreference: return try await encodeReply(using: Self.rendererSourcePreference)
+        case .rendererSourcePresentation: return try await encodeReply(using: Self.rendererSourcePresentation)
+        case .searchSimilar: return try await encodeReply(using: Self.searchSimilar)
+        case .searchSimilarChats: return try await encodeReply(using: Self.searchSimilarChats)
+        case .searchSimilarSources: return try await encodeReply(using: Self.searchSimilarSources)
+        case .setMetadata: return try await encodeReply(using: Self.setMetadata)
+        case .sourceMarkdownOKFMetadata: return try await encodeReply(using: Self.sourceMarkdownOKFMetadata)
+        case .sourceMatchingURLIdentity: return try await encodeReply(using: Self.sourceMatchingURLIdentity)
+        case .sourceOrigin: return try await encodeReply(using: Self.sourceOrigin)
+        case .vacuumActivities: return try await encodeReply(using: Self.vacuumActivities)
+        case .vacuumBlobs: return try await encodeReply(using: Self.vacuumBlobs)
+        case .vacuumPageVersions: return try await encodeReply(using: Self.vacuumPageVersions)
+        case .workspaceSummary: return try await encodeReply(using: Self.workspaceSummary)
+        default:
+            throw AppDaemonFailure(code: .capabilityMismatch,
+                                   message: "Store operation is not mapped to StoreSmall: \(operation.rawValue)")
+        }
     }
 
     private static var invalidRequest: AppDaemonFailure { .init(code: .invalidRequest, message: "Invalid store staging request") }
