@@ -10,6 +10,7 @@ package wikid.appdaemon.v1;
 
 import "google/protobuf/timestamp.proto";
 import "wikid/appdaemon/v1/common.proto";
+import "wikid/appdaemon/v1/store.proto";
 
 option swift_prefix = "AppDaemon";
 
@@ -37,6 +38,7 @@ message SubmitChatTurnRequest {
     DraftTarget draft = 2;
     ChatId existing = 3;
   }
+  ChatTurnSubmission submission = 4;
 
   message DraftTarget {
     optional string provider_id = 1;
@@ -139,6 +141,53 @@ message GetChatSessionStateReply {
   optional ChatPendingPermission pending_permission = 9;
   // Present when a run is active; run metadata only.
   optional ChatRunMetadata run_metadata = 10;
+  ChatId chat_id = 11;
+  repeated AgentEvent events = 12;
+  optional bool is_running = 13;
+  optional bool is_generating = 14;
+  optional bool is_awaiting_generation_slot = 15;
+  optional string preflight_error = 16;
+  ChatThinkingEffortOption thinking_option = 17;
+  SessionUsage session_usage = 18;
+  optional string log_file_url = 19;
+  optional string debug_folder_url = 20;
+  optional string run_kind_raw = 21;
+  google.protobuf.Timestamp run_started_at = 22;
+  optional string stderr = 23;
+  google.protobuf.Timestamp last_activity_at = 24;
+  optional int64 current_process_id = 25;
+  optional string generation = 26;
+  optional int64 last_included_sequence = 27;
+  ChatTranscriptCursor committed_cursor = 28;
+  // Versioned ChatSyncSnapshotEnvelope JSON, as served by the legacy endpoint.
+  bytes sync_snapshot_envelope = 29;
+}
+
+message ChatThinkingEffortOption {
+  message Choice {
+    string value = 1;
+    string label = 2;
+  }
+  string config_id = 1;
+  string current_value = 2;
+  repeated Choice choices = 3;
+}
+
+message SessionUsage {
+  int64 input_tokens = 1;
+  int64 output_tokens = 2;
+  int64 total_tokens = 3;
+  optional int64 cached_read_tokens = 4;
+  optional int64 cached_write_tokens = 5;
+  optional int64 thought_tokens = 6;
+  optional double cost = 7;
+  optional string currency = 8;
+  int64 context_used = 9;
+  int64 context_size = 10;
+  optional string provider_label = 11;
+  optional string model_id = 12;
+  optional string model_name = 13;
+  optional string thinking_level = 14;
 }
 
 message ChatUsage {

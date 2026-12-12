@@ -67,7 +67,14 @@ public final class WikiDaemonConnection: @unchecked Sendable {
     /// daemon needs its own explicit App ID to carry the App Group + keychain
     /// entitlements, and App IDs are globally unique across App Store Connect,
     /// so this cannot be a shared constant.
-    public static let serviceName = WikiIdentifiers.daemonServiceID
+    ///
+    /// `WIKI_DAEMON_SERVICE_NAME` overrides it for standalone drivers (the
+    /// signed smoke): an app-bundled XPC service label resolves only for the
+    /// containing app on current macOS, so a non-app driver must target a
+    /// launchd agent that advertises the same mach service.
+    public static let serviceName =
+        ProcessInfo.processInfo.environment["WIKI_DAEMON_SERVICE_NAME"]
+        ?? WikiIdentifiers.daemonServiceID
 
     private let connection: NSXPCConnection
 

@@ -1,6 +1,7 @@
 import Foundation
 import WikiDaemonContract
 import WikiDaemonGRPC
+import WikiCtlCore
 import WikiDaemonGRPCContract
 import WikiFSCore
 #if canImport(WikiFSMLX)
@@ -921,8 +922,20 @@ do {
     DebugLog.store("wikid: scoped-run lease manager unavailable: \(error)")
     throw error
 }
-let daemonSocket = try DaemonSearchSocketServer(containerDirectory: containerDirectory) { request in
-    await domainDispatcher.handle(request)
+let daemonSocket: DaemonSearchSocketServer
+do {
+    daemonSocket = try DaemonSearchSocketServer(containerDirectory: containerDirectory) { request in
+        await domainDispatcher.handle(request)
+    }
+} catch SearchSocketError.serverAlreadyRunning(let path) {
+    // Another daemon owns the sockets (e.g. a stale instance across a
+    // reinstall). Trapping here crashes every launchd respawn while the
+    // stale instance keeps serving; exit quietly instead — the running
+    // daemon is the one clients should talk to.
+    DebugLog.store("wikid: another daemon already serves \(path); exiting")
+    exit(0)
+} catch {
+    throw error
 }
 let processLifetime = DaemonProcessLifetimeCoordinator(
     shutdown: {
@@ -962,7 +975,17 @@ let delegate = WikiDaemonListenerDelegate(daemon: daemon)
 // Clients connect via `NSXPCConnection(serviceName: WikiDaemonServiceName)`.
 // The system auto-launches the service on the first connection and terminates
 // it after idle (no LaunchAgent plist, no launchctl, no stale-daemon races).
-let listener = NSXPCListener.service()
+// `WIKI_DAEMON_XPC_LISTENER_LABEL` selects a mach-service listener for
+// standalone drivers (the signed smoke's LaunchAgent context): a plain
+// launchd daemon cannot use `.service()` — it traps in resume() because
+// no XPC service dictionary exists in that context. Production (the
+// bundled XPC service) keeps `.service()`.
+let listener: NSXPCListener
+if let agentLabel = ProcessInfo.processInfo.environment["WIKI_DAEMON_XPC_LISTENER_LABEL"] {
+    listener = NSXPCListener(machServiceName: agentLabel)
+} else {
+    listener = NSXPCListener.service()
+}
 listener.delegate = delegate
 
 // `resume()` must be called from the SYNCHRONOUS top-level main frame, never
@@ -1241,10 +1264,29 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                                 row.finishedAt = try GRPCStoreMapping.queueTimestamp(milliseconds: finishedAt, operation: "GetQueueSnapshot finishedAt")
                             }
                             if let error = item.error { row.failureSummary = error }
+                            row.itemPayload = GRPCQueuePayload.encode(item.payload)
+                            row.workKind = GRPCQueuePayload.encodeKind(item.queue)
+                            row.orderingKey = item.orderingKey
+                            if let provider = item.providerID { row.providerID = provider.rawValue }
+                            if let reason = item.admissionReason { row.admissionReason = reason }
+                            if let checkedAt = item.admissionCheckedAt {
+                                row.admissionCheckedAt = try GRPCStoreMapping.queueTimestamp(milliseconds: checkedAt, operation: "GetQueueSnapshot admissionCheckedAt")
+                            }
                             return row
                         }
+                        let providerCounts = try Dictionary(uniqueKeysWithValues: result.value.providerCounts.map { provider, count in
+                            (provider.rawValue, try GRPCStoreMapping.queueCount(count, operation: "GetQueueSnapshot provider count"))
+                        })
                         return .with {
                             $0.rows = rows
+                            $0.runStates = result.value.runStates.map { kind, state in
+                                .with {
+                                    $0.kind = GRPCQueuePayload.encodeKind(kind)
+                                    $0.state = state == .paused ? .paused : .running
+                                }
+                            }
+                            $0.providerCounts = providerCounts
+                            $0.activeIngestionWikis = result.value.activeIngestionWikis.map { wiki in .with { $0.value = wiki.rawValue } }
                             $0.ownership = GRPCStoreMapping.queueOwnership(epoch: result.epoch, state: result.hostState)
                         }
                     } catch {
@@ -1253,8 +1295,17 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                 },
                 enqueueItem: { _, request in
                     let wiki = try GRPCStoreMapping.queueWikiID(request.wikiID, present: request.hasWikiID, operation: "EnqueueItem")
-                    let kind = try GRPCStoreMapping.queueKind(request.kind, operation: "EnqueueItem")
+                    let queue: QueueKind
                     let payload: QueueItemPayload
+                    if request.hasItemPayload || request.workKind != .unspecified {
+                        guard request.hasItemPayload, request.payload == nil else {
+                            throw AppDaemonFailure(code: .invalidRequest, message: "EnqueueItem requires exactly one payload format")
+                        }
+                        queue = try GRPCQueuePayload.decodeKind(request.workKind)
+                        payload = try GRPCQueuePayload.decode(request.itemPayload)
+                    } else {
+                    let kind = try GRPCStoreMapping.queueKind(request.kind, operation: "EnqueueItem")
+                    queue = kind == .ingestion ? .ingestion : .extraction
                     switch request.payload {
                     case .ingestion(let input) where kind == .ingestion:
                         guard input.hasWikiID, input.wikiID == request.wikiID,
@@ -1276,8 +1327,9 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     default:
                         throw AppDaemonFailure(code: .invalidRequest, message: "EnqueueItem payload must match the queue kind")
                     }
+                    }
                     let dedupe = request.hasDedupeKey ? QueueItemDedupeKey(rawValue: request.dedupeKey) : nil
-                    let input = QueueItemRequest(queue: kind == .ingestion ? .ingestion : .extraction, wikiID: wiki, payload: payload, dedupeKey: dedupe)
+                    let input = QueueItemRequest(queue: queue, wikiID: wiki, payload: payload, dedupeKey: dedupe)
                     do {
                         try await daemon.prepareWiki(wiki)
                         let result = try await daemon.performQueueOperation { try await $0.enqueue(input) }
@@ -1319,12 +1371,30 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                 },
                 submitChatTurn: { _, request in
                     let operation = "SubmitChatTurn"
-                    _ = try GRPCStoreMapping.chatWikiID(request.hasWikiID ? request.wikiID : nil, operation: operation)
-                    guard request.target != nil else {
-                        throw AppDaemonFailure(code: .invalidRequest, message: "SubmitChatTurn requires a target")
+                    do {
+                        let wikiID = try GRPCStoreMapping.chatWikiID(request.hasWikiID ? request.wikiID : nil, operation: operation)
+                        guard request.hasSubmission else {
+                            throw AppDaemonFailure(code: .invalidRequest, message: "SubmitChatTurn requires a submission")
+                        }
+                        let submission = try GRPCChatSubmission.decode(request.submission)
+                        let input: ChatSubmitRequest
+                        switch request.target {
+                        case .draft(let draft):
+                            input = .init(wikiID: wikiID, chatID: nil, submission: submission,
+                                providerId: draft.hasProviderID ? .init(rawValue: draft.providerID) : nil,
+                                modelId: draft.hasModelID ? .init(rawValue: draft.modelID) : nil,
+                                configuredThinkingOptionID: draft.thinkingOptions[GRPCChatSubmission.thinkingSelectionKey].map { .init(rawValue: $0) })
+                        case .existing(let id):
+                            input = .init(wikiID: wikiID, chatID: try GRPCStoreMapping.chatID(id, operation: operation), submission: submission)
+                        case nil:
+                            throw AppDaemonFailure(code: .invalidRequest, message: "SubmitChatTurn requires a target")
+                        }
+                        let host = try await daemon.ensureChatHost(wikiID: wikiID)
+                        let id = try await host.submitTurn(input)
+                        return .with { $0.chatID.value = id.rawValue }
+                    } catch {
+                        throw GRPCStoreMapping.chatFailure(error, operation: operation)
                     }
-                    // The request does not carry the ChatTurnSubmission required by the daemon.
-                    throw AppDaemonFailure(code: .capabilityMismatch, message: "SubmitChatTurn request schema cannot carry the turn submission")
                 },
                 getChatSessionState: { _, request in
                     let operation = "GetChatSessionState"
@@ -1332,8 +1402,14 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                         let wikiID = try GRPCStoreMapping.chatWikiID(request.hasWikiID ? request.wikiID : nil, operation: operation)
                         let chatID = try GRPCStoreMapping.chatID(request.hasChatID ? request.chatID : nil, operation: operation)
                         let host = try await daemon.ensureChatHost(wikiID: wikiID)
-                        let state = try await host.chatSessionState(chatID: chatID).projection
+                        let snapshot = try await host.chatSessionState(chatID: chatID)
+                        let state = snapshot.projection
                         var reply = AppDaemonGetChatSessionStateReply()
+                        reply.chatID.value = state.chatID.rawValue
+                        reply.generation = state.generation.rawValue
+                        reply.lastIncludedSequence = state.lastIncludedSequence.rawValue
+                        reply.committedCursor.rawValue = state.committedCursor.rawValue
+                        reply.syncSnapshotEnvelope = try ChatSyncSnapshotEnvelope(snapshot: snapshot).encodedData()
                         reply.lifecycle = switch state.lifecycle {
                         case .ready: .ready
                         case .recovering: .recovering
@@ -1463,7 +1539,11 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     do {
                         let result = try await daemon.performQueueOperation { await $0.loadTranscript(for: id) }
                         let rows = try result.value.map(GRPCStoreMapping.queueTranscriptRow)
-                        return .with { $0.rows = rows }
+                        let items = try result.value.map(GRPCTranscript.encode)
+                        return .with {
+                            $0.rows = rows
+                            $0.items = items
+                        }
                     } catch {
                         throw GRPCStoreMapping.queueFailure(error, operation: "LoadQueueTranscript")
                     }
@@ -1491,7 +1571,18 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                             row.updatedAt = try GRPCStoreMapping.queueTimestamp(milliseconds: item.finishedAt ?? item.startedAt ?? item.createdAt, operation: "LoadQueueActivitySnapshots")
                             return row
                         }
-                        return .with { $0.rows = rows }
+                        let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.itemID.value, $0) })
+                        return .with { reply in
+                            reply.rows = activity.map { id, activity in
+                                var row = byID[id.rawValue] ?? AppDaemonQueueActivityRow()
+                                row.itemID.value = id.rawValue
+                                if let usage = activity.usage { row.usage = GRPCSessionUsage.encode(usage) }
+                                if let url = activity.logURL { row.logURL = url.absoluteString }
+                                if let url = activity.debugURL { row.debugURL = url.absoluteString }
+                                row.progressLog = activity.progressLog
+                                return row
+                            }
+                        }
                     } catch {
                         throw GRPCStoreMapping.queueFailure(error, operation: "LoadQueueActivitySnapshots")
                     }
@@ -1506,11 +1597,9 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                         }
                         switch result.value.0 {
                         case .notReported: return .with { $0.notReported = .init() }
-                        case .unavailable: return .with { $0.unavailable = .init() }
+                        case .unavailable(let reason): return .with { $0.unavailable.reason = reason }
                         case .loaded(let report):
-                            var output = AppDaemonQueueReport()
-                            output.itemID.value = report.attemptID.itemID.rawValue
-                            output.attempt = try GRPCStoreMapping.queueCount(report.attemptID.attempt, operation: "LoadQueueReport attempt")
+                            var output = try GRPCQueueReport.encode(report)
                             if let item = result.value.1, item.attempt == report.attemptID.attempt {
                                 if let started = item.startedAt {
                                     output.startedAt = try GRPCStoreMapping.queueTimestamp(milliseconds: started, operation: "LoadQueueReport startedAt")
@@ -1532,18 +1621,15 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     let ids = try GRPCStoreMapping.queueReportSummaryIDs(request)
                     do {
                         let result = try await daemon.performQueueOperation { await $0.loadQueueReportSummaries(for: ids) }
-                        guard case .loaded(let summaries) = result.value else {
-                            throw AppDaemonFailure(code: .unavailable, message: "LoadQueueReportSummaries could not load reports")
-                        }
-                        var seen = Set<QueueItemID>()
-                        return .with { reply in
-                            reply.summaries = ids.compactMap { id in
+                        switch result.value {
+                        case .unavailable(let reason): return .with { $0.unavailableReason = reason }
+                        case .loaded(let summaries):
+                            var seen = Set<QueueItemID>()
+                            let rows = try ids.compactMap { id -> AppDaemonQueueReportSummary? in
                                 guard seen.insert(id).inserted, let summary = summaries[id] else { return nil }
-                                return .with {
-                                    $0.itemID.value = summary.itemID.rawValue
-                                    if let body = summary.resultSummary { $0.summary = body }
-                                }
+                                return try GRPCQueueReport.encode(summary)
                             }
+                            return .with { $0.summaries = rows }
                         }
                     } catch {
                         throw GRPCStoreMapping.queueFailure(error, operation: "LoadQueueReportSummaries")

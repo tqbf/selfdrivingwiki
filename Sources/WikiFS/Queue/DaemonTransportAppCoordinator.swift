@@ -134,6 +134,11 @@ final class DaemonTransportAppCoordinator {
         generation expectedGeneration: UInt64
     ) async -> DaemonTransportAcceptanceOutcome {
         do {
+            let session = try await DaemonGRPCSession.bootstrap(connection: connection)
+            let ownershipClient = GRPCQueueOwnershipClient(session: session)
+            guard let epoch = try await ownershipClient.servingEpoch(),
+                  isAdmitted(expectedGeneration) else { return .retry }
+
             let workloadClient = try DaemonWorkloadClient(connection: connection)
             let makeEndpoint: @MainActor (QueueOwnershipEpoch) -> (
                 endpoint: LocalQueueRuntimeController.DaemonEndpoint,
@@ -143,20 +148,20 @@ final class DaemonTransportAppCoordinator {
                 workloadClient.registerEventSink(eventSink)
                 let proxy = XPCQueueEngineProxy(
                     workloadClient: workloadClient,
-                    eventSink: eventSink)
+                    eventSink: eventSink,
+                    queueCommands: GRPCQueueCommandClient(session: session))
                 return (
                     .init(client: proxy, epoch: epoch),
-                    ChatDaemonCoordinator(client: workloadClient, eventSink: eventSink))
+                    ChatDaemonCoordinator(
+                        client: GRPCChatCommands(session: session, workload: workloadClient),
+                        eventSink: eventSink))
             }
 
             if case .daemonOwnershipUnresolved(let expectedEpoch, _) = queueController.state {
                 // The app cannot fall back to a local runtime (Phase 4):
                 // only a fresh daemon epoch resolves the unresolved state.
-                let status = try await workloadClient.queueOwnershipStatus()
-                guard isAdmitted(expectedGeneration),
-                      status.hostState == .serving,
-                      status.epoch != expectedEpoch else { return .retry }
-                let daemon = makeEndpoint(status.epoch)
+                guard epoch != expectedEpoch else { return .retry }
+                let daemon = makeEndpoint(epoch)
                 guard isAdmitted(expectedGeneration) else { return .retry }
                 let accepted = await queueController.replaceUnresolvedDaemon(
                     daemon.endpoint,
@@ -168,10 +173,7 @@ final class DaemonTransportAppCoordinator {
                 return accepted ? .connected : .retry
             }
 
-            let status = try await workloadClient.queueOwnershipStatus()
-            guard isAdmitted(expectedGeneration),
-                  status.hostState == .serving else { return .retry }
-            let daemon = makeEndpoint(status.epoch)
+            let daemon = makeEndpoint(epoch)
             guard isAdmitted(expectedGeneration) else { return .retry }
             let accepted = await queueController.activateDaemon(daemon.endpoint)
             guard isAdmitted(expectedGeneration) else { return .retry }
@@ -209,7 +211,7 @@ final class DaemonTransportAppCoordinator {
     private func handleInterruption(_ id: DaemonTransportCandidateID) async {
         guard id == connectedCandidateID,
               let connection = await bridge.resolve(id) else { return }
-        DebugLog.store("WikiFSApp: daemon interrupted — re-registering event sink on same connection")
+        DebugLog.store("WikiFSApp: daemon interrupted — reconnecting by re-registering event sink on same connection")
         do {
             let workloadClient = try DaemonWorkloadClient(connection: connection)
             let eventSink = DaemonQueueEventSink()

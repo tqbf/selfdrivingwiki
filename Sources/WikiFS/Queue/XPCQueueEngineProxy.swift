@@ -28,8 +28,10 @@ import WikiFSEngine
 final class XPCQueueEngineProxy: QueueEngineClient {
     private let workloadClient: DaemonWorkloadClient
     private let eventSink: DaemonQueueEventSink
+    private let queueCommands: GRPCQueueCommandClient
 
-    init(workloadClient: DaemonWorkloadClient, eventSink: DaemonQueueEventSink) {
+    init(workloadClient: DaemonWorkloadClient, eventSink: DaemonQueueEventSink, queueCommands: GRPCQueueCommandClient) {
+        self.queueCommands = queueCommands
         self.workloadClient = workloadClient
         self.eventSink = eventSink
     }
@@ -38,12 +40,12 @@ final class XPCQueueEngineProxy: QueueEngineClient {
 
     @discardableResult
     func enqueue(_ request: QueueItemRequest) async throws -> QueueItem.ID {
-        try await workloadClient.enqueue(request)
+        try await queueCommands.enqueue(request)
     }
 
     func cancelItem(_ id: QueueItem.ID) async throws {
         do {
-            try await workloadClient.cancelItem(id)
+            try await queueCommands.cancelItem(id)
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.cancelItem failed for \(id.rawValue): \(error.localizedDescription)")
             throw error
@@ -53,6 +55,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
     @discardableResult
     func cancelAllInFlight() async throws -> Int {
         do {
+            // The gRPC request is wiki-scoped; the app command spans wikis.
             return try await workloadClient.cancelAllInFlight()
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.cancelAllInFlight failed: \(error.localizedDescription)")
@@ -62,7 +65,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
 
     func retryItem(_ id: QueueItem.ID) async throws {
         do {
-            try await workloadClient.retryItem(id)
+            try await queueCommands.retryItem(id)
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.retryItem failed for \(id.rawValue): \(error.localizedDescription)")
             throw error
@@ -71,7 +74,9 @@ final class XPCQueueEngineProxy: QueueEngineClient {
 
     func pause(_ queue: QueueKind) async throws {
         do {
-            try await workloadClient.pause(queue)
+            // The gRPC queue-kind enum does not include extraction.
+            if queue == .extraction { try await workloadClient.pause(queue) }
+            else { try await queueCommands.pause(queue) }
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.pause(\(queue)) failed: \(error.localizedDescription)")
             throw error
@@ -80,7 +85,8 @@ final class XPCQueueEngineProxy: QueueEngineClient {
 
     func resume(_ queue: QueueKind) async throws {
         do {
-            try await workloadClient.resume(queue)
+            if queue == .extraction { try await workloadClient.resume(queue) }
+            else { try await queueCommands.resume(queue) }
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.resume(\(queue)) failed: \(error.localizedDescription)")
             throw error
@@ -89,7 +95,8 @@ final class XPCQueueEngineProxy: QueueEngineClient {
 
     func halt(_ queue: QueueKind) async throws {
         do {
-            try await workloadClient.halt(queue)
+            if queue == .extraction { try await workloadClient.halt(queue) }
+            else { try await queueCommands.halt(queue) }
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.halt(\(queue)) failed: \(error.localizedDescription)")
             throw error
@@ -98,7 +105,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
 
     func reorderItem(id: QueueItem.ID, beforeItemID: QueueItem.ID?) async throws {
         do {
-            try await workloadClient.reorderItem(id: id, beforeItemID: beforeItemID)
+            try await queueCommands.reorderItem(id: id, beforeItemID: beforeItemID)
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.reorderItem failed for \(id.rawValue): \(error.localizedDescription)")
             throw error
@@ -107,7 +114,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
 
     func snapshot() async throws -> QueueSnapshot {
         do {
-            return try await workloadClient.queueSnapshot()
+            return try await queueCommands.snapshot()
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.snapshot failed: \(error.localizedDescription)")
             throw error
@@ -116,7 +123,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
 
     func hasActiveWork(for wikiID: WikiID) async throws -> Bool {
         do {
-            return try await workloadClient.hasActiveWork(for: wikiID)
+            return try await queueCommands.hasActiveWork(for: wikiID)
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.hasActiveWork failed for \(wikiID): \(error.localizedDescription)")
             throw error
@@ -125,6 +132,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
 
     func waitForCompletion(of id: QueueItem.ID) async throws -> Result<Void, Error> {
         do {
+            // The gRPC schema has no completion-wait RPC.
             let payload = try await workloadClient.waitForCompletion(of: id)
             if payload.completed { return .success(()) }
             return .failure(QueueItemCompletionError(
@@ -167,7 +175,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
 
     func loadTranscript(for itemID: QueueItem.ID) async throws -> [ChatTranscriptItem] {
         do {
-            return try await workloadClient.loadTranscript(for: itemID)
+            return try await queueCommands.loadTranscript(for: itemID)
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.loadTranscript failed for \(itemID.rawValue): \(error.localizedDescription)")
             throw error
@@ -175,22 +183,12 @@ final class XPCQueueEngineProxy: QueueEngineClient {
     }
 
     func loadAllActivitySnapshots() async throws -> [QueueItem.ID: QueueEngine.ActivitySnapshot] {
-        let data: [String: QueueEngine.ActivitySnapshotData]
         do {
-            data = try await workloadClient.loadAllActivitySnapshots()
+            return try await queueCommands.loadAllActivitySnapshots()
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.loadAllActivitySnapshots failed: \(error.localizedDescription)")
             throw error
         }
-        var result: [QueueItem.ID: QueueEngine.ActivitySnapshot] = [:]
-            for (id, snapshot) in data {
-                result[QueueItemID(rawValue: id)] = QueueEngine.ActivitySnapshot(
-                usage: snapshot.usage,
-                logURL: snapshot.logURL,
-                debugURL: snapshot.debugURL,
-                progressLog: snapshot.progressLog)
-        }
-        return result
     }
 
     // MARK: - Durable attempt reports
@@ -202,7 +200,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
     /// lifecycle rows and label report-backed search unavailable.
     func loadQueueReport(for itemID: QueueItem.ID) async -> QueueReportLoadResult {
         do {
-            return try await workloadClient.loadQueueReport(for: itemID)
+            return try await queueCommands.loadQueueReport(for: itemID)
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.loadQueueReport unavailable for \(itemID.rawValue): \(error.localizedDescription)")
             return .unavailable(reason: error.localizedDescription)
@@ -211,7 +209,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
 
     func loadQueueReportSummaries(for itemIDs: [QueueItem.ID]) async -> QueueReportSummariesResult {
         do {
-            return try await workloadClient.loadQueueReportSummaries(for: itemIDs)
+            return try await queueCommands.loadQueueReportSummaries(for: itemIDs)
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.loadQueueReportSummaries unavailable for \(itemIDs.count) item(s): \(error.localizedDescription)")
             return .unavailable(reason: error.localizedDescription)

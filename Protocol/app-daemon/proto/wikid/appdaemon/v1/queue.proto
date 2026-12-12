@@ -13,7 +13,9 @@ syntax = "proto3";
 package wikid.appdaemon.v1;
 
 import "google/protobuf/timestamp.proto";
+import "wikid/appdaemon/v1/chat.proto";
 import "wikid/appdaemon/v1/common.proto";
+import "wikid/appdaemon/v1/store.proto";
 
 option swift_prefix = "AppDaemon";
 
@@ -49,6 +51,14 @@ enum QueueKind {
   QUEUE_KIND_TRANSCRIPTION = 2;
 }
 
+// Full queue kind, separate from the original two-value projection.
+enum QueueWorkKind {
+  QUEUE_WORK_KIND_UNSPECIFIED = 0;
+  QUEUE_WORK_KIND_INGESTION = 1;
+  QUEUE_WORK_KIND_TRANSCRIPTION = 2;
+  QUEUE_WORK_KIND_EXTRACTION = 3;
+}
+
 // Item lifecycle. Values are stable; only append. Receivers map unknown
 // numeric values to UNSPECIFIED and fail typed.
 enum QueueItemState {
@@ -82,11 +92,30 @@ message QueueSnapshotRow {
   optional google.protobuf.Timestamp finished_at = 9;
   // Present when the item failed or was cancelled; the safe summary.
   optional string failure_summary = 10;
+  QueueItemPayload item_payload = 11;
+  optional int64 ordering_key = 12;
+  optional string provider_id = 13;
+  optional string admission_reason = 14;
+  google.protobuf.Timestamp admission_checked_at = 15;
+  QueueWorkKind work_kind = 16;
 }
 
 message GetQueueSnapshotReply {
   QueueOwnership ownership = 1;
   repeated QueueSnapshotRow rows = 2;
+  repeated QueueLaneState run_states = 3;
+  map<string, uint64> provider_counts = 4;
+  repeated WikiId active_ingestion_wikis = 5;
+}
+
+message QueueLaneState {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    STATE_RUNNING = 1;
+    STATE_PAUSED = 2;
+  }
+  QueueWorkKind kind = 1;
+  State state = 2;
 }
 
 // Typed payload projections. The legacy wire carried nested JSON; these
@@ -131,13 +160,40 @@ message TranscriptionPayload {
 message EnqueueItemRequest {
   WikiId wiki_id = 1;
   QueueKind kind = 2;
-  // Exactly one payload arm; unset is INVALID_REQUEST.
+  // Legacy payload arms; use one when item_payload is absent.
   oneof payload {
     IngestionPayload ingestion = 3;
     TranscriptionPayload transcription = 4;
   }
   // Optional dedupe key preserving existing enqueue semantics.
   optional string dedupe_key = 5;
+  // Full queue work description. New senders can use this instead of a legacy arm.
+  QueueItemPayload item_payload = 6;
+  QueueWorkKind work_kind = 7;
+}
+
+message QueueItemPayload {
+  enum TranscriptionIntent {
+    TRANSCRIPTION_INTENT_UNSPECIFIED = 0;
+    TRANSCRIPTION_INTENT_CAPTIONS = 1;
+    TRANSCRIPTION_INTENT_ON_DEVICE_SPEECH = 2;
+  }
+  enum WorkloadIntent {
+    WORKLOAD_INTENT_UNSPECIFIED = 0;
+    WORKLOAD_INTENT_IMPORT_CONVERSION = 1;
+    WORKLOAD_INTENT_REFRESH_SOURCE = 2;
+  }
+  message StringMap {
+    map<string, string> entries = 1;
+  }
+  repeated SourceId source_ids = 1;
+  StringMap stage_routing = 2;
+  QueueItemId chained_item_id = 3;
+  IngestionPayload.LintSelection lint_selection = 4;
+  StringMap recorded_names = 5;
+  AcpSessionId acp_session_id = 6;
+  optional TranscriptionIntent transcription_intent = 7;
+  optional WorkloadIntent workload_intent = 8;
 }
 
 message EnqueueItemReply {
@@ -241,6 +297,7 @@ message LoadQueueTranscriptRequest {
 
 message LoadQueueTranscriptReply {
   repeated QueueTranscriptRow rows = 1;
+  repeated ChatTranscriptItem items = 2;
 }
 
 // Activity snapshot rows: bounded typed projections of the legacy
@@ -252,6 +309,10 @@ message QueueActivityRow {
   optional string title = 4;
   optional string detail = 5;
   google.protobuf.Timestamp updated_at = 6;
+  SessionUsage usage = 7;
+  optional string log_url = 8;
+  optional string debug_url = 9;
+  optional string progress_log = 10;
 }
 
 message LoadQueueActivitySnapshotsRequest {
@@ -275,6 +336,109 @@ message QueueReport {
   // Sections are ordered and complete; a missing section is absent data,
   // not an error.
   repeated QueueReportSection sections = 5;
+  optional string execution_id = 6;
+  optional int64 revision = 7;
+  QueueReportOperation operation = 8;
+  QueueReportScope scope = 9;
+  QueueReportPhase phase = 10;
+  optional string provider_id = 11;
+  optional string model = 12;
+  QueueReportAvailability availability = 13;
+  optional string result_summary = 14;
+  QueueReportUsage usage = 15;
+  QueueReportOutputs outputs = 16;
+  repeated QueueReportTargetRecord targets = 17;
+}
+
+enum QueueReportOperation {
+  QUEUE_REPORT_OPERATION_UNSPECIFIED = 0;
+  QUEUE_REPORT_OPERATION_INGEST = 1;
+  QUEUE_REPORT_OPERATION_EXTRACT = 2;
+  QUEUE_REPORT_OPERATION_LINT = 3;
+}
+
+enum QueueReportPhase {
+  QUEUE_REPORT_PHASE_UNSPECIFIED = 0;
+  QUEUE_REPORT_PHASE_PLANNED = 1;
+  QUEUE_REPORT_PHASE_STAGING = 2;
+  QUEUE_REPORT_PHASE_LAUNCHING = 3;
+  QUEUE_REPORT_PHASE_RUNNING = 4;
+  QUEUE_REPORT_PHASE_MERGING = 5;
+  QUEUE_REPORT_PHASE_PERSISTING = 6;
+  QUEUE_REPORT_PHASE_FINISHED = 7;
+}
+
+enum QueueReportAvailability {
+  QUEUE_REPORT_AVAILABILITY_UNSPECIFIED = 0;
+  QUEUE_REPORT_AVAILABILITY_AVAILABLE = 1;
+  QUEUE_REPORT_AVAILABILITY_REPORTING_UNAVAILABLE = 2;
+  QUEUE_REPORT_AVAILABILITY_NOT_REPORTED = 3;
+}
+
+enum QueueReportTargetState {
+  QUEUE_REPORT_TARGET_STATE_UNSPECIFIED = 0;
+  QUEUE_REPORT_TARGET_STATE_PLANNED = 1;
+  QUEUE_REPORT_TARGET_STATE_PREPARING = 2;
+  QUEUE_REPORT_TARGET_STATE_SUBMITTED = 3;
+  QUEUE_REPORT_TARGET_STATE_PROCESSING = 4;
+  QUEUE_REPORT_TARGET_STATE_SUCCEEDED = 5;
+  QUEUE_REPORT_TARGET_STATE_SKIPPED = 6;
+  QUEUE_REPORT_TARGET_STATE_FAILED = 7;
+  QUEUE_REPORT_TARGET_STATE_INTERRUPTED = 8;
+  QUEUE_REPORT_TARGET_STATE_NOT_REPORTED = 9;
+}
+
+message QueueReportTargetRecord {
+  oneof target {
+    SourceId source_id = 1;
+    PageId page_id = 2;
+  }
+  string display_name = 3;
+  QueueReportTargetState state = 4;
+  optional string reason = 5;
+  QueueReportTargetResult result = 6;
+  optional string detail = 7;
+}
+
+message QueueReportTargetResult {
+  message OutputReference {
+    optional string version_id = 1;
+  }
+  message NoContent {}
+  message Unavailable {}
+  oneof outcome {
+    OutputReference output_reference = 1;
+    NoContent no_content = 2;
+    Unavailable unavailable = 3;
+  }
+}
+
+message QueueReportScope {
+  message Targets {
+    repeated QueueReportTargetRecord records = 1;
+  }
+  message WholeWiki {}
+  oneof selection {
+    Targets targets = 1;
+    WholeWiki whole_wiki = 2;
+  }
+}
+
+message QueueReportUsage {
+  int64 input_tokens = 1;
+  int64 output_tokens = 2;
+  optional int64 cached_read_tokens = 3;
+  optional int64 thought_tokens = 4;
+  optional double cost = 5;
+  optional string currency = 6;
+}
+
+message QueueReportOutputs {
+  message Page {
+    PageId page_id = 1;
+    optional string title = 2;
+  }
+  repeated Page pages = 1;
 }
 
 message QueueReportSection {
@@ -297,6 +461,7 @@ message LoadQueueReportReply {
 
   message Unavailable {
     reserved 1 to 16;
+    optional string reason = 17;
   }
 }
 
@@ -311,12 +476,24 @@ message QueueReportSummary {
   // Present when a summary exists; absent means not_reported.
   optional string summary = 2;
   optional google.protobuf.Timestamp updated_at = 3;
+  optional uint64 attempt = 4;
+  optional int64 revision = 5;
+  QueueReportPhase phase = 6;
+  QueueReportAvailability availability = 7;
+  repeated PhaseCount phase_counts = 8;
+  optional string search_text = 9;
+
+  message PhaseCount {
+    QueueReportTargetState state = 1;
+    uint64 count = 2;
+  }
 }
 
 message LoadQueueReportSummariesReply {
   // Pairs for the requested items that resolved; items that did not
   // resolve are absent, mirroring the legacy partial-match behavior.
   repeated QueueReportSummary summaries = 1;
+  optional string unavailable_reason = 2;
 }
 
 message GetQueueOwnershipStatusRequest {

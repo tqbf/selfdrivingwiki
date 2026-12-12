@@ -1,0 +1,356 @@
+#if os(macOS)
+import Foundation
+import WikiDaemonContract
+import WikiDaemonGRPC
+import WikiDaemonGRPCContract
+
+/// Store requests that exchange staging handles must share one admitted session.
+public struct GRPCStoreTransport: RemoteWikiStoreTransport {
+    private let session: AppDaemonSessionClient
+
+    public init(session: AppDaemonSessionClient) {
+        self.session = session
+    }
+
+    public var connectionIdentifier: String? { nil }
+
+    private static func sourceVersion(_ value: AppDaemonSourceVersion) throws -> DaemonSourceVersion {
+        guard value.hasSourceID, value.hasFetchedAt else { throw invalidReply }
+        return .init(id: value.id, sourceID: value.sourceID.value,
+                     parentID: value.hasParentID ? value.parentID : nil,
+                     blobHash: value.hasBlobHash ? value.blobHash : nil,
+                     mimeType: value.hasMimeType ? value.mimeType : nil,
+                     activityID: value.hasActivityID ? value.activityID : nil,
+                     externalIdentity: value.hasExternalIdentity ? value.externalIdentity : nil,
+                     fetchedAt: value.fetchedAt.date)
+    }
+
+    private static func pageSource(_ value: AppDaemonPageVersionSource) throws -> DaemonPageVersionSource {
+        guard value.hasPageVersionID, value.hasSourceID else { throw invalidReply }
+        let role: DaemonPageVersionSourceRole
+        switch value.role {
+        case .primary: role = .primary
+        case .supporting: role = .supporting
+        default: throw invalidReply
+        }
+        return .init(pageVersionID: value.pageVersionID.value, sourceID: value.sourceID.value, role: role)
+    }
+
+    public func send(_ request: DaemonDomainRequest, sinkRegistrationID: UUID?) async throws -> DaemonDomainReply {
+        guard request.family == .store, let envelope = request.payload,
+              let operation = DaemonStoreOperation(rawValue: request.operation) else {
+            throw Self.invalidRequest
+        }
+        let store = try Self.decode(DaemonStoreRequest.self, envelope)
+        guard store.operation == request.operation else { throw Self.invalidRequest }
+        let payload: Data?
+        switch operation {
+        case .chatTranscriptCheckpoint:
+            let input = try Self.decode(DaemonChatTranscriptCheckpointRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .chatTranscriptCheckpoint(.with { $0.chatID.value = input.chatID })
+            })
+            guard output.wikiID.value == store.wikiID,
+                  case .chatTranscriptCheckpoint(let result) = output.operation,
+                  result.hasCheckpoint else { throw Self.invalidReply }
+            payload = try JSONEncoder().encode(DaemonChatTranscriptCheckpointReply(
+                checkpoint: .init(rawValue: result.checkpoint.rawValue)))
+        case .chatAttachments:
+            let input = try Self.decode(DaemonChatAttachmentsRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .chatAttachments(.with { $0.chatID.value = input.chatID })
+            })
+            guard output.wikiID.value == store.wikiID,
+                  case .chatAttachments(let result) = output.operation else { throw Self.invalidReply }
+            let targets = try result.targets.map { target -> DaemonChatAttachmentTarget in
+                switch target.target {
+                case .page(let id): return .page(id: id.value)
+                case .source(let id): return .source(id: id.value)
+                case .chat(let id): return .chat(id: id.value)
+                case nil: throw Self.invalidReply
+                }
+            }
+            payload = try JSONEncoder().encode(DaemonChatAttachmentsReply(targets: targets))
+        case .fetchState:
+            let input = try Self.decode(DaemonFetchStateRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .fetchState(.with { $0.sourceID.value = input.sourceID })
+            })
+            guard output.wikiID.value == store.wikiID,
+                  case .fetchState(let result) = output.operation else { throw Self.invalidReply }
+            let state: DaemonSourceFetchState?
+            switch result.state {
+            case .unspecified: state = nil
+            case .pending: state = .pending
+            case .formatJobPending: state = .formatJobPending
+            case .complete: state = .complete
+            default: throw Self.invalidReply
+            }
+            payload = try JSONEncoder().encode(DaemonFetchStateReply(state: state))
+        case .wikiStrategyRevision:
+            _ = try Self.decode(DaemonWikiStrategyRevisionRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .wikiStrategyRevision(.init())
+            })
+            guard output.wikiID.value == store.wikiID,
+                  case .wikiStrategyRevision(let result) = output.operation else { throw Self.invalidReply }
+            payload = try JSONEncoder().encode(DaemonWikiStrategyRevisionReply(
+                revision: result.hasRevision ? result.revision : nil))
+        case .workspacePageVersion:
+            let input = try Self.decode(DaemonWorkspacePageVersionRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .workspacePageVersion(.with {
+                    $0.workspaceID = input.workspaceID
+                    $0.pageID.value = input.pageID
+                })
+            })
+            guard output.wikiID.value == store.wikiID,
+                  case .workspacePageVersion(let result) = output.operation else { throw Self.invalidReply }
+            payload = try JSONEncoder().encode(DaemonWorkspacePageVersionReply(
+                versionID: result.hasVersionID ? result.versionID : nil))
+        case .getMetadata:
+            let input = try Self.decode(DaemonGetMetadataRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .getMetadata(.with { $0.key = input.key })
+            })
+            guard output.wikiID.value == store.wikiID, case .getMetadata(let result) = output.operation else {
+                throw AppDaemonFailure(code: .storeUnexpected, message: "Invalid GetMetadata reply")
+            }
+            payload = try JSONEncoder().encode(DaemonGetMetadataReply(value: result.hasValue ? result.value : nil))
+        case .hasImageSiblings:
+            let input = try Self.decode(DaemonHasImageSiblingsRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .hasImageSiblings_p(.with { $0.sourceID.value = input.sourceID })
+            })
+            guard output.wikiID.value == store.wikiID, case .hasImageSiblings_p(let result) = output.operation else {
+                throw AppDaemonFailure(code: .storeUnexpected, message: "Invalid HasImageSiblings reply")
+            }
+            payload = try JSONEncoder().encode(DaemonHasImageSiblingsReply(hasSiblings: result.hasSiblings_p))
+        case .hasProcessedMarkdown:
+            let input = try Self.decode(DaemonHasProcessedMarkdownRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .hasProcessedMarkdown_p(.with { $0.sourceID.value = input.sourceID })
+            })
+            guard output.wikiID.value == store.wikiID, case .hasProcessedMarkdown_p(let result) = output.operation else {
+                throw AppDaemonFailure(code: .storeUnexpected, message: "Invalid HasProcessedMarkdown reply")
+            }
+            payload = try JSONEncoder().encode(DaemonHasProcessedMarkdownReply(hasAny: result.hasAny_p))
+        case .pageHeadVersionID:
+            let input = try Self.decode(DaemonPageHeadVersionIDRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .pageHeadVersionID(.with { $0.pageID.value = input.pageID })
+            })
+            guard output.wikiID.value == store.wikiID, case .pageHeadVersionID(let result) = output.operation else {
+                throw Self.invalidReply
+            }
+            payload = try JSONEncoder().encode(DaemonPageHeadVersionIDReply(
+                versionID: result.hasVersionID ? result.versionID : nil))
+        case .resolveChatByTitle:
+            let input = try Self.decode(DaemonResolveChatByTitleRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .resolveChatByTitle(.with { $0.title = input.title })
+            })
+            guard output.wikiID.value == store.wikiID, case .resolveChatByTitle(let result) = output.operation else {
+                throw Self.invalidReply
+            }
+            payload = try JSONEncoder().encode(DaemonResolveChatByTitleReply(
+                chatID: result.hasChatID ? result.chatID.value : nil))
+        case .resolveSourceByName:
+            let input = try Self.decode(DaemonResolveSourceByNameRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .resolveSourceByName(.with { $0.displayName = input.displayName })
+            })
+            guard output.wikiID.value == store.wikiID, case .resolveSourceByName(let result) = output.operation else {
+                throw Self.invalidReply
+            }
+            payload = try JSONEncoder().encode(DaemonResolveSourceByNameReply(
+                sourceID: result.hasSourceID ? result.sourceID.value : nil))
+        case .resolveTitleToID:
+            let input = try Self.decode(DaemonResolveTitleToIDRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .resolveTitleToID(.with { $0.title = input.title })
+            })
+            guard output.wikiID.value == store.wikiID, case .resolveTitleToID(let result) = output.operation else {
+                throw Self.invalidReply
+            }
+            payload = try JSONEncoder().encode(DaemonResolveTitleToIDReply(
+                pageID: result.hasPageID ? result.pageID.value : nil))
+        case .activeContentVersion:
+            let input = try Self.decode(DaemonActiveContentVersionRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .activeContentVersion(.with { $0.sourceID.value = input.sourceID })
+            })
+            guard output.wikiID.value == store.wikiID,
+                  case .activeContentVersion(let result) = output.operation else { throw Self.invalidReply }
+            payload = try JSONEncoder().encode(DaemonActiveContentVersionReply(
+                version: result.hasVersion ? Self.sourceVersion(result.version) : nil))
+        case .initialContentVersion:
+            let input = try Self.decode(DaemonInitialContentVersionRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .initialContentVersion(.with { $0.sourceID.value = input.sourceID })
+            })
+            guard output.wikiID.value == store.wikiID,
+                  case .initialContentVersion(let result) = output.operation else { throw Self.invalidReply }
+            payload = try JSONEncoder().encode(DaemonInitialContentVersionReply(
+                version: result.hasVersion ? Self.sourceVersion(result.version) : nil))
+        case .sourceVersion:
+            let input = try Self.decode(DaemonSourceVersionRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .sourceVersion(.with { $0.versionID = input.versionID })
+            })
+            guard output.wikiID.value == store.wikiID,
+                  case .sourceVersion(let result) = output.operation else { throw Self.invalidReply }
+            payload = try JSONEncoder().encode(DaemonSourceVersionReply(
+                version: result.hasVersion ? Self.sourceVersion(result.version) : nil))
+        case .pageHeadSources:
+            let input = try Self.decode(DaemonPageHeadSourcesRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .pageHeadSources(.with { $0.pageID.value = input.pageID })
+            })
+            guard output.wikiID.value == store.wikiID,
+                  case .pageHeadSources(let result) = output.operation else { throw Self.invalidReply }
+            payload = try JSONEncoder().encode(DaemonPageHeadSourcesReply(sources: result.sources.map(Self.pageSource)))
+        case .pageVersionSources:
+            let input = try Self.decode(DaemonPageVersionSourcesRequest.self, store.payload)
+            let output = try await session.storeSmall(.with {
+                $0.wikiID.value = store.wikiID
+                $0.operation = .pageVersionSources(.with { $0.versionID = input.versionID })
+            })
+            guard output.wikiID.value == store.wikiID,
+                  case .pageVersionSources(let result) = output.operation else { throw Self.invalidReply }
+            payload = try JSONEncoder().encode(DaemonPageVersionSourcesReply(sources: result.sources.map(Self.pageSource)))
+        case .upgradeSearchIndex:
+            _ = try Self.decode(DaemonSearchUpgradeStartRequest.self, store.payload)
+            let output = try await session.upgradeSearchIndex(.with { $0.wikiID.value = store.wikiID })
+            let outcome: DaemonSearchUpgradeStartOutcome
+            switch output.outcome {
+            case .started: outcome = .started
+            case .notNeeded: outcome = .notNeeded
+            case .embedderUnavailable: outcome = .embedderUnavailable
+            default: throw AppDaemonFailure(code: .storeUnexpected, message: "Invalid UpgradeSearchIndex outcome")
+            }
+            guard let total = Int(exactly: output.scannedTotal) else {
+                throw AppDaemonFailure(code: .storeUnexpected, message: "UpgradeSearchIndex total is out of range")
+            }
+            payload = try JSONEncoder().encode(DaemonSearchUpgradeStartReply(outcome: outcome, total: total))
+        case .resolveOutcome:
+            let input = try Self.decode(DaemonResolveOutcomeRequest.self, store.payload)
+            guard input.wikiID == store.wikiID,
+                  let original = DaemonStoreOperation(rawValue: input.operation),
+                  let arm = GRPCStoreMapping.mutationOutcomeArm(for: original) else {
+                throw Self.invalidRequest
+            }
+            let digest = try Self.digest(input.payloadFingerprintSHA256Hex)
+            let output = try await session.resolveStoreOutcome(.with {
+                $0.wikiID.value = input.wikiID
+                $0.stamp.requestID = Data(input.stamp.requestID.utf8)
+                $0.stamp.expectedEpoch = input.stamp.expectedEpoch
+                $0.originalArm = arm
+                $0.originalPayloadDigest = digest
+            })
+            let result: DaemonResolveOutcomeReply
+            switch output.outcome {
+            case .known(let value):
+                // The wire groups joined and committed outcomes into one known result.
+                result = .init(status: .committed, result: value.originalReplyPayload)
+            case .unknown:
+                result = .init(status: .outcomeUnknown, result: nil)
+            case nil:
+                throw Self.invalidReply
+            }
+            payload = try JSONEncoder().encode(result)
+        case .payloadBegin:
+            let input = try Self.decode(DaemonPayloadBeginRequest.self, store.payload)
+            let digest = try Self.digest(input.sha256Hex)
+            let size = try Self.unsigned(input.declaredByteCount)
+            let output = try await session.beginPayloadUpload(.with {
+                $0.wikiID.value = store.wikiID
+                $0.totalBytes = size
+                $0.sha256 = digest
+            })
+            payload = try JSONEncoder().encode(DaemonPayloadBeginReply(uploadID: Self.identifier(output.uploadID)))
+        case .payloadChunk:
+            let input = try Self.decode(DaemonPayloadChunkRequest.self, store.payload)
+            let digest = try Self.digest(input.runningSHA256Hex)
+            let index = try Self.unsigned(input.orderIndex)
+            _ = try await session.appendPayloadChunk(.with {
+                $0.uploadID = Data(input.uploadID.utf8)
+                $0.chunkIndex = index
+                $0.chunk = input.bytes
+                $0.runningSha256 = digest
+            })
+            payload = nil
+        case .payloadCommit:
+            let input = try Self.decode(DaemonPayloadCommitRequest.self, store.payload)
+            let output = try await session.commitPayloadUpload(.with { $0.uploadID = Data(input.uploadID.utf8) })
+            guard output.hasHandle, output.hasExpiresAt, output.sha256.count == 32,
+                  let size = Int(exactly: output.size) else { throw Self.invalidReply }
+            let handle = try DaemonPayloadHandle(id: Self.identifier(output.handle.id), declaredByteCount: size,
+                sha256Hex: output.sha256.map { String(format: "%02x", $0) }.joined())
+            payload = try JSONEncoder().encode(DaemonPayloadCommitReply(handle: handle, expiresAt: output.expiresAt.date))
+        case .payloadRead:
+            let input = try Self.decode(DaemonPayloadReadRequest.self, store.payload)
+            let index = try Self.unsigned(input.chunkIndex)
+            let output = try await session.readPayloadChunk(.with {
+                $0.handle.id = Data(input.handleID.utf8)
+                $0.chunkIndex = index
+            })
+            guard let size = Int(exactly: output.totalSize), let count = Int(exactly: output.chunkCount) else {
+                throw Self.invalidReply
+            }
+            payload = try JSONEncoder().encode(DaemonPayloadReadReply(totalByteCount: size, chunkIndex: input.chunkIndex,
+                chunkCount: count, bytes: output.chunk, isFinal: output.isFinal))
+        default:
+            throw AppDaemonFailure(code: .capabilityMismatch, message: "Store operation is not mapped to gRPC: \(operation.rawValue)")
+        }
+        return .init(version: request.version, requestID: request.requestID, family: request.family,
+                     operation: request.operation, payload: payload)
+    }
+
+    private static var invalidRequest: AppDaemonFailure { .init(code: .invalidRequest, message: "Invalid store staging request") }
+    private static var invalidReply: AppDaemonFailure { .init(code: .storeUnexpected, message: "Invalid store staging reply") }
+
+    private static func decode<T: Decodable>(_ type: T.Type, _ data: Data?) throws -> T {
+        guard let data else { throw invalidRequest }
+        do { return try JSONDecoder().decode(type, from: data) }
+        catch { throw invalidRequest }
+    }
+
+    private static func unsigned(_ value: Int) throws -> UInt64 {
+        guard let value = UInt64(exactly: value) else { throw invalidRequest }
+        return value
+    }
+
+    private static func identifier(_ data: Data) throws -> String {
+        guard let value = String(data: data, encoding: .utf8), !value.isEmpty else { throw invalidReply }
+        return value
+    }
+
+    private static func digest(_ hex: String) throws -> Data {
+        let bytes = Array(hex.utf8)
+        guard bytes.count == 64 else { throw invalidRequest }
+        return try Data(stride(from: 0, to: bytes.count, by: 2).map { index in
+            guard let byte = UInt8(String(decoding: bytes[index...index + 1], as: UTF8.self), radix: 16) else {
+                throw invalidRequest
+            }
+            return byte
+        })
+    }
+}
+#endif

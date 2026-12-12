@@ -176,6 +176,215 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
         }
     }
 
+    public func createWiki(_ request: AppDaemonCreateWikiRequest) async throws -> AppDaemonCreateWikiReply {
+        let bearer = try requireBearerSync()
+        return try await withDeadline(Deadlines.unary) { options in
+            try await stub.createWiki(request: ClientRequest(message: request, metadata: Self.authorization(bearer)), options: options)
+        }
+    }
+
+    public func renameWiki(_ request: AppDaemonRenameWikiRequest) async throws {
+        let bearer = try requireBearerSync()
+        _ = try await withDeadline(Deadlines.unary) { options in
+            try await stub.renameWiki(request: ClientRequest(message: request, metadata: Self.authorization(bearer)), options: options)
+        }
+    }
+
+    public func deleteWiki(_ request: AppDaemonDeleteWikiRequest) async throws {
+        let bearer = try requireBearerSync()
+        _ = try await withDeadline(Deadlines.unary) { options in
+            try await stub.deleteWiki(request: ClientRequest(message: request, metadata: Self.authorization(bearer)), options: options)
+        }
+    }
+
+    public func enqueue(_ request: AppDaemonEnqueueItemRequest) async throws -> AppDaemonEnqueueItemReply {
+        try await unary(request) { try await stub.enqueueItem(request: $0, options: $1) }
+    }
+
+    public func queueSnapshot() async throws -> AppDaemonGetQueueSnapshotReply {
+        try await unary(AppDaemonGetQueueSnapshotRequest()) { try await stub.getQueueSnapshot(request: $0, options: $1) }
+    }
+
+    public func loadQueueTranscript(_ request: AppDaemonLoadQueueTranscriptRequest) async throws -> AppDaemonLoadQueueTranscriptReply {
+        try await unary(request) { try await stub.loadQueueTranscript(request: $0, options: $1) }
+    }
+
+    public func loadQueueActivitySnapshots() async throws -> AppDaemonLoadQueueActivitySnapshotsReply {
+        try await unary(AppDaemonLoadQueueActivitySnapshotsRequest()) {
+            try await stub.loadQueueActivitySnapshots(request: $0, options: $1)
+        }
+    }
+
+    public func loadQueueReport(_ request: AppDaemonLoadQueueReportRequest) async throws -> AppDaemonLoadQueueReportReply {
+        try await unary(request) { try await stub.loadQueueReport(request: $0, options: $1) }
+    }
+
+    public func loadQueueReportSummaries(
+        _ request: AppDaemonLoadQueueReportSummariesRequest
+    ) async throws -> AppDaemonLoadQueueReportSummariesReply {
+        try await unary(request) { try await stub.loadQueueReportSummaries(request: $0, options: $1) }
+    }
+
+    public func cancelAllInFlight(_ request: AppDaemonCancelAllInFlightRequest) async throws -> AppDaemonCancelAllInFlightReply {
+        try await unary(request) { try await stub.cancelAllInFlight(request: $0, options: $1) }
+    }
+
+    public func relinquishQueue(_ request: AppDaemonRelinquishQueueRequest) async throws -> AppDaemonRelinquishQueueReply {
+        try await unary(request) { try await stub.relinquishQueue(request: $0, options: $1) }
+    }
+
+    public func startChat(_ request: AppDaemonStartChatRequest) async throws -> AppDaemonStartChatReply {
+        try await unary(request) { try await stub.startChat(request: $0, options: $1) }
+    }
+
+    public func submitChatTurn(_ request: AppDaemonSubmitChatTurnRequest) async throws -> AppDaemonSubmitChatTurnReply {
+        try await unary(request) { try await stub.submitChatTurn(request: $0, options: $1) }
+    }
+
+    public func continueChat(_ request: AppDaemonContinueChatRequest) async throws {
+        _ = try await unary(request) { try await stub.continueChat(request: $0, options: $1) }
+    }
+
+    public func sendChatMessage(_ request: AppDaemonSendChatMessageRequest) async throws {
+        _ = try await unary(request) { try await stub.sendChatMessage(request: $0, options: $1) }
+    }
+
+    public func setChatConfigOption(_ request: AppDaemonSetChatConfigOptionRequest) async throws {
+        _ = try await unary(request) { try await stub.setChatConfigOption(request: $0, options: $1) }
+    }
+
+    public func stopChat(_ request: AppDaemonStopChatRequest) async throws {
+        _ = try await unary(request) { try await stub.stopChat(request: $0, options: $1) }
+    }
+
+    public func getChatSessionState(_ request: AppDaemonGetChatSessionStateRequest) async throws -> AppDaemonGetChatSessionStateReply {
+        try await unary(request) { try await stub.getChatSessionState(request: $0, options: $1) }
+    }
+
+    public func storeSmall(_ request: AppDaemonStoreSmallRequest) async throws -> AppDaemonStoreSmallReply {
+        try await unary(request) { try await stub.storeSmall(request: $0, options: $1) }
+    }
+
+    public func storeList(_ request: AppDaemonStoreListRequest) async throws -> AppDaemonStoreListReply {
+        try await unary(request) { try await stub.storeList(request: $0, options: $1) }
+    }
+
+    public func storeBlob(_ request: AppDaemonStoreBlobRequest) async throws -> AppDaemonStoreBlobReply {
+        try await unary(request) { try await stub.storeBlob(request: $0, options: $1) }
+    }
+
+    public func storeMutation(_ request: AppDaemonStoreMutationRequest) async throws -> AppDaemonStoreMutationReply {
+        try await unary(request) { try await stub.storeMutation(request: $0, options: $1) }
+    }
+
+    public func search(_ request: AppDaemonSearchRequest) async throws -> AppDaemonSearchReply {
+        try await unary(request) { try await stub.search(request: $0, options: $1) }
+    }
+
+    public func autocomplete(_ request: AppDaemonAutocompleteRequest) async throws -> AppDaemonAutocompleteReply {
+        try await unary(request) { try await stub.autocomplete(request: $0, options: $1) }
+    }
+
+    public func upgradeSearchIndex(_ request: AppDaemonUpgradeSearchIndexRequest) async throws -> AppDaemonUpgradeSearchIndexReply {
+        try await unary(request) { try await stub.upgradeSearchIndex(request: $0, options: $1) }
+    }
+
+    public func beginPayloadUpload(_ request: AppDaemonBeginPayloadUploadRequest) async throws -> AppDaemonBeginPayloadUploadReply {
+        try await unary(request) { try await stub.beginPayloadUpload(request: $0, options: $1) }
+    }
+
+    public func appendPayloadChunk(_ request: AppDaemonAppendPayloadChunkRequest) async throws -> AppDaemonAppendPayloadChunkReply {
+        try await unary(request) { try await stub.appendPayloadChunk(request: $0, options: $1) }
+    }
+
+    public func commitPayloadUpload(_ request: AppDaemonCommitPayloadUploadRequest) async throws -> AppDaemonCommitPayloadUploadReply {
+        try await unary(request) { try await stub.commitPayloadUpload(request: $0, options: $1) }
+    }
+
+    public func readPayloadChunk(_ request: AppDaemonReadPayloadChunkRequest) async throws -> AppDaemonReadPayloadChunkReply {
+        try await unary(request) { try await stub.readPayloadChunk(request: $0, options: $1) }
+    }
+
+    public func resolveStoreOutcome(_ request: AppDaemonResolveStoreOutcomeRequest) async throws -> AppDaemonResolveStoreOutcomeReply {
+        try await unary(request) { try await stub.resolveStoreOutcome(request: $0, options: $1) }
+    }
+
+    private func unary<Request: Sendable, Reply>(
+        _ message: Request, call: (ClientRequest<Request>, CallOptions) async throws -> Reply
+    ) async throws -> Reply {
+        let bearer = try requireBearerSync()
+        return try await withDeadline(Deadlines.unary) { options in
+            try await call(ClientRequest(message: message, metadata: Self.authorization(bearer)), options)
+        }
+    }
+
+    public func cancelItem(_ request: AppDaemonCancelItemRequest) async throws {
+        let bearer = try requireBearerSync()
+        _ = try await withDeadline(Deadlines.unary) { options in
+            try await stub.cancelItem(
+                request: ClientRequest(message: request, metadata: Self.authorization(bearer)),
+                options: options)
+        }
+    }
+
+    public func retryItem(_ request: AppDaemonRetryItemRequest) async throws {
+        let bearer = try requireBearerSync()
+        _ = try await withDeadline(Deadlines.unary) { options in
+            try await stub.retryItem(
+                request: ClientRequest(message: request, metadata: Self.authorization(bearer)),
+                options: options)
+        }
+    }
+
+    public func pauseQueue(_ request: AppDaemonPauseQueueRequest) async throws {
+        let bearer = try requireBearerSync()
+        _ = try await withDeadline(Deadlines.unary) { options in
+            try await stub.pauseQueue(request: ClientRequest(message: request, metadata: Self.authorization(bearer)), options: options)
+        }
+    }
+
+    public func resumeQueue(_ request: AppDaemonResumeQueueRequest) async throws {
+        let bearer = try requireBearerSync()
+        _ = try await withDeadline(Deadlines.unary) { options in
+            try await stub.resumeQueue(request: ClientRequest(message: request, metadata: Self.authorization(bearer)), options: options)
+        }
+    }
+
+    public func haltQueue(_ request: AppDaemonHaltQueueRequest) async throws {
+        let bearer = try requireBearerSync()
+        _ = try await withDeadline(Deadlines.unary) { options in
+            try await stub.haltQueue(request: ClientRequest(message: request, metadata: Self.authorization(bearer)), options: options)
+        }
+    }
+
+    public func hasActiveWork(_ request: AppDaemonHasActiveWorkRequest) async throws -> Bool {
+        let bearer = try requireBearerSync()
+        return try await withDeadline(Deadlines.unary) { options in
+            try await stub.hasActiveWork(request: ClientRequest(message: request, metadata: Self.authorization(bearer)), options: options).active
+        }
+    }
+
+    public func reorderItem(_ request: AppDaemonReorderItemRequest) async throws {
+        let bearer = try requireBearerSync()
+        _ = try await withDeadline(Deadlines.unary) { options in
+            try await stub.reorderItem(
+                request: ClientRequest(message: request, metadata: Self.authorization(bearer)),
+                options: options)
+        }
+    }
+
+    /// Read the ownership epoch and state before activating the daemon queue.
+    public func getQueueOwnershipStatus() async throws -> AppDaemonGetQueueOwnershipStatusReply {
+        let bearer = try requireBearerSync()
+        return try await withDeadline(Deadlines.unary) { options in
+            try await self.stub.getQueueOwnershipStatus(
+                request: ClientRequest(
+                    message: AppDaemonGetQueueOwnershipStatusRequest(),
+                    metadata: Self.authorization(bearer)),
+                options: options)
+        }
+    }
+
     /// Subscribe to live registry events. Ends on session revocation (plain
     /// end) or fails typed — `resyncRequired` on overflow/epoch — and the
     /// caller resyncs from authoritative state (``listWikis``) before

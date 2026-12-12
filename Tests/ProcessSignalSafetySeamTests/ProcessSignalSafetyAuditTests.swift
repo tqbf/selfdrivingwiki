@@ -109,6 +109,19 @@ struct ProcessSignalSafetyAuditTests {
                 (5, "guarded: the script signals only APP_PID, which is the exact shell child "
                     + "started by this script; kill -0 is a liveness check, and the EXIT trap "
                     + "provides cleanup while the shell still owns the child job"),
+            .init(path: "scripts/test-signed-app-daemon-grpc.sh",
+                  primitive: .shellSignal):
+                (3, "guarded: log-stream cleanup signals the shell's only background job "
+                     + "by jobspec (%+), not numeric PID. The shared TERM site serves the "
+                     + "reconnect check and stale-daemon cleanup before reinstalling (a launchd-"
+                    + "spawned wikid from the previous bundle keeps the search-socket flock "
+                    + "and every fresh daemon exits already-running). Targets are selected "
+                    + "by exact process name (pgrep -x wikid) and each PID's executable "
+                    + "path is re-verified via ps in the immediately preceding line; the "
+                    + "only signalable match is this repository's own daemon binary, so a "
+                    + "recycled PID could at worst terminate another instance of the same "
+                    + "daemon — precisely the cleanup intent. TERM first, bounded wait, "
+                    + "then KILL fallback"),
 
             // --- Owner-terminates-its-own-child, no numeric PID -------------
             // These call terminate() on a Process/client object the same code

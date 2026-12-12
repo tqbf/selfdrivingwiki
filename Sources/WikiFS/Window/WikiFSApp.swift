@@ -20,7 +20,7 @@ import WikiFSMLX
 struct StoreModeComposition {
     let registry: WikiRegistryClient
     let transport: XPCStoreTransport?
-    let invoker: DaemonWikiRegistryInvoker?
+    let invoker: GRPCWikiRegistryInvoker?
     let router: DaemonStoreEventRouter?
 }
 
@@ -393,7 +393,7 @@ struct WikiFSApp: App {
                     descriptor: descriptor,
                     containerDirectory: directory,
                     catalog: appCatalog,
-                    searchServices: try DaemonSearchServices(wikiID: wikiID),
+                    searchServices: GRPCSearchServices(wikiID: wikiID, connection: try WikiDaemonConnection.connect()),
                     htmlBackendResolver: { ExtractionConfig.load(from: directory).htmlSelectionLabel },
                     interactiveUsageRecorder: { usage in
                         activityTracker?.recordInteractiveUsage(usage)
@@ -509,10 +509,10 @@ struct WikiFSApp: App {
         containerDirectory: URL
     ) -> StoreModeComposition {
         let connection: WikiDaemonConnection
-        let invoker: DaemonWikiRegistryInvoker
+        let invoker: GRPCWikiRegistryInvoker
         do {
             connection = try WikiDaemonConnection.connect()
-            invoker = DaemonWikiRegistryInvoker(connection: connection)
+            invoker = GRPCWikiRegistryInvoker(connection: connection)
         } catch {
             DebugLog.store(
                 "WikiFSApp: store daemon connection failed at launch: \(error)")
