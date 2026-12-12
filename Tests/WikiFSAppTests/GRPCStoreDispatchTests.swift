@@ -1,4 +1,5 @@
 #if os(macOS)
+import CryptoKit
 import Foundation
 import Testing
 @testable import WikiCtlCore
@@ -55,9 +56,9 @@ struct GRPCStoreDispatchTests {
     }
 
     private func send(_ operation: DaemonStoreOperation, payload: Data, wiki: WikiID,
-                      transport: GRPCStoreTransport) async throws -> DaemonDomainReply {
+                      transport: GRPCStoreTransport, stamp: DaemonMutationStamp? = nil) async throws -> DaemonDomainReply {
         let envelope = try GRPCStoreMapping.storeEnvelope(
-            wikiID: wiki.rawValue, operation: operation.rawValue, stamp: nil, payload: payload)
+            wikiID: wiki.rawValue, operation: operation.rawValue, stamp: stamp, payload: payload)
         let request = DaemonDomainRequest(requestID: UUID().uuidString, family: .store,
                                           operation: operation.rawValue, payload: envelope)
         return try await transport.send(request, sinkRegistrationID: nil)
@@ -92,15 +93,15 @@ struct GRPCStoreDispatchTests {
         }
     }
 
-    private func createWiki(_ daemon: WikiDaemon) throws -> WikiID {
-        let data = try #require(daemon.testFixtureCreateWiki(name: "gRPC dispatch fixture"))
+    private func createWiki(_ daemon: WikiDaemon, name: String = "gRPC dispatch fixture") throws -> WikiID {
+        let data = try #require(daemon.testFixtureCreateWiki(name: name))
         return try JSONDecoder().decode(WikiDescriptor.self, from: data).id
     }
 
     private func legacyReply(_ operation: DaemonStoreOperation, payload: Data, wiki: WikiID,
-                             exporter: WikiDaemonExporter) async throws -> Data {
+                             exporter: WikiDaemonExporter, stamp: DaemonMutationStamp? = nil) async throws -> Data {
         let envelope = try GRPCStoreMapping.storeEnvelope(
-            wikiID: wiki.rawValue, operation: operation.rawValue, stamp: nil, payload: payload)
+            wikiID: wiki.rawValue, operation: operation.rawValue, stamp: stamp, payload: payload)
         let (stream, reply) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(1))
         exporter.storeOperation(wiki.rawValue, request: envelope) { data in
             reply.yield(data)
@@ -169,6 +170,108 @@ struct GRPCStoreDispatchTests {
         let actualItems = try await workItems(handleID: actual[keyPath: workID], wiki: wiki, transport: transport)
         let expectedItems = try await workItems(handleID: expected[keyPath: workID], wiki: wiki, exporter: exporter)
         #expect(actualItems == expectedItems, "\(operation): gRPC \(actualItems) vs legacy \(expectedItems)")
+    }
+
+    @Test func stampedBlobWritesMatchLegacyExporter() async throws {
+        let directory = try makeDirectory()
+        defer { remove(directory) }
+        let daemon = WikiDaemon(containerDirectory: directory)
+        let grpcWiki = try createWiki(daemon)
+        let legacyWiki = try createWiki(daemon, name: "Legacy write fixture")
+        let exporter = WikiDaemonExporter(daemon: daemon)
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+            func grpc(_ operation: DaemonStoreOperation, _ payload: Data, _ stamp: DaemonMutationStamp?) async throws -> Data {
+                let reply = try await send(operation, payload: payload, wiki: grpcWiki, transport: transport, stamp: stamp)
+                if operation == .payloadChunk, reply.error == nil { return Data() }
+                return try #require(reply.payload)
+            }
+            func legacy(_ operation: DaemonStoreOperation, _ payload: Data, _ stamp: DaemonMutationStamp?) async throws -> Data {
+                try await legacyReply(operation, payload: payload, wiki: legacyWiki, exporter: exporter, stamp: stamp)
+            }
+            func stage(_ bytes: Data, using call: (DaemonStoreOperation, Data, DaemonMutationStamp?) async throws -> Data) async throws -> DaemonPayloadHandle {
+                let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+                let encoder = JSONEncoder()
+                let decoder = JSONDecoder()
+                let begin = try await call(.payloadBegin, encoder.encode(DaemonPayloadBeginRequest(
+                    declaredByteCount: bytes.count, sha256Hex: digest)), nil)
+                let upload = try decoder.decode(DaemonPayloadBeginReply.self, from: begin)
+                _ = try await call(.payloadChunk, encoder.encode(DaemonPayloadChunkRequest(
+                    uploadID: upload.uploadID, orderIndex: 0, bytes: bytes, runningSHA256Hex: digest)), nil)
+                let commit = try await call(.payloadCommit, encoder.encode(DaemonPayloadCommitRequest(uploadID: upload.uploadID)), nil)
+                return try decoder.decode(DaemonPayloadCommitReply.self, from: commit).handle
+            }
+            func compare<Input: Encodable, Reply: Decodable>(
+                _ operation: DaemonStoreOperation, _ grpcInput: Input, _ legacyInput: Input, as: Reply.Type,
+                outcome: KeyPath<Reply, DaemonMutationOutcome>, event: KeyPath<Reply, DaemonResourceChangeEvent?>
+            ) async throws -> (Reply, Reply) {
+                let grpcStamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
+                let legacyStamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
+                let grpcData = try await grpc(operation, JSONEncoder().encode(grpcInput), grpcStamp)
+                let legacyData = try await legacy(operation, JSONEncoder().encode(legacyInput), legacyStamp)
+                let lhs = try JSONDecoder().decode(Reply.self, from: grpcData)
+                let rhs = try JSONDecoder().decode(Reply.self, from: legacyData)
+                #expect(lhs[keyPath: outcome].stamp == grpcStamp)
+                #expect(rhs[keyPath: outcome].stamp == legacyStamp)
+                #expect(lhs[keyPath: outcome].status == .committed)
+                #expect(rhs[keyPath: outcome].status == .committed)
+                #expect(lhs[keyPath: event]?.kind == rhs[keyPath: event]?.kind)
+                #expect(lhs[keyPath: event]?.change == rhs[keyPath: event]?.change)
+                return (lhs, rhs)
+            }
+
+            let bytes = Data("# Fixture\n\nTest content.".utf8)
+            let grpcStrategy = try await stage(bytes, using: grpc)
+            let legacyStrategy = try await stage(bytes, using: legacy)
+            let (strategy, legacyStrategyReply) = try await compare(.saveWikiStrategy,
+                DaemonSaveWikiStrategyRequest(name: "Fixture", instructions: grpcStrategy, expectedRevision: nil),
+                DaemonSaveWikiStrategyRequest(name: "Fixture", instructions: legacyStrategy, expectedRevision: nil),
+                as: DaemonSaveWikiStrategyReply.self, outcome: \.outcome, event: \.event)
+            guard case .saved(let revision, let snapshot) = strategy.result,
+                  case .saved(let legacyRevision, let legacySnapshot) = legacyStrategyReply.result else {
+                Issue.record("Expected both strategy saves to advance the revision")
+                return
+            }
+            #expect(revision == legacyRevision)
+            #expect(snapshot?.name == legacySnapshot?.name)
+            #expect(snapshot?.instructions == legacySnapshot?.instructions)
+            #expect(snapshot?.revision == legacySnapshot?.revision)
+
+            let grpcIndex = try await stage(bytes, using: grpc)
+            let legacyIndex = try await stage(bytes, using: legacy)
+            _ = try await compare(.updateWikiIndex, DaemonUpdateWikiIndexRequest(body: grpcIndex),
+                                  DaemonUpdateWikiIndexRequest(body: legacyIndex),
+                                  as: DaemonUpdateWikiIndexReply.self, outcome: \.outcome, event: \.event)
+
+            let create = DaemonCreatePageRequest(title: "Fixture page", body: nil, createdBy: nil, provenance: [])
+            let (page, legacyPage) = try await compare(.createPage, create, create,
+                as: DaemonCreatePageReply.self, outcome: \.outcome, event: \.event)
+            #expect(page.page.title == legacyPage.page.title)
+            #expect(page.bodyByteCount == legacyPage.bodyByteCount)
+            #expect(page.event?.id == page.page.id)
+            #expect(legacyPage.event?.id == legacyPage.page.id)
+
+            let update = DaemonUpdatePageRequest(id: page.page.id, title: "Updated", body: nil, lastEditedBy: nil, provenance: [])
+            let legacyUpdate = DaemonUpdatePageRequest(id: legacyPage.page.id, title: update.title, body: nil, lastEditedBy: nil, provenance: [])
+            let (updated, legacyUpdated) = try await compare(.updatePage, update, legacyUpdate,
+                as: DaemonUpdatePageReply.self, outcome: \.outcome, event: \.event)
+            #expect(updated.event?.id == page.page.id)
+            #expect(legacyUpdated.event?.id == legacyPage.page.id)
+
+            do {
+                _ = try await grpc(.updatePage, JSONEncoder().encode(update), nil)
+                Issue.record("Unstamped blob write succeeded")
+            } catch let failure as AppDaemonFailure {
+                #expect(failure.code == .storeUnexpected)
+            }
+            do {
+                let stamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
+                _ = try await grpc(.getWikiIndex, Data(), stamp)
+                Issue.record("Stamped blob read succeeded")
+            } catch let failure as AppDaemonFailure {
+                #expect(failure.code == .invalidRequest)
+                #expect(failure.message == "Blob reads cannot carry a mutation stamp")
+            }
+        }
     }
 
     @Test func readRepliesMatchLegacyExporter() async throws {

@@ -52,7 +52,7 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
         case .list:
             payload = try await Self.sendList(session, operation: operation, wikiID: store.wikiID, payload: store.payload)
         case .blob:
-            payload = try await Self.sendBlob(session, operation: operation, wikiID: store.wikiID, payload: store.payload)
+            payload = try await Self.sendBlob(session, operation: operation, store: store)
         case .mutationPending:
             // Recovery must use the same payload digest as the daemon before submission is enabled.
             throw AppDaemonFailure(code: .capabilityMismatch,
@@ -378,6 +378,22 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
         default:
             throw AppDaemonFailure(code: .capabilityMismatch,
                                    message: "Store operation is not mapped to StoreSmall: \(operation.rawValue)")
+        }
+    }
+
+    /// The wire form of a caller's mutation stamp. The request ID must be a
+    /// canonical ULID, which is what the daemon's admission ledger keys on.
+    static func mutationWireStamp(for stamp: DaemonMutationStamp) throws -> AppDaemonMutationStamp {
+        let requestIDLength = 26
+        let crockfordAlphabet: Set<UInt8> = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ".utf8)
+        let bytes = Data(stamp.requestID.utf8)
+        guard bytes.count == requestIDLength, let first = bytes.first, first <= UInt8(ascii: "7"),
+              bytes.allSatisfy(crockfordAlphabet.contains) else {
+            throw AppDaemonFailure(code: .invalidRequest, message: "Invalid mutation stamp request ID")
+        }
+        return .with {
+            $0.requestID = bytes
+            $0.expectedEpoch = stamp.expectedEpoch
         }
     }
 

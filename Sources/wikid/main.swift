@@ -1686,13 +1686,13 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     // the executor DTO needs the full handle (byte count +
                     // digest), and a session can never materialize another
                     // session's staged bytes.
-                    let (operation, payload) = try GRPCStoreMapping.blobRequest(from: arm) { refID in
+                    let (operation, stamp, payload) = try GRPCStoreMapping.blobRequest(from: arm) { refID in
                         try daemon.storeCommandExecutor().payloadStaging.resolve(
                             id: String(decoding: refID, as: UTF8.self),
                             connectionID: session.connectionID)
                     }
                     let resultJSON = try await grpcStoreResult(
-                        daemon, session: session, wikiID: wikiID, operation: operation, payload: payload)
+                        daemon, session: session, wikiID: wikiID, operation: operation, stamp: stamp, payload: payload)
                     let replyArm = try GRPCStoreMapping.blobReply(
                         operation: operation, resultJSON: resultJSON)
                     return AppDaemonStoreBlobReply.with {

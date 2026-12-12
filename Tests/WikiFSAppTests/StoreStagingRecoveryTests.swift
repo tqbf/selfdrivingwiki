@@ -176,19 +176,22 @@ struct StoreStagingRecoveryTests {
         #expect(legacy.expiresAt > Date())
 
         let filename = "staged.txt"
+        let grpcStamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: grpc.daemon.daemonEpoch)
         let request = AppDaemonAddSourceRequest.with {
+            $0.stamp.requestID = Data(grpcStamp.requestID.utf8)
+            $0.stamp.expectedEpoch = grpcStamp.expectedEpoch
             $0.filename = filename
             $0.data = committed.handle
             $0.detectionHints.filenameExtension = "txt"
             $0.role = .primary
         }
-        let (operation, payload) = try GRPCStoreMapping.blobRequest(from: .addSource(request)) { ref in
+        let (operation, stamp, payload) = try GRPCStoreMapping.blobRequest(from: .addSource(request)) { ref in
             try grpc.daemon.storeCommandExecutor().payloadStaging.resolve(
                 id: String(decoding: ref, as: UTF8.self), connectionID: grpc.owner)
         }
         #expect(operation == DaemonStoreOperation.addSource.rawValue)
-        let grpcStamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: grpc.daemon.daemonEpoch)
-        let grpcResult = try await grpc.result(.addSource, payload, stamp: grpcStamp)
+        #expect(stamp == grpcStamp)
+        let grpcResult = try await grpc.result(.addSource, payload, stamp: stamp)
         guard case .addSource(let added) = try GRPCStoreMapping.blobReply(operation: operation, resultJSON: grpcResult) else {
             Issue.record("Expected addSource reply")
             return

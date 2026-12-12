@@ -10,14 +10,115 @@ extension GRPCStoreTransport {
         .init(code: .storeUnexpected, message: "Invalid StoreBlob reply")
     }
 
+    /// The write arm with the caller's stamp set on its operation message.
+    /// Each blob write message carries its own stamp field. A blob read has
+    /// no stamp field, so a stamp on a read is a client bug and fails here.
+    private static func stampedBlobArm(
+        _ arm: AppDaemonStoreBlobRequest.OneOf_Operation, stamp: AppDaemonMutationStamp
+    ) throws -> AppDaemonStoreBlobRequest.OneOf_Operation {
+        switch arm {
+        case .addSnapshotImage(var request):
+            request.stamp = stamp
+            return .addSnapshotImage(request)
+        case .addSource(var request):
+            request.stamp = stamp
+            return .addSource(request)
+        case .appendChatMessages(var request):
+            request.stamp = stamp
+            return .appendChatMessages(request)
+        case .appendChatTranscriptItems(var request):
+            request.stamp = stamp
+            return .appendChatTranscriptItems(request)
+        case .appendContentVersion(var request):
+            request.stamp = stamp
+            return .appendContentVersion(request)
+        case .appendDerivedMarkdown(var request):
+            request.stamp = stamp
+            return .appendDerivedMarkdown(request)
+        case .appendFetchMarkdown(var request):
+            request.stamp = stamp
+            return .appendFetchMarkdown(request)
+        case .appendHostSpeechTranscript(var request):
+            request.stamp = stamp
+            return .appendHostSpeechTranscript(request)
+        case .appendInstalledPackageMarkdown(var request):
+            request.stamp = stamp
+            return .appendInstalledPackageMarkdown(request)
+        case .appendPageVersion(var request):
+            request.stamp = stamp
+            return .appendPageVersion(request)
+        case .appendProcessedMarkdown(var request):
+            request.stamp = stamp
+            return .appendProcessedMarkdown(request)
+        case .appendUserProcessedMarkdown(var request):
+            request.stamp = stamp
+            return .appendUserProcessedMarkdown(request)
+        case .attachAcquiredBytes(var request):
+            request.stamp = stamp
+            return .attachAcquiredBytes(request)
+        case .checkpointStreamingMessage(var request):
+            request.stamp = stamp
+            return .checkpointStreamingMessage(request)
+        case .claimNextPersistedChatTurn(var request):
+            request.stamp = stamp
+            return .claimNextPersistedChatTurn(request)
+        case .createPage(var request):
+            request.stamp = stamp
+            return .createPage(request)
+        case .enqueuePersistedChatTurn(var request):
+            request.stamp = stamp
+            return .enqueuePersistedChatTurn(request)
+        case .finishPersistedChatTurn(var request):
+            request.stamp = stamp
+            return .finishPersistedChatTurn(request)
+        case .recordMarkdownExtraction(var request):
+            request.stamp = stamp
+            return .recordMarkdownExtraction(request)
+        case .saveWikiStrategy(var request):
+            request.stamp = stamp
+            return .saveWikiStrategy(request)
+        case .setWorkspaceIndexBody(var request):
+            request.stamp = stamp
+            return .setWorkspaceIndexBody(request)
+        case .storeChatChunks(var request):
+            request.stamp = stamp
+            return .storeChatChunks(request)
+        case .storePageChunks(var request):
+            request.stamp = stamp
+            return .storePageChunks(request)
+        case .storeSourceChunks(var request):
+            request.stamp = stamp
+            return .storeSourceChunks(request)
+        case .updatePage(var request):
+            request.stamp = stamp
+            return .updatePage(request)
+        case .updateWikiIndex(var request):
+            request.stamp = stamp
+            return .updateWikiIndex(request)
+        case .workspaceWritePage(var request):
+            request.stamp = stamp
+            return .workspaceWritePage(request)
+        case .getWikiIndex, .getWikiStrategy, .missingChatEmbeddingWork, .missingPageEmbeddingWork,
+             .missingSourceEmbeddingWork, .pageVersionBody, .processedMarkdownHead,
+             .processedMarkdownVersion, .sourceContent, .workspacePageBody:
+            throw AppDaemonFailure(code: .invalidRequest, message: "Blob reads cannot carry a mutation stamp")
+        }
+    }
+
     static func sendBlob(_ session: AppDaemonSessionClient, operation: DaemonStoreOperation,
-                         wikiID: String, payload: Data?) async throws -> Data {
+                         store: DaemonStoreRequest) async throws -> Data {
+        let wikiID = store.wikiID
+        let payload = store.payload
+        // A write sends the caller's stamp. A request without a stamp is sent
+        // unstamped, and the daemon rejects an unstamped write.
+        let wireStamp = try store.stamp.map(Self.mutationWireStamp(for:))
         func decode<T: Decodable>(_ type: T.Type) throws -> T {
             do { return try JSONDecoder().decode(type, from: payload ?? Data("{}".utf8)) }
             catch { throw AppDaemonFailure(code: .invalidRequest, message: "Invalid request for \(operation.rawValue)") }
         }
         func call(_ arm: AppDaemonStoreBlobRequest.OneOf_Operation) async throws -> AppDaemonStoreBlobReply.OneOf_Operation {
-            let reply = try await session.storeBlob(.with { $0.wikiID.value = wikiID; $0.operation = arm })
+            let requestArm = try wireStamp.map { try stampedBlobArm(arm, stamp: $0) } ?? arm
+            let reply = try await session.storeBlob(.with { $0.wikiID.value = wikiID; $0.operation = requestArm })
             guard reply.hasWikiID, reply.wikiID.value == wikiID, let result = reply.operation else { throw blobFailure }
             return result
         }

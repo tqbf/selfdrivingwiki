@@ -15,15 +15,11 @@ extension GRPCStoreTransport {
         guard store.operation == operation.rawValue, !store.wikiID.isEmpty, let stamp = store.stamp else {
             throw mutationInvalidRequest
         }
-        let bytes = Data(stamp.requestID.utf8)
-        let alphabet = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ".utf8)
-        guard bytes.count == 26, let first = bytes.first, first <= UInt8(ascii: "7"),
-              bytes.allSatisfy(alphabet.contains) else { throw mutationInvalidRequest }
+        let wireStamp = try mutationWireStamp(for: stamp)
         let arm = try mutationRequest(operation, payload: store.payload)
         let reply = try await session.storeMutation(.with {
             $0.wikiID.value = store.wikiID
-            $0.stamp.requestID = bytes
-            $0.stamp.expectedEpoch = stamp.expectedEpoch
+            $0.stamp = wireStamp
             $0.operation = arm
         })
         // StoreMutationReply has no wiki ID. The unary call scopes the reply
