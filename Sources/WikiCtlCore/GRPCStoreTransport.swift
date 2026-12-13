@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import Synchronization
 import WikiDaemonContract
 import WikiDaemonGRPC
 import WikiDaemonGRPCContract
@@ -7,7 +8,21 @@ import WikiFSTypes
 
 /// Store requests that exchange staging handles must share one admitted session.
 public struct GRPCStoreTransport: RemoteWikiStoreTransport {
+    private struct UploadID: Hashable, Sendable {
+        let rawValue: String
+    }
+
+    /// Byte totals for uploads in progress. The chunk acknowledgment is empty
+    /// on the wire, so the legacy progress fields are reconstructed from the
+    /// ordered chunks sent through this transport. An upload that is
+    /// abandoned without a failure keeps its total until the transport goes
+    /// away.
+    private final class UploadProgress: Sendable {
+        let byteCounts = Mutex<[UploadID: Int]>([:])
+    }
+
     private let session: AppDaemonSessionClient
+    private let uploadProgress = UploadProgress()
 
     public init(session: AppDaemonSessionClient) {
         self.session = session
@@ -38,13 +53,25 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
     }
 
     public func send(_ request: DaemonDomainRequest, sinkRegistrationID: UUID?) async throws -> DaemonDomainReply {
+        let reply: DaemonStoreReply
+        do {
+            let result = try await sendResult(request)
+            reply = DaemonStoreReply(result: result, error: nil)
+        } catch let failure as AppDaemonFailure where !failure.isTransportFailure {
+            reply = DaemonStoreReply(result: nil, error: failure.storeError)
+        }
+        return .init(version: request.version, requestID: request.requestID, family: request.family,
+                     operation: request.operation, payload: try DaemonStoreWire.encode(reply))
+    }
+
+    private func sendResult(_ request: DaemonDomainRequest) async throws -> Data {
         guard request.family == .store, let envelope = request.payload,
               let operation = DaemonStoreOperation(rawValue: request.operation) else {
             throw Self.invalidRequest
         }
         let store = try Self.decode(DaemonStoreRequest.self, envelope)
         guard store.operation == request.operation else { throw Self.invalidRequest }
-        let payload: Data?
+        let payload: Data
         switch Self.route(for: operation) {
         case .dedicated:
             payload = try await sendDedicated(operation, store: store)
@@ -60,8 +87,7 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
             throw AppDaemonFailure(code: .capabilityMismatch,
                                    message: "Store operation is not mapped to gRPC: \(operation.rawValue)")
         }
-        return .init(version: request.version, requestID: request.requestID, family: request.family,
-                     operation: request.operation, payload: payload)
+        return payload
     }
 
     /// Returns the snapshot and the positions needed to begin writes and subscriptions.
@@ -76,8 +102,8 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
         return (try GRPCStoreMapping.storeSessionBootstrap(from: reply), reply.daemonEpoch, cursor)
     }
 
-    private func sendDedicated(_ operation: DaemonStoreOperation, store: DaemonStoreRequest) async throws -> Data? {
-        let payload: Data?
+    private func sendDedicated(_ operation: DaemonStoreOperation, store: DaemonStoreRequest) async throws -> Data {
+        let payload: Data
         switch operation {
         case .sessionBootstrap:
             let bootstrap = try await sessionBootstrap(wikiID: WikiID(rawValue: store.wikiID))
@@ -326,15 +352,29 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
             let input = try Self.decode(DaemonPayloadChunkRequest.self, store.payload)
             let digest = try Self.digest(input.runningSHA256Hex)
             let index = try Self.unsigned(input.orderIndex)
-            _ = try await session.appendPayloadChunk(.with {
-                $0.uploadID = Data(input.uploadID.utf8)
-                $0.chunkIndex = index
-                $0.chunk = input.bytes
-                $0.runningSha256 = digest
-            })
-            payload = nil
+            do {
+                _ = try await session.appendPayloadChunk(.with {
+                    $0.uploadID = Data(input.uploadID.utf8)
+                    $0.chunkIndex = index
+                    $0.chunk = input.bytes
+                    $0.runningSha256 = digest
+                })
+            } catch {
+                forgetUpload(input.uploadID)
+                throw error
+            }
+            // The gRPC acknowledgment is empty. Reconstruct legacy progress
+            // from the ordered chunks acknowledged on this upload.
+            let receivedBytes = uploadProgress.byteCounts.withLock { counts in
+                counts[UploadID(rawValue: input.uploadID), default: 0] += input.bytes.count
+                return counts[UploadID(rawValue: input.uploadID), default: 0]
+            }
+            payload = try JSONEncoder().encode(DaemonPayloadChunkReply(
+                receivedChunkCount: input.orderIndex + 1, receivedByteCount: receivedBytes))
         case .payloadCommit:
             let input = try Self.decode(DaemonPayloadCommitRequest.self, store.payload)
+            // A commit ends its upload, whether it succeeds or fails.
+            defer { forgetUpload(input.uploadID) }
             let output = try await session.commitPayloadUpload(.with { $0.uploadID = Data(input.uploadID.utf8) })
             guard output.hasHandle, output.hasExpiresAt, output.sha256.count == 32,
                   let size = Int(exactly: output.size) else { throw Self.invalidReply }
@@ -405,6 +445,13 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
         default:
             throw AppDaemonFailure(code: .capabilityMismatch,
                                    message: "Store operation is not mapped to StoreSmall: \(operation.rawValue)")
+        }
+    }
+
+    /// Ends the byte accounting for one upload.
+    private func forgetUpload(_ rawValue: String) {
+        uploadProgress.byteCounts.withLock { counts in
+            counts[UploadID(rawValue: rawValue)] = nil
         }
     }
 

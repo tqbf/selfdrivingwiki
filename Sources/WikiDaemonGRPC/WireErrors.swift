@@ -185,17 +185,21 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
     /// The daemon instance that produced the failure (server-side fill;
     /// client-side copy from decoded details when present).
     public let daemonInstanceID: String?
+    /// True when no recognized typed details were available in the RPC status.
+    public let isTransportFailure: Bool
 
     public init(
         code: Code, message: String, retryable: Bool? = nil,
         context: AppDaemonWorkloadErrorContext? = nil,
-        daemonInstanceID: String? = nil
+        daemonInstanceID: String? = nil,
+        isTransportFailure: Bool = false
     ) {
         self.code = code
         self.message = message
         self.retryable = retryable ?? code.isRetryable
         self.context = context
         self.daemonInstanceID = daemonInstanceID
+        self.isTransportFailure = isTransportFailure
     }
 
     /// Typed conversion from the store executor's error contract. Associated
@@ -246,6 +250,97 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
             self.init(code: .unavailable, message: "daemon unavailable")
         case .outcomeUnknown(let reason):
             self.init(code: .outcomeUnknown, message: "mutation outcome unknown", context: Self.diagnosticContext(.outcomeUnknown, reason))
+        }
+    }
+
+    /// Workload codes recover their values from typed context. Availability codes
+    /// map to daemonUnavailable; contract codes map to unexpected with the message.
+    public var storeError: DaemonStoreError {
+        let invalidContext = DaemonStoreError.unexpected("Invalid store error context for \(code)")
+        switch code {
+        case .unavailable, .deadlineExceeded, .resourceExhausted, .unauthenticated:
+            return .daemonUnavailable(message)
+        case .invalidRequest, .capabilityMismatch, .resyncRequired, .wikiNotFound,
+             .queueOwnershipTransition, .operationFailed, .invalidEnvelope:
+            return .unexpected(message)
+        case .storeOpenFailed:
+            guard case .open(let detail) = context?.context else { return invalidContext }
+            return .open(detail.diagnostic)
+        case .storeSqlite:
+            guard case .sqlite(let detail) = context?.context else { return invalidContext }
+            return .sqlite(code: detail.code, message: detail.diagnostic)
+        case .pageNotFound:
+            guard case .page(let detail) = context?.context else { return invalidContext }
+            return .notFound(detail.value)
+        case .chatNotFound:
+            guard case .chat(let detail) = context?.context else { return invalidContext }
+            return .chatNotFound(detail.value)
+        case .sourceNotFound:
+            guard case .source(let detail) = context?.context else { return invalidContext }
+            return .sourceNotFound(detail.value)
+        case .sourceVersionNotFound:
+            guard case .sourceVersion(let detail) = context?.context else { return invalidContext }
+            return .sourceVersionNotFound(detail.value)
+        case .sourceMarkdownVersionNotFound:
+            guard case .sourceMarkdownVersion(let detail) = context?.context else { return invalidContext }
+            return .sourceMarkdownVersionNotFound(detail.value)
+        case .noProcessedMarkdown:
+            guard case .noProcessedMarkdownSource(let detail) = context?.context else { return invalidContext }
+            return .noProcessedMarkdown(detail.value)
+        case .deletionRestricted:
+            guard case .deletionBlockers(let detail) = context?.context,
+                  !detail.blockers.isEmpty else { return invalidContext }
+            let blockers = detail.blockers.map { blocker in
+                DaemonProvenanceDeletionBlocker(sourceID: blocker.sourceID,
+                    pageVersionID: blocker.pageVersionID, pageID: blocker.pageID)
+            }
+            return .deletionRestricted(.init(ordered: blockers))
+        case .invalidBookmarkRow:
+            guard case .invalidBookmarkRow(let detail) = context?.context else { return invalidContext }
+            return .invalidBookmarkRow(id: detail.id, reason: detail.reason)
+        case .invalidRendererEventID:
+            guard case .invalidRendererEventID(let detail) = context?.context else { return invalidContext }
+            return .invalidRendererEventID(detail.value)
+        case .storeUnexpected:
+            guard case .unexpected(let detail) = context?.context else { return invalidContext }
+            return .unexpected(detail.diagnostic)
+        case .duplicateContent, .duplicateURL:
+            guard case .duplicateSource(let detail) = context?.context,
+                  let byteSize = Int(exactly: detail.byteSize) else { return invalidContext }
+            // ErrorDetails carries only the identifying subset of a source summary.
+            let unknownDate = Date(timeIntervalSince1970: 0)
+            let source = DaemonSourceSummary(id: detail.id, filename: detail.filename, ext: detail.ext,
+                mimeType: detail.hasMimeType ? detail.mimeType : nil, byteSize: byteSize,
+                createdAt: unknownDate, updatedAt: unknownDate, version: 0, role: "primary")
+            return code == .duplicateContent ? .duplicateContent(source) : .duplicateURL(source)
+        case .pageConflict:
+            guard case .pageConflict(let detail) = context?.context else { return invalidContext }
+            return .pageConflict(.init(pageID: detail.pageID, expectedVersionID: detail.expectedVersionID,
+                actualVersionID: detail.hasActualVersionID ? detail.actualVersionID : nil))
+        case .pageCreateConflict:
+            guard case .pageCreateConflict(let detail) = context?.context else { return invalidContext }
+            return .pageCreateConflict(.init(pageID: detail.pageID, title: detail.title,
+                actualVersionID: detail.hasActualVersionID ? detail.actualVersionID : nil))
+        case .pageExpectedTargetMissing:
+            guard case .pageExpectedTargetMissing(let detail) = context?.context else { return invalidContext }
+            return .pageExpectedTargetMissing(.init(pageID: detail.hasPageID ? detail.pageID : nil,
+                expectedHeadVersionID: detail.expectedHeadVersionID, title: detail.title))
+        case .strategyRevisionConflict:
+            guard case .strategyRevisionConflict(let detail) = context?.context else { return invalidContext }
+            return .strategyRevisionConflict(.init(
+                expectedRevision: detail.hasExpectedRevision ? detail.expectedRevision : nil,
+                currentRevision: detail.hasCurrentRevision ? detail.currentRevision : nil,
+                currentStrategy: nil))
+        case .sourceMarkdownConflict:
+            guard case .sourceMarkdownConflict(let detail) = context?.context else { return invalidContext }
+            return .sourceMarkdownConflict(.init(sourceID: detail.sourceID, expectedHead: detail.expectedHead,
+                currentHead: detail.hasCurrentHead ? detail.currentHead : nil))
+        case .storeEpochMismatch:
+            guard case .epochMismatch(let detail) = context?.context else { return invalidContext }
+            return .epochMismatch(expectedEpoch: detail.expectedEpoch, actualEpoch: detail.actualEpoch)
+        case .outcomeUnknown:
+            guard case .outcomeUnknown(let detail) = context?.context else { return invalidContext }
+            return .outcomeUnknown(detail.diagnostic)
         }
     }
 
@@ -434,7 +529,8 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
                 }
             }
         }
-        return AppDaemonFailure(code: Self.fallbackCode(for: rpcError.code), message: rpcError.message)
+        return AppDaemonFailure(code: Self.fallbackCode(for: rpcError.code),
+                                message: rpcError.message, isTransportFailure: true)
     }
 
     private static func contextIsValid(
