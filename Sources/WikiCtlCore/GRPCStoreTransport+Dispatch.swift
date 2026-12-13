@@ -19,7 +19,7 @@ extension GRPCStoreTransport {
              .pageHeadVersionID, .resolveChatByTitle, .resolveSourceByName, .resolveTitleToID,
              .activeContentVersion, .initialContentVersion, .sourceVersion, .pageHeadSources,
              .pageVersionSources, .upgradeSearchIndex, .resolveOutcome, .payloadBegin,
-             .payloadChunk, .payloadCommit, .payloadRead, .sessionBootstrap:
+             .payloadChunk, .payloadCommit, .payloadRead, .sessionBootstrap, .getPage, .upsertPage:
             return .dedicated
         case .activeExtractionProvenance, .chatUsageSummary, .getChat, .getWikiStrategyState,
              .pageOKFMetadata, .pageOrigin, .rendererInputByteCount, .rendererSourcePreference,
@@ -62,7 +62,7 @@ extension GRPCStoreTransport {
              .updateChatModelOverride, .updateMessageSummary, .updatePersistedChatTurnUsage,
              .workspaceMerge, .workspaceRefresh, .workspaceResolveConflict, .workspaceRetryMerge:
             return .mutation
-        case .getPage, .upsertPage, .sinkHandshake:
+        case .sinkHandshake:
             return .notMapped
         }
     }

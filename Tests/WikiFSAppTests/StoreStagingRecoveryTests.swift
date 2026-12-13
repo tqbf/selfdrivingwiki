@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import GRPCCore
 import SwiftProtobuf
+import Synchronization
 import Testing
 @testable import WikiCtlCore
 import WikiDaemonContract
@@ -13,6 +14,23 @@ import WikiFSCore
 
 @Suite(.serialized, .timeLimit(.minutes(3)))
 struct StoreStagingRecoveryTests {
+    @Test func consumedHandleRetainsOnlyMetadataUntilExpiry() throws {
+        let now = Date()
+        let elapsed = Synchronization.Mutex<TimeInterval>(0)
+        let staging = DaemonPayloadStagingStore(clock: {
+            now.addingTimeInterval(elapsed.withLock { $0 })
+        })
+        let owner = "fixture-owner"
+        let bytes = Data("single use".utf8)
+        let handle = staging.commitCompleteBytes(bytes, connectionID: owner)
+        #expect(try staging.consume(matching: handle) == bytes)
+        #expect(try staging.resolve(id: handle.id, connectionID: owner) == handle)
+        #expect(throws: DaemonStoreError.self) { try staging.consume(matching: handle) }
+        #expect(throws: DaemonStoreError.self) { try staging.resolve(id: handle.id, connectionID: "other") }
+        elapsed.withLock { $0 = DaemonStoreLimits.committedHandleTTLSeconds }
+        #expect(throws: DaemonStoreError.self) { try staging.resolve(id: handle.id, connectionID: owner) }
+    }
+
     private struct Fixture {
         let directory: URL
         let daemon: WikiDaemon

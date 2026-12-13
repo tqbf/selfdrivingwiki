@@ -30,16 +30,23 @@ struct GRPCStoreDispatchTests {
             hub.closeAll()
         }
         try listener.start()
-        defer { Task.detached { await listener.stop() } }
-        try await listener.waitUntilServing(timeout: .seconds(10))
-        let offer = try #require(sessions.admissionOffer(
-            socketPath: listener.socketPath, connectionID: UUID().uuidString))
-        let client = try AppDaemonSessionClient(admission: AppDaemonAdmission(
-            socketPath: offer.socketPath, bootstrapCredentialHex: offer.bootstrapCredentialHex,
-            daemonInstanceID: offer.daemonInstanceID, expiresAt: offer.expiresAt))
-        defer { client.close() }
-        try await client.bootstrap()
-        try await run(GRPCStoreTransport(session: client))
+        // Stop the listener on every exit path, before the test removes its
+        // fixture directory.
+        do {
+            try await listener.waitUntilServing(timeout: .seconds(10))
+            let offer = try #require(sessions.admissionOffer(
+                socketPath: listener.socketPath, connectionID: UUID().uuidString))
+            let client = try AppDaemonSessionClient(admission: AppDaemonAdmission(
+                socketPath: offer.socketPath, bootstrapCredentialHex: offer.bootstrapCredentialHex,
+                daemonInstanceID: offer.daemonInstanceID, expiresAt: offer.expiresAt))
+            defer { client.close() }
+            try await client.bootstrap()
+            try await run(GRPCStoreTransport(session: client))
+        } catch {
+            await listener.stop()
+            throw error
+        }
+        await listener.stop()
     }
 
     private func makeDirectory() throws -> URL {
@@ -368,6 +375,152 @@ struct GRPCStoreDispatchTests {
             try await compareFailure(.saveWikiStrategy, payload: directSave, legacyPayload: legacySave, stamp: stamp(), expected:
                 .strategyRevisionConflict(.init(expectedRevision: wrongRevision.rawValue,
                                                 currentRevision: nil, currentStrategy: nil)))
+        }
+    }
+
+    @Test func pageReadsMatchLegacyExporter() async throws {
+        let directory = try makeDirectory()
+        defer { remove(directory) }
+        let daemon = WikiDaemon(containerDirectory: directory)
+        let wiki = try createWiki(daemon)
+        let exporter = WikiDaemonExporter(daemon: daemon)
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+            let encoder = JSONEncoder()
+            let decoder = JSONDecoder()
+            let remote = RemoteWikiStore(transport: transport, wikiID: wiki)
+            let missingPageID = ULID.generate()
+            let missingRead = try encoder.encode(DaemonGetPageRequest(id: missingPageID))
+            let missing = try await send(.getPage, payload: missingRead, wiki: wiki, transport: transport)
+            let legacyMissing = try await legacyReply(.getPage, payload: missingRead, wiki: wiki, exporter: exporter)
+            #expect(missing.error == legacyMissing.error)
+            #expect(missing.error == .notFound(missingPageID))
+            #expect(missing.result == nil)
+            do {
+                _ = try await remote.sendStore(.getPage, payload: missingRead)
+                Issue.record("Missing page read succeeded")
+            } catch WikiStoreError.notFound(let missingID) {
+                #expect(missingID == PageID(rawValue: missingPageID))
+            }
+
+            func compareList() async throws -> [DaemonPageSummary] {
+                let list = try encoder.encode(DaemonListPagesRequest(sortBy: .newestFirst))
+                let grpc = try await send(.listPages, payload: list, wiki: wiki, transport: transport)
+                let legacy = try await legacyReply(.listPages, payload: list, wiki: wiki, exporter: exporter)
+                #expect(grpc.error == legacy.error)
+                let grpcList = try decoder.decode(DaemonListPagesReply.self, from: #require(grpc.result))
+                let legacyList = try decoder.decode(DaemonListPagesReply.self, from: #require(legacy.result))
+                #expect(grpcList.pages == legacyList.pages)
+                #expect(grpcList.cursor.pageToken == legacyList.cursor.pageToken)
+                #expect(grpcList.cursor.nextAvailable == legacyList.cursor.nextAvailable)
+                return grpcList.pages
+            }
+            let initialPages = try await compareList()
+            let body = Data("A body with café and 日本語.".utf8)
+            let handle = try await stage(body) { operation, payload, stamp in
+                try await remote.sendStore(operation, payload: payload, stamp: stamp)
+            }
+            let write = try encoder.encode(DaemonUpsertPageRequest(
+                pageID: nil, title: "Page fixture", rawBody: handle,
+                expectation: .expectedAbsence, author: "Fixture author", provenance: []))
+            let stamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
+            let created = try await remote.sendStore(.upsertPage, payload: write, stamp: stamp)
+            let outcome = try decoder.decode(DaemonUpsertPageReply.self, from: created)
+            let pageID = outcome.result.id
+            #expect(outcome.result.didCreate)
+            #expect(outcome.outcome.stamp.requestID == stamp.requestID)
+            let listedPages = try await compareList()
+            #expect(Set(listedPages.map(\.id)) == Set(initialPages.map(\.id)).union([pageID]))
+            let read = try encoder.encode(DaemonGetPageRequest(id: pageID))
+
+            let grpc = try await send(.getPage, payload: read, wiki: wiki, transport: transport)
+            let legacy = try await legacyReply(.getPage, payload: read, wiki: wiki, exporter: exporter)
+            #expect(grpc.error == legacy.error)
+            let grpcPage = try decoder.decode(DaemonGetPageReply.self, from: #require(grpc.result))
+            let legacyPage = try decoder.decode(DaemonGetPageReply.self, from: #require(legacy.result))
+            #expect(grpcPage.page == legacyPage.page)
+            #expect(grpcPage.bodyByteCount == legacyPage.bodyByteCount)
+            #expect(grpcPage.body.declaredByteCount == legacyPage.body.declaredByteCount)
+            #expect(grpcPage.body.sha256Hex == legacyPage.body.sha256Hex)
+            let appResult = try await remote.sendStore(.getPage, payload: read)
+            #expect(try decoder.decode(DaemonGetPageReply.self, from: appResult).page == legacyPage.page)
+
+            let grpcRead = try encoder.encode(DaemonPayloadReadRequest(handleID: grpcPage.body.id, chunkIndex: 0))
+            let legacyRead = try encoder.encode(DaemonPayloadReadRequest(handleID: legacyPage.body.id, chunkIndex: 0))
+            let grpcChunk = try await send(.payloadRead, payload: grpcRead, wiki: wiki, transport: transport)
+            let legacyChunk = try await legacyReply(.payloadRead, payload: legacyRead, wiki: wiki, exporter: exporter)
+            #expect(grpcChunk.error == legacyChunk.error)
+            let grpcBytes = try decoder.decode(DaemonPayloadReadReply.self, from: #require(grpcChunk.result)).bytes
+            let legacyBytes = try decoder.decode(DaemonPayloadReadReply.self, from: #require(legacyChunk.result)).bytes
+            #expect(grpcBytes == legacyBytes)
+            #expect(grpcBytes == body)
+
+            let indexHandle = try await stage(body) { operation, payload, stamp in
+                try await remote.sendStore(operation, payload: payload, stamp: stamp)
+            }
+            let indexWrite = try encoder.encode(DaemonUpdateWikiIndexRequest(body: indexHandle))
+            let indexStamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
+            let index = try await send(.updateWikiIndex, payload: indexWrite, wiki: wiki, transport: transport, stamp: indexStamp)
+            let indexReplay = try await send(.updateWikiIndex, payload: indexWrite, wiki: wiki, transport: transport, stamp: indexStamp)
+            #expect(indexReplay.error == nil)
+            let indexResult = try #require(index.result)
+            #expect(indexReplay.result == indexResult)
+
+            let headRequest = try encoder.encode(DaemonPageHeadVersionIDRequest(pageID: pageID))
+            func head() async throws -> String {
+                let reply = try await send(.pageHeadVersionID, payload: headRequest, wiki: wiki, transport: transport)
+                let result = try #require(reply.result)
+                let decoded = try decoder.decode(DaemonPageHeadVersionIDReply.self, from: result)
+                return try #require(decoded.versionID)
+            }
+            let originalHead = try await head()
+            let updatedBody = try await stage(Data("Updated body".utf8)) { operation, payload, stamp in
+                try await remote.sendStore(operation, payload: payload, stamp: stamp)
+            }
+            let sourceRequest = DaemonAddBytelessSourceRequest(
+                filename: "reference.md", mimeType: "text/markdown",
+                provenance: .init(agentName: "test", agentKind: "software", agentVersion: "1",
+                    activityKind: "fetch", plan: "https://example.test/reference",
+                    externalRef: "https://example.test/reference", externalIdentity: "reference"), role: .primary)
+            let sourceStamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
+            let source = try await legacyReply(.addBytelessSource, payload: encoder.encode(sourceRequest),
+                wiki: wiki, exporter: exporter, stamp: sourceStamp)
+            let sourceID = try decoder.decode(DaemonAddBytelessSourceReply.self, from: #require(source.result)).source.id
+            let provenance = DaemonPageVersionSourceInput(sourceID: sourceID, role: .supporting)
+            let update = try encoder.encode(DaemonUpsertPageRequest(
+                pageID: pageID, title: "Page fixture", rawBody: updatedBody,
+                expectation: .expectedHead(versionID: originalHead), author: "Fixture editor", provenance: [provenance]))
+            let unstamped = try await send(.upsertPage, payload: update, wiki: wiki, transport: transport)
+            #expect(unstamped.error == AppDaemonFailure(code: .invalidRequest, message: "UpsertPage requires a mutation stamp").storeError)
+            let updateStamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
+            let updated = try await send(.upsertPage, payload: update, wiki: wiki, transport: transport, stamp: updateStamp)
+            let updateResult = try #require(updated.result)
+            let updateDTO = try decoder.decode(DaemonUpsertPageReply.self, from: updateResult)
+            #expect(updateDTO.result == .init(id: pageID, didCreate: false))
+            #expect(updateDTO.outcome.stamp.requestID == updateStamp.requestID)
+            let replay = try await send(.upsertPage, payload: update, wiki: wiki, transport: transport, stamp: updateStamp)
+            #expect(replay.error == updated.error)
+            #expect(replay.result == updateResult)
+            let provenanceRead = try encoder.encode(DaemonPageHeadSourcesRequest(pageID: pageID))
+            let grpcSources = try await send(.pageHeadSources, payload: provenanceRead, wiki: wiki, transport: transport)
+            let legacySources = try await legacyReply(.pageHeadSources, payload: provenanceRead, wiki: wiki, exporter: exporter)
+            #expect(grpcSources.error == legacySources.error)
+            let grpcProvenance = try decoder.decode(DaemonPageHeadSourcesReply.self, from: #require(grpcSources.result))
+            let legacyProvenance = try decoder.decode(DaemonPageHeadSourcesReply.self, from: #require(legacySources.result))
+            #expect(grpcProvenance == legacyProvenance)
+            let storedSource = try #require(grpcProvenance.sources.first)
+            #expect(grpcProvenance.sources.count == 1)
+            #expect(storedSource.sourceID == sourceID)
+            #expect(storedSource.role == .supporting)
+            let currentHead = try await head()
+            let staleWrite = try encoder.encode(DaemonUpsertPageRequest(
+                pageID: pageID, title: "Page fixture", rawBody: nil,
+                expectation: .expectedHead(versionID: originalHead), author: nil, provenance: []))
+            let staleStamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
+            let staleGRPC = try await send(.upsertPage, payload: staleWrite, wiki: wiki, transport: transport, stamp: staleStamp)
+            let staleLegacy = try await legacyReply(.upsertPage, payload: staleWrite, wiki: wiki, exporter: exporter, stamp: staleStamp)
+            #expect(staleGRPC.error == staleLegacy.error)
+            #expect(staleGRPC.error == .pageConflict(.init(
+                pageID: pageID, expectedVersionID: originalHead, actualVersionID: currentHead)))
         }
     }
 

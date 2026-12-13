@@ -12,7 +12,7 @@ struct GRPCStoreOperationRouteTests {
                 .pageHeadVersionID, .resolveChatByTitle, .resolveSourceByName, .resolveTitleToID,
                 .activeContentVersion, .initialContentVersion, .sourceVersion, .pageHeadSources,
                 .pageVersionSources, .upgradeSearchIndex, .resolveOutcome, .payloadBegin,
-                .payloadChunk, .payloadCommit, .payloadRead, .sessionBootstrap,
+                .payloadChunk, .payloadCommit, .payloadRead, .sessionBootstrap, .getPage, .upsertPage,
             ],
             .small: [
                 .activeExtractionProvenance, .chatUsageSummary, .getChat, .getWikiStrategyState,
@@ -59,7 +59,7 @@ struct GRPCStoreOperationRouteTests {
                 .updateChatModelOverride, .updateMessageSummary, .updatePersistedChatTurnUsage,
                 .workspaceMerge, .workspaceRefresh, .workspaceResolveConflict, .workspaceRetryMerge,
             ],
-            .notMapped: [.getPage, .upsertPage, .sinkHandshake],
+            .notMapped: [.sinkHandshake],
         ]
 
         let byRoute = Dictionary(grouping: DaemonStoreOperation.allCases) {

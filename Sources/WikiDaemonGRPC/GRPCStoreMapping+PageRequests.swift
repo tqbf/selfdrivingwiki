@@ -30,9 +30,12 @@ extension GRPCStoreMapping {
 
     public static func upsertPageRequest(
         _ request: AppDaemonUpsertPageRequest, requestID: String, epoch: UInt64,
+        resolveBody: (String) throws -> DaemonPayloadHandle,
         stageBody: (Data) throws -> DaemonPayloadHandle
     ) throws -> (wikiID: String, stamp: DaemonMutationStamp, payload: Data) {
         let wikiID = try stagingWikiID(request.wikiID, present: request.hasWikiID)
+        let requestID = request.hasStamp ? String(decoding: request.stamp.requestID, as: UTF8.self) : requestID
+        let epoch = request.hasStamp ? request.stamp.expectedEpoch : epoch
         guard isCanonicalMutationRequestID(wikiID), isCanonicalMutationRequestID(requestID) else {
             throw AppDaemonFailure(code: .invalidRequest, message: "Invalid upsert wiki or request ID")
         }
@@ -54,10 +57,20 @@ extension GRPCStoreMapping {
         guard String(data: request.body, encoding: .utf8) != nil else {
             throw AppDaemonFailure(code: .invalidRequest, message: "Page body must be UTF-8")
         }
-        let body = request.body.isEmpty ? nil : try stageBody(request.body)
+        let body: DaemonPayloadHandle?
+        if request.hasBodyHandle {
+            guard request.body.isEmpty,
+                  let handleID = String(data: request.bodyHandle.id, encoding: .utf8), !handleID.isEmpty else {
+                throw AppDaemonFailure(code: .invalidRequest, message: "Invalid or ambiguous page body handle")
+            }
+            body = try resolveBody(handleID)
+        } else {
+            body = request.body.isEmpty ? nil : try stageBody(request.body)
+        }
         let dto = DaemonUpsertPageRequest(
             pageID: target, title: request.title, rawBody: body, expectation: expectation,
-            author: request.author.isEmpty ? nil : request.author, provenance: [])
+            author: request.author.isEmpty ? nil : request.author,
+            provenance: try request.provenance.map(blobPageSource))
         return (wikiID, DaemonMutationStamp(requestID: requestID, expectedEpoch: epoch), try encodeLegacyRequest(dto))
     }
 

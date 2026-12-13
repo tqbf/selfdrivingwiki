@@ -261,6 +261,18 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
         try await unary(request) { try await stub.getChatSessionState(request: $0, options: $1) }
     }
 
+    public func getPage(_ request: AppDaemonGetPageRequest) async throws -> AppDaemonGetPageReply {
+        try await unary(request) { try await stub.getPage(request: $0, options: $1) }
+    }
+
+    public func listPages(_ request: AppDaemonListPagesRequest) async throws -> AppDaemonListPagesReply {
+        try await unary(request) { try await stub.listPages(request: $0, options: $1) }
+    }
+
+    public func upsertPage(_ request: AppDaemonUpsertPageRequest) async throws -> AppDaemonUpsertPageReply {
+        try await unary(request) { try await stub.upsertPage(request: $0, options: $1) }
+    }
+
     public func storeSmall(_ request: AppDaemonStoreSmallRequest) async throws -> AppDaemonStoreSmallReply {
         try await unary(request) { try await stub.storeSmall(request: $0, options: $1) }
     }

@@ -3307,7 +3307,7 @@ final class DaemonPayloadStagingStore: @unchecked Sendable {
 
     private struct Committed {
         let handle: DaemonPayloadHandle
-        let bytes: Data
+        var bytes: Data?
         let expiresAt: Date
         let connectionID: String?
     }
@@ -3497,13 +3497,13 @@ final class DaemonPayloadStagingStore: @unchecked Sendable {
         let now = clock()
         return try state.sync {
             sweepExpiredLocked(now: now)
-            guard let entry = committed[request.handleID] else {
+            guard let bytes = committed[request.handleID]?.bytes else {
                 throw DaemonStoreError.unexpected(
                     "payload handle not found or expired: "
                         + "\(request.handleID)")
             }
             let chunkCount = max(
-                1, (entry.bytes.count + DaemonStoreLimits.maxChunkBytes - 1)
+                1, (bytes.count + DaemonStoreLimits.maxChunkBytes - 1)
                     / DaemonStoreLimits.maxChunkBytes)
             guard request.chunkIndex >= 0, request.chunkIndex < chunkCount else {
                 throw DaemonStoreError.unexpected(
@@ -3512,10 +3512,10 @@ final class DaemonPayloadStagingStore: @unchecked Sendable {
             }
             let start = request.chunkIndex * DaemonStoreLimits.maxChunkBytes
             let end = min(
-                start + DaemonStoreLimits.maxChunkBytes, entry.bytes.count)
-            let slice = entry.bytes.subdata(in: start..<end)
+                start + DaemonStoreLimits.maxChunkBytes, bytes.count)
+            let slice = bytes.subdata(in: start..<end)
             return DaemonPayloadReadReply(
-                totalByteCount: entry.bytes.count,
+                totalByteCount: bytes.count,
                 chunkIndex: request.chunkIndex,
                 chunkCount: chunkCount,
                 bytes: slice,
@@ -3526,28 +3526,26 @@ final class DaemonPayloadStagingStore: @unchecked Sendable {
     // MARK: consume (upload materialization)
 
     /// One-consumption read for UPLOAD handles: verifies the caller's
-    /// declared byte count + SHA-256 against the stored bytes, then REMOVES
-    /// the entry so the same handle can never execute twice — the blob
-    /// family's materialization contract. Download handles (minted by
-    /// ``commitCompleteBytes``) may be consumed exactly once by `GetPage` as a
-    /// staged body read. Upload handles still flow through mutation consumption.
+    /// declared byte count and SHA-256, then discards the bytes so the handle
+    /// can never execute twice. The metadata remains available to mutation
+    /// retries until the original expiry or session cleanup.
     func consume(matching handle: DaemonPayloadHandle) throws -> Data {
         let now = clock()
         return try state.sync {
             sweepExpiredLocked(now: now)
-            guard let entry = committed[handle.id] else {
+            guard let bytes = committed[handle.id]?.bytes else {
                 throw DaemonStoreError.unexpected(
                     "payload handle not found, expired, or already "
                         + "consumed: \(handle.id)")
             }
-            guard entry.bytes.count == handle.declaredByteCount else {
+            guard bytes.count == handle.declaredByteCount else {
                 committed[handle.id] = nil
                 throw DaemonStoreError.unexpected(
                     "payload handle byte count mismatch: the staged payload "
-                        + "carries \(entry.bytes.count) bytes but the handle "
+                        + "carries \(bytes.count) bytes but the handle "
                         + "declares \(handle.declaredByteCount)")
             }
-            let digest = SHA256.hash(data: entry.bytes)
+            let digest = SHA256.hash(data: bytes)
                 .map { String(format: "%02x", $0) }.joined()
             guard digest == handle.sha256Hex else {
                 committed[handle.id] = nil
@@ -3556,8 +3554,8 @@ final class DaemonPayloadStagingStore: @unchecked Sendable {
                         + "hashes to \(digest), not the declared "
                         + "\(handle.sha256Hex)")
             }
-            committed[handle.id] = nil
-            return entry.bytes
+            committed[handle.id]?.bytes = nil
+            return bytes
         }
     }
 
@@ -3568,7 +3566,7 @@ final class DaemonPayloadStagingStore: @unchecked Sendable {
     /// checks stay intact. Ownership: a connection may only resolve handles
     /// it staged itself; records staged without a connection id (internal
     /// oversized-reply promotion) resolve for any authenticated session.
-    /// An unknown, expired or consumed id throws typed — never a guess.
+    /// Consumed handles still resolve until expiry, but no longer have readable bytes.
     func resolve(id: String, connectionID: String?) throws -> DaemonPayloadHandle {
         let now = clock()
         return try state.sync {

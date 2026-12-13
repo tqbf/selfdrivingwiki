@@ -122,7 +122,11 @@ extension GRPCStoreTransport {
             guard reply.hasWikiID, reply.wikiID.value == wikiID, let result = reply.operation else { throw blobFailure }
             return result
         }
-        func encode<T: Encodable>(_ result: T) throws -> Data { try JSONEncoder().encode(result) }
+        func encode<T: Encodable>(_ result: T) throws -> Data {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return try encoder.encode(result)
+        }
         func read(_ ref: AppDaemonPayloadHandleRef, count: Int64? = nil) async throws -> DaemonPayloadHandle {
             try await storeReadHandle(session, id: ref.id, expectedCount: count)
         }
@@ -571,7 +575,7 @@ extension GRPCStoreTransport {
         }
     }
 
-    private static func blobPageSource(_ d: DaemonPageVersionSourceInput) throws -> AppDaemonPageVersionSourceInput {
+    static func blobPageSource(_ d: DaemonPageVersionSourceInput) throws -> AppDaemonPageVersionSourceInput {
         try .with {
             $0.sourceID.value = d.sourceID
             switch d.role {
@@ -623,7 +627,7 @@ extension GRPCStoreTransport {
         }
     }
 
-    private static func blobEvent(_ r: AppDaemonResourceChangeEvent?) throws -> DaemonResourceChangeEvent? {
+    static func blobEvent(_ r: AppDaemonResourceChangeEvent?) throws -> DaemonResourceChangeEvent? {
         guard let r else { return nil }
         let kind: String?
         switch r.kind {
@@ -747,7 +751,7 @@ extension GRPCStoreTransport {
             displayName: v.hasDisplayName ? v.displayName : nil, role: role)
     }
 
-    private static func blobOutcome(_ v: AppDaemonMutationOutcome) throws -> DaemonMutationOutcome {
+    static func blobOutcome(_ v: AppDaemonMutationOutcome) throws -> DaemonMutationOutcome {
         guard v.hasStamp, let id = String(data: v.stamp.requestID, encoding: .utf8), !id.isEmpty else { throw blobFailure }
         let status: DaemonOutcomeStatus
         switch v.status {
