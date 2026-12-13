@@ -12,6 +12,39 @@ import WikiFSCore
 struct GRPCStoreSubscriptionTests {
     private typealias Stub = AppDaemonAppDaemon.Client<HTTP2ClientTransport.Posix>
 
+    @Test func bootstrapCursorReplaysPostSnapshotWrite() async throws {
+        try await Self.withFixture { daemon, wiki, stub, metadata in
+            let store = try await daemon.domainCommandStore(wikiID: wiki)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while daemon.storeEvents.ingestedSequenceCount(wikiID: wiki.rawValue) == 0,
+                  ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let baseline = daemon.storeEvents.startCursor(wikiID: wiki)
+            try #require(baseline.sequence > 0)
+            let request = AppDaemonGetStoreSessionBootstrapRequest.with { $0.wikiID.value = wiki.rawValue }
+            let bootstrap = try await stub.getStoreSessionBootstrap(
+                request: .init(message: request, metadata: metadata), options: Self.options)
+            #expect(bootstrap.daemonEpoch == daemon.daemonEpoch)
+            #expect(bootstrap.eventCursorEpoch == baseline.epoch)
+            #expect(bootstrap.eventCursorSequence == baseline.sequence)
+
+            let page = try await store.createPage(title: "After bootstrap")
+            let resume = Self.request(wiki, cursor: .with {
+                $0.epoch = bootstrap.eventCursorEpoch
+                $0.sequence = bootstrap.eventCursorSequence
+            })
+            _ = try await stub.subscribeEvents(
+                request: .init(message: resume, metadata: metadata), options: Self.options
+            ) { response in
+                var events = response.messages.makeAsyncIterator()
+                let event = try await Self.next(&events)
+                try Self.check(event, wiki: wiki, page: page.id, epoch: baseline.epoch,
+                               sequence: baseline.sequence + 1)
+            }
+        }
+    }
+
     @Test func streamsStorePayloadsAndResumesIndependently() async throws {
         try await Self.withFixture { daemon, wiki, stub, metadata in
             let store = try await daemon.domainCommandStore(wikiID: wiki)

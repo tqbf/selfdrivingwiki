@@ -4,7 +4,10 @@ import WikiDaemonContract
 extension GRPCStoreTransport {
     /// The family that `send` uses for one store operation.
     enum StoreOperationRoute: Hashable {
-        case dedicated, small, list, blob, mutationPending, notMapped
+        case dedicated, small, list, blob
+        /// Submit a stamped write through the typed StoreMutation RPC.
+        case mutation
+        case notMapped
     }
 
     /// The one exhaustive classification of every store operation. A new
@@ -16,7 +19,7 @@ extension GRPCStoreTransport {
              .pageHeadVersionID, .resolveChatByTitle, .resolveSourceByName, .resolveTitleToID,
              .activeContentVersion, .initialContentVersion, .sourceVersion, .pageHeadSources,
              .pageVersionSources, .upgradeSearchIndex, .resolveOutcome, .payloadBegin,
-             .payloadChunk, .payloadCommit, .payloadRead:
+             .payloadChunk, .payloadCommit, .payloadRead, .sessionBootstrap:
             return .dedicated
         case .activeExtractionProvenance, .chatUsageSummary, .getChat, .getWikiStrategyState,
              .pageOKFMetadata, .pageOrigin, .rendererInputByteCount, .rendererSourcePreference,
@@ -58,8 +61,8 @@ extension GRPCStoreTransport {
              .setSourceMarkdownOKFStatus, .updateChatAcpSessionId, .updateChatModelAndThinkingSelection,
              .updateChatModelOverride, .updateMessageSummary, .updatePersistedChatTurnUsage,
              .workspaceMerge, .workspaceRefresh, .workspaceResolveConflict, .workspaceRetryMerge:
-            return .mutationPending
-        case .getPage, .upsertPage, .sessionBootstrap, .sinkHandshake:
+            return .mutation
+        case .getPage, .upsertPage, .sinkHandshake:
             return .notMapped
         }
     }

@@ -1648,14 +1648,10 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     return try GRPCStoreMapping.upgradeSearchIndexReply(result)
                 },
                 storeSmall: { session, request in
-                    guard let arm = request.operation else {
-                        throw AppDaemonFailure(
-                            code: .invalidRequest, message: "StoreSmall carries no operation")
-                    }
                     let wikiID = request.wikiID.value
-                    let (operation, payload) = try GRPCStoreMapping.smallRequest(from: arm)
+                    let (operation, payload, stamp) = try GRPCStoreMapping.smallRequest(from: request)
                     let resultJSON = try await grpcStoreResult(
-                        daemon, session: session, wikiID: wikiID, operation: operation, payload: payload)
+                        daemon, session: session, wikiID: wikiID, operation: operation, stamp: stamp, payload: payload)
                     let replyArm = try GRPCStoreMapping.smallReply(
                         operation: operation, resultJSON: resultJSON)
                     return AppDaemonStoreSmallReply.with {
@@ -1686,13 +1682,13 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     // the executor DTO needs the full handle (byte count +
                     // digest), and a session can never materialize another
                     // session's staged bytes.
-                    let (operation, payload) = try GRPCStoreMapping.blobRequest(from: arm) { refID in
+                    let (operation, stamp, payload) = try GRPCStoreMapping.blobRequest(from: arm) { refID in
                         try daemon.storeCommandExecutor().payloadStaging.resolve(
                             id: String(decoding: refID, as: UTF8.self),
                             connectionID: session.connectionID)
                     }
                     let resultJSON = try await grpcStoreResult(
-                        daemon, session: session, wikiID: wikiID, operation: operation, payload: payload)
+                        daemon, session: session, wikiID: wikiID, operation: operation, stamp: stamp, payload: payload)
                     let replyArm = try GRPCStoreMapping.blobReply(
                         operation: operation, resultJSON: resultJSON)
                     return AppDaemonStoreBlobReply.with {
@@ -1726,7 +1722,7 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                         id: read.handleID, connectionID: session.connectionID)
                     let result = try await grpcStoreResult(
                         daemon, session: session, operation: DaemonStoreOperation.payloadRead.rawValue,
-                        payload: JSONEncoder().encode(read))
+                        payload: GRPCStoreMapping.encodeLegacyRequest(read))
                     return try GRPCStoreMapping.readPayloadChunkReply(result)
                 },
                 resolveStoreOutcome: { session, request in
@@ -1734,15 +1730,18 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     let result = try await grpcStoreResult(
                         daemon, session: session, wikiID: resolve.wikiID,
                         operation: DaemonStoreOperation.resolveOutcome.rawValue,
-                        payload: JSONEncoder().encode(resolve))
+                        payload: GRPCStoreMapping.encodeLegacyRequest(resolve))
                     return try GRPCStoreMapping.resolveStoreOutcomeReply(result)
                 },
                 getStoreSessionBootstrap: { session, request in
                     let wikiID = try GRPCStoreMapping.stagingWikiID(request.wikiID, present: request.hasWikiID)
+                    let cursor = daemon.storeEvents.startCursor(wikiID: WikiID(rawValue: wikiID))
                     let result = try await grpcStoreResult(
                         daemon, session: session, wikiID: wikiID,
                         operation: DaemonStoreOperation.sessionBootstrap.rawValue)
-                    return try GRPCStoreMapping.storeSessionBootstrapReply(result)
+                    return try GRPCStoreMapping.storeSessionBootstrapReply(
+                        result, daemonEpoch: daemon.daemonEpoch,
+                        eventCursorEpoch: cursor.epoch, eventCursorSequence: cursor.sequence)
                 })
     handlers.storeEvents = { request, write in
         let wikiID = WikiID(rawValue: try GRPCStoreMapping.stagingWikiID(request.wikiID, present: request.hasWikiID))

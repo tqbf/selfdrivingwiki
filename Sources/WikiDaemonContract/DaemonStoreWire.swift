@@ -77,6 +77,9 @@ public enum DaemonStorePayloadFamily: String, Codable, Sendable, CaseIterable {
 /// the manifest partition: 151 manifest operations (small 37, list 25, blob
 /// 39, event-producer 50) plus 7 infrastructure/events operations.
 public enum DaemonStoreOperation: String, Codable, Sendable, CaseIterable {
+    public static let smallMutators: Set<Self> = [
+        .setMetadata, .vacuumActivities, .vacuumBlobs, .vacuumPageVersions,
+    ]
 
     // MARK: Staged payload handle flow (infrastructure)
 

@@ -7281,6 +7281,16 @@ public nonisolated struct AppDaemonStoreSmallRequest: Sendable {
   /// Clears the value of `wikiID`. Subsequent reads from it will return its default value.
   public mutating func clearWikiID() {self._wikiID = nil}
 
+  /// Present only for set_metadata, vacuum_activities, vacuum_blobs, and vacuum_page_versions; absent for reads.
+  public var stamp: AppDaemonMutationStamp {
+    get {_stamp ?? AppDaemonMutationStamp()}
+    set {_stamp = newValue}
+  }
+  /// Returns true if `stamp` has been explicitly set.
+  public var hasStamp: Bool {self._stamp != nil}
+  /// Clears the value of `stamp`. Subsequent reads from it will return its default value.
+  public mutating func clearStamp() {self._stamp = nil}
+
   public var operation: AppDaemonStoreSmallRequest.OneOf_Operation? = nil
 
   /// arm 1: activeContentVersion
@@ -7699,6 +7709,7 @@ public nonisolated struct AppDaemonStoreSmallRequest: Sendable {
   public init() {}
 
   fileprivate var _wikiID: AppDaemonWikiId? = nil
+  fileprivate var _stamp: AppDaemonMutationStamp? = nil
 }
 
 public nonisolated struct AppDaemonStoreSmallReply: Sendable {
@@ -18683,6 +18694,16 @@ public nonisolated struct AppDaemonGetStoreSessionBootstrapReply: Sendable {
   /// Clears the value of `strategyState`. Subsequent reads from it will return its default value.
   public mutating func clearStrategyState() {self._strategyState = nil}
 
+  /// The value a client puts in MutationStamp.expected_epoch.
+  public var daemonEpoch: UInt64 = 0
+
+  /// Store event position captured before this snapshot was read. Resuming from
+  /// this position delivers every store event after the snapshot. Same shape as
+  /// StoreEventCursor in events.proto, which cannot be referenced here.
+  public var eventCursorEpoch: UInt64 = 0
+
+  public var eventCursorSequence: UInt64 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -27635,7 +27656,7 @@ nonisolated extension AppDaemonWorkspaceSummaryReply: SwiftProtobuf.Message, Swi
 
 nonisolated extension AppDaemonStoreSmallRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".StoreSmallRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}active_content_version\0\u{3}active_extraction_provenance\0\u{3}chat_attachments\0\u{3}chat_transcript_checkpoint\0\u{3}chat_usage_summary\0\u{3}fetch_state\0\u{3}get_chat\0\u{3}get_metadata\0\u{3}get_wiki_strategy_state\0\u{3}has_image_siblings\0\u{3}has_processed_markdown\0\u{3}initial_content_version\0\u{3}page_head_sources\0\u{3}page_head_version_id\0\u{3}page_okf_metadata\0\u{3}page_origin\0\u{3}page_version_sources\0\u{3}renderer_input_byte_count\0\u{3}renderer_source_preference\0\u{3}renderer_source_presentation\0\u{3}resolve_chat_by_title\0\u{3}resolve_source_by_name\0\u{3}resolve_title_to_id\0\u{3}search_similar\0\u{3}search_similar_chats\0\u{3}search_similar_sources\0\u{3}set_metadata\0\u{3}source_markdown_okf_metadata\0\u{3}source_matching_url_identity\0\u{3}source_origin\0\u{3}source_version\0\u{3}vacuum_activities\0\u{3}vacuum_blobs\0\u{3}vacuum_page_versions\0\u{3}wiki_strategy_revision\0\u{3}workspace_page_version\0\u{3}workspace_summary\0\u{3}wiki_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}active_content_version\0\u{3}active_extraction_provenance\0\u{3}chat_attachments\0\u{3}chat_transcript_checkpoint\0\u{3}chat_usage_summary\0\u{3}fetch_state\0\u{3}get_chat\0\u{3}get_metadata\0\u{3}get_wiki_strategy_state\0\u{3}has_image_siblings\0\u{3}has_processed_markdown\0\u{3}initial_content_version\0\u{3}page_head_sources\0\u{3}page_head_version_id\0\u{3}page_okf_metadata\0\u{3}page_origin\0\u{3}page_version_sources\0\u{3}renderer_input_byte_count\0\u{3}renderer_source_preference\0\u{3}renderer_source_presentation\0\u{3}resolve_chat_by_title\0\u{3}resolve_source_by_name\0\u{3}resolve_title_to_id\0\u{3}search_similar\0\u{3}search_similar_chats\0\u{3}search_similar_sources\0\u{3}set_metadata\0\u{3}source_markdown_okf_metadata\0\u{3}source_matching_url_identity\0\u{3}source_origin\0\u{3}source_version\0\u{3}vacuum_activities\0\u{3}vacuum_blobs\0\u{3}vacuum_page_versions\0\u{3}wiki_strategy_revision\0\u{3}workspace_page_version\0\u{3}workspace_summary\0\u{3}wiki_id\0\u{1}stamp\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -28125,6 +28146,7 @@ nonisolated extension AppDaemonStoreSmallRequest: SwiftProtobuf.Message, SwiftPr
         }
       }()
       case 38: try { try decoder.decodeSingularMessageField(value: &self._wikiID) }()
+      case 39: try { try decoder.decodeSingularMessageField(value: &self._stamp) }()
       default: break
       }
     }
@@ -28289,11 +28311,15 @@ nonisolated extension AppDaemonStoreSmallRequest: SwiftProtobuf.Message, SwiftPr
     try { if let v = self._wikiID {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 38)
     } }()
+    try { if let v = self._stamp {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 39)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonStoreSmallRequest, rhs: AppDaemonStoreSmallRequest) -> Bool {
     if lhs._wikiID != rhs._wikiID {return false}
+    if lhs._stamp != rhs._stamp {return false}
     if lhs.operation != rhs.operation {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
@@ -45027,7 +45053,7 @@ nonisolated extension AppDaemonGetStoreSessionBootstrapRequest: SwiftProtobuf.Me
 
 nonisolated extension AppDaemonGetStoreSessionBootstrapReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GetStoreSessionBootstrapReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}registered_extraction_inputs\0\u{3}registered_renderer_source_types\0\u{3}change_token\0\u{3}strategy_state\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}registered_extraction_inputs\0\u{3}registered_renderer_source_types\0\u{3}change_token\0\u{3}strategy_state\0\u{3}daemon_epoch\0\u{3}event_cursor_epoch\0\u{3}event_cursor_sequence\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -45039,6 +45065,9 @@ nonisolated extension AppDaemonGetStoreSessionBootstrapReply: SwiftProtobuf.Mess
       case 2: try { try decoder.decodeRepeatedStringField(value: &self.registeredRendererSourceTypes) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self._changeToken) }()
       case 4: try { try decoder.decodeSingularStringField(value: &self._strategyState) }()
+      case 5: try { try decoder.decodeSingularUInt64Field(value: &self.daemonEpoch) }()
+      case 6: try { try decoder.decodeSingularUInt64Field(value: &self.eventCursorEpoch) }()
+      case 7: try { try decoder.decodeSingularUInt64Field(value: &self.eventCursorSequence) }()
       default: break
       }
     }
@@ -45061,6 +45090,15 @@ nonisolated extension AppDaemonGetStoreSessionBootstrapReply: SwiftProtobuf.Mess
     try { if let v = self._strategyState {
       try visitor.visitSingularStringField(value: v, fieldNumber: 4)
     } }()
+    if self.daemonEpoch != 0 {
+      try visitor.visitSingularUInt64Field(value: self.daemonEpoch, fieldNumber: 5)
+    }
+    if self.eventCursorEpoch != 0 {
+      try visitor.visitSingularUInt64Field(value: self.eventCursorEpoch, fieldNumber: 6)
+    }
+    if self.eventCursorSequence != 0 {
+      try visitor.visitSingularUInt64Field(value: self.eventCursorSequence, fieldNumber: 7)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -45069,6 +45107,9 @@ nonisolated extension AppDaemonGetStoreSessionBootstrapReply: SwiftProtobuf.Mess
     if lhs.registeredRendererSourceTypes != rhs.registeredRendererSourceTypes {return false}
     if lhs._changeToken != rhs._changeToken {return false}
     if lhs._strategyState != rhs._strategyState {return false}
+    if lhs.daemonEpoch != rhs.daemonEpoch {return false}
+    if lhs.eventCursorEpoch != rhs.eventCursorEpoch {return false}
+    if lhs.eventCursorSequence != rhs.eventCursorSequence {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

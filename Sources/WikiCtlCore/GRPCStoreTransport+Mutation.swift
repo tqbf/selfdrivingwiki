@@ -7,23 +7,19 @@ import WikiDaemonGRPCContract
 extension GRPCStoreTransport {
     /// The caller supplies its original ULID and expected epoch. Do not mint a
     /// new stamp, retry, or fall back to another transport after submission.
-    /// The daemon re-encodes the legacy DTO: its ledger payload digest can
-    /// differ from the caller's digest of the original JSON bytes.
+    /// To resolve an outcome, hash the operation name followed by the legacy
+    /// DTO encoded with `GRPCStoreMapping.encodeLegacyRequest` using SHA-256.
     static func sendMutation(
         _ operation: DaemonStoreOperation, store: DaemonStoreRequest, session: AppDaemonSessionClient
     ) async throws -> Data {
         guard store.operation == operation.rawValue, !store.wikiID.isEmpty, let stamp = store.stamp else {
             throw mutationInvalidRequest
         }
-        let bytes = Data(stamp.requestID.utf8)
-        let alphabet = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ".utf8)
-        guard bytes.count == 26, let first = bytes.first, first <= UInt8(ascii: "7"),
-              bytes.allSatisfy(alphabet.contains) else { throw mutationInvalidRequest }
+        let wireStamp = try mutationWireStamp(for: stamp)
         let arm = try mutationRequest(operation, payload: store.payload)
         let reply = try await session.storeMutation(.with {
             $0.wikiID.value = store.wikiID
-            $0.stamp.requestID = bytes
-            $0.stamp.expectedEpoch = stamp.expectedEpoch
+            $0.stamp = wireStamp
             $0.operation = arm
         })
         // StoreMutationReply has no wiki ID. The unary call scopes the reply
@@ -446,7 +442,10 @@ extension GRPCStoreTransport {
             default: throw mutationInvalidReply
             }
             let value = try make(.init(stamp: stamp, status: status), changes.map(mutationEvent))
-            do { return try JSONEncoder().encode(value) }
+            // The typed wire reply is rebuilt even when the daemon replays a cached outcome.
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            do { return try encoder.encode(value) }
             catch { throw mutationInvalidReply }
         }
         switch (operation, reply.operation) {

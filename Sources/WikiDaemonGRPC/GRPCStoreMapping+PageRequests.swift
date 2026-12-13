@@ -7,7 +7,7 @@ extension GRPCStoreMapping {
     public static func getPageRequest(_ request: AppDaemonGetPageRequest) throws -> (wikiID: String, payload: Data) {
         let wikiID = try stagingWikiID(request.wikiID, present: request.hasWikiID)
         let id = try dedicatedPageID(request.pageID, present: request.hasPageID)
-        return (wikiID, try JSONEncoder().encode(DaemonGetPageRequest(id: id)))
+        return (wikiID, try encodeLegacyRequest(DaemonGetPageRequest(id: id)))
     }
 
     public static func listPagesRequest(_ request: AppDaemonListPagesRequest) throws -> (wikiID: String, payload: Data) {
@@ -25,7 +25,7 @@ extension GRPCStoreMapping {
         let dto = DaemonListPagesRequest(sortBy: sort)
         let payload = ListPagesPayload(
             sortBy: dto.sortBy, pageToken: request.hasContinuationToken ? request.continuationToken : nil)
-        return (wikiID, try JSONEncoder().encode(payload))
+        return (wikiID, try encodeLegacyRequest(payload))
     }
 
     public static func upsertPageRequest(
@@ -58,7 +58,7 @@ extension GRPCStoreMapping {
         let dto = DaemonUpsertPageRequest(
             pageID: target, title: request.title, rawBody: body, expectation: expectation,
             author: request.author.isEmpty ? nil : request.author, provenance: [])
-        return (wikiID, DaemonMutationStamp(requestID: requestID, expectedEpoch: epoch), try JSONEncoder().encode(dto))
+        return (wikiID, DaemonMutationStamp(requestID: requestID, expectedEpoch: epoch), try encodeLegacyRequest(dto))
     }
 
     private static func dedicatedPageID(_ id: AppDaemonPageId, present: Bool) throws -> String {

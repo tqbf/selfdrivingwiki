@@ -8,7 +8,7 @@ extension GRPCStoreMapping {
         _ request: AppDaemonBeginPayloadUploadRequest
     ) throws -> Data {
         // The legacy staging contract has no purpose field.
-        try JSONEncoder().encode(DaemonPayloadBeginRequest(
+        try encodeLegacyRequest(DaemonPayloadBeginRequest(
             declaredByteCount: stagingInt(request.totalBytes, field: "total bytes"),
             sha256Hex: stagingHex(request.sha256)))
     }
@@ -16,7 +16,7 @@ extension GRPCStoreMapping {
     public static func stagingRequest(
         _ request: AppDaemonAppendPayloadChunkRequest
     ) throws -> Data {
-        try JSONEncoder().encode(DaemonPayloadChunkRequest(
+        try encodeLegacyRequest(DaemonPayloadChunkRequest(
             uploadID: stagingID(request.uploadID, field: "upload ID"),
             orderIndex: stagingInt(request.chunkIndex, field: "chunk index"),
             bytes: request.chunk, runningSHA256Hex: stagingHex(request.runningSha256)))
@@ -25,7 +25,7 @@ extension GRPCStoreMapping {
     public static func stagingRequest(
         _ request: AppDaemonCommitPayloadUploadRequest
     ) throws -> Data {
-        try JSONEncoder().encode(DaemonPayloadCommitRequest(
+        try encodeLegacyRequest(DaemonPayloadCommitRequest(
             uploadID: stagingID(request.uploadID, field: "upload ID")))
     }
 

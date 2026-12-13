@@ -12,7 +12,7 @@ struct GRPCStoreOperationRouteTests {
                 .pageHeadVersionID, .resolveChatByTitle, .resolveSourceByName, .resolveTitleToID,
                 .activeContentVersion, .initialContentVersion, .sourceVersion, .pageHeadSources,
                 .pageVersionSources, .upgradeSearchIndex, .resolveOutcome, .payloadBegin,
-                .payloadChunk, .payloadCommit, .payloadRead,
+                .payloadChunk, .payloadCommit, .payloadRead, .sessionBootstrap,
             ],
             .small: [
                 .activeExtractionProvenance, .chatUsageSummary, .getChat, .getWikiStrategyState,
@@ -43,7 +43,7 @@ struct GRPCStoreOperationRouteTests {
                 .storeChatChunks, .storePageChunks, .storeSourceChunks, .updatePage, .updateWikiIndex,
                 .workspacePageBody, .workspaceWritePage,
             ],
-            .mutationPending: [
+            .mutation: [
                 .abandonWorkspace, .addBytelessSource, .appendLog, .cancelUnclaimedPersistedChatTurn,
                 .correctPageOKFVerification, .correctSourceMarkdownOKFVerification, .createBookmarkNode,
                 .createChat, .createWorkspace, .deleteBookmarkNode, .deleteChat, .deleteResources,
@@ -59,7 +59,7 @@ struct GRPCStoreOperationRouteTests {
                 .updateChatModelOverride, .updateMessageSummary, .updatePersistedChatTurnUsage,
                 .workspaceMerge, .workspaceRefresh, .workspaceResolveConflict, .workspaceRetryMerge,
             ],
-            .notMapped: [.getPage, .upsertPage, .sessionBootstrap, .sinkHandshake],
+            .notMapped: [.getPage, .upsertPage, .sinkHandshake],
         ]
 
         let byRoute = Dictionary(grouping: DaemonStoreOperation.allCases) {

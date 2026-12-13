@@ -17,6 +17,14 @@ import WikiDaemonGRPCContract
 /// one explicit field-by-field function per operation — never a generic
 /// reflection pass and never opaque bytes on the wire.
 public enum GRPCStoreMapping {
+    /// The admission fingerprint is `SHA256(operationName ++ canonicalJSON)`.
+    /// To resolve an outcome, compute the digest with the same encoding.
+    public static func encodeLegacyRequest<Request: Encodable>(_ request: Request) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(request)
+    }
+
     /// Build the executor-seam envelope (`DaemonStoreRequest` JSON) from
     /// typed parts. `stamp` is non-nil only for the stamped mutation family.
     public static func storeEnvelope(

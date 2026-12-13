@@ -29,7 +29,7 @@ extension GRPCStoreMapping {
         _ request: AppDaemonUpgradeSearchIndexRequest
     ) throws -> (wikiID: String, payload: Data) {
         let wikiID = try searchWikiID(request.wikiID, present: request.hasWikiID, operation: "UpgradeSearchIndex")
-        return (wikiID, try JSONEncoder().encode(DaemonSearchUpgradeStartRequest()))
+        return (wikiID, try encodeLegacyRequest(DaemonSearchUpgradeStartRequest()))
     }
 
     private static func searchWikiID(_ id: AppDaemonWikiId, present: Bool, operation: String) throws -> String {

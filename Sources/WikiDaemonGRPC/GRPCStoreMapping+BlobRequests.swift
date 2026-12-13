@@ -6,10 +6,53 @@ import WikiDaemonGRPCContract
 extension GRPCStoreMapping {
     public static func blobRequest(
         from arm: AppDaemonStoreBlobRequest.OneOf_Operation
-    ) throws -> (operation: String, payload: Data?) {
+    ) throws -> (operation: String, stamp: DaemonMutationStamp?, payload: Data?) {
         try blobRequest(from: arm) { _ in
             throw invalidBlob("A staged payload reference requires a handle lookup.")
         }
+    }
+
+    private static func blobMutationStamp(
+        from arm: AppDaemonStoreBlobRequest.OneOf_Operation
+    ) throws -> DaemonMutationStamp? {
+        let stamp: AppDaemonMutationStamp? = switch arm {
+        case .addSnapshotImage(let r): r.hasStamp ? r.stamp : nil
+        case .addSource(let r): r.hasStamp ? r.stamp : nil
+        case .appendChatMessages(let r): r.hasStamp ? r.stamp : nil
+        case .appendChatTranscriptItems(let r): r.hasStamp ? r.stamp : nil
+        case .appendContentVersion(let r): r.hasStamp ? r.stamp : nil
+        case .appendDerivedMarkdown(let r): r.hasStamp ? r.stamp : nil
+        case .appendFetchMarkdown(let r): r.hasStamp ? r.stamp : nil
+        case .appendHostSpeechTranscript(let r): r.hasStamp ? r.stamp : nil
+        case .appendInstalledPackageMarkdown(let r): r.hasStamp ? r.stamp : nil
+        case .appendPageVersion(let r): r.hasStamp ? r.stamp : nil
+        case .appendProcessedMarkdown(let r): r.hasStamp ? r.stamp : nil
+        case .appendUserProcessedMarkdown(let r): r.hasStamp ? r.stamp : nil
+        case .attachAcquiredBytes(let r): r.hasStamp ? r.stamp : nil
+        case .checkpointStreamingMessage(let r): r.hasStamp ? r.stamp : nil
+        case .claimNextPersistedChatTurn(let r): r.hasStamp ? r.stamp : nil
+        case .createPage(let r): r.hasStamp ? r.stamp : nil
+        case .enqueuePersistedChatTurn(let r): r.hasStamp ? r.stamp : nil
+        case .finishPersistedChatTurn(let r): r.hasStamp ? r.stamp : nil
+        case .recordMarkdownExtraction(let r): r.hasStamp ? r.stamp : nil
+        case .saveWikiStrategy(let r): r.hasStamp ? r.stamp : nil
+        case .setWorkspaceIndexBody(let r): r.hasStamp ? r.stamp : nil
+        case .storeChatChunks(let r): r.hasStamp ? r.stamp : nil
+        case .storePageChunks(let r): r.hasStamp ? r.stamp : nil
+        case .storeSourceChunks(let r): r.hasStamp ? r.stamp : nil
+        case .updatePage(let r): r.hasStamp ? r.stamp : nil
+        case .updateWikiIndex(let r): r.hasStamp ? r.stamp : nil
+        case .workspaceWritePage(let r): r.hasStamp ? r.stamp : nil
+        case .getWikiIndex, .getWikiStrategy, .missingChatEmbeddingWork, .missingPageEmbeddingWork,
+             .missingSourceEmbeddingWork, .pageVersionBody, .processedMarkdownHead,
+             .processedMarkdownVersion, .sourceContent, .workspacePageBody: nil
+        }
+        guard let stamp else { return nil }
+        guard let requestID = String(bytes: stamp.requestID, encoding: .utf8),
+              isCanonicalMutationRequestID(requestID) else {
+            throw invalidBlob("Invalid mutation stamp request ID.")
+        }
+        return DaemonMutationStamp(requestID: requestID, expectedEpoch: stamp.expectedEpoch)
     }
 
     public static func blobRequestWikiID(
@@ -21,9 +64,10 @@ extension GRPCStoreMapping {
     public static func blobRequest(
         from arm: AppDaemonStoreBlobRequest.OneOf_Operation,
         resolveHandle: (Data) throws -> DaemonPayloadHandle
-    ) throws -> (operation: String, payload: Data?) {
-        func encode<T: Encodable>(_ operation: DaemonStoreOperation, _ dto: T) throws -> (String, Data?) {
-            (operation.rawValue, try JSONEncoder().encode(dto))
+    ) throws -> (operation: String, stamp: DaemonMutationStamp?, payload: Data?) {
+        let stamp = try blobMutationStamp(from: arm)
+        func encode<T: Encodable>(_ operation: DaemonStoreOperation, _ dto: T) throws -> (String, DaemonMutationStamp?, Data?) {
+            (operation.rawValue, stamp, try encodeLegacyRequest(dto))
         }
         func handle(_ ref: AppDaemonPayloadHandleRef) throws -> DaemonPayloadHandle {
             guard !ref.id.isEmpty else { throw invalidBlob("A staged payload ID is required.") }

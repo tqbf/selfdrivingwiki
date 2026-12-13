@@ -9,11 +9,13 @@ extension GRPCStoreTransport {
     private static func small<Result>(
         _ session: AppDaemonSessionClient, _ wikiID: String,
         _ operation: AppDaemonStoreSmallRequest.OneOf_Operation,
+        stamp: AppDaemonMutationStamp? = nil,
         decode: (AppDaemonStoreSmallReply.OneOf_Operation) throws -> Result
     ) async throws -> Result {
         let reply = try await session.storeSmall(.with {
             $0.wikiID.value = wikiID
             $0.operation = operation
+            if let stamp { $0.stamp = stamp }
         })
         guard reply.hasWikiID, reply.wikiID.value == wikiID, let arm = reply.operation else {
             throw smallReplyError
@@ -207,11 +209,11 @@ extension GRPCStoreTransport {
         }
     }
 
-    static func setMetadata(_ input: DaemonSetMetadataRequest, wikiID: String, session: AppDaemonSessionClient) async throws -> DaemonSetMetadataReply {
+    static func setMetadata(_ input: DaemonSetMetadataRequest, wikiID: String, session: AppDaemonSessionClient, stamp: AppDaemonMutationStamp?) async throws -> DaemonSetMetadataReply {
         try await small(session, wikiID, .setMetadata(.with {
             $0.key = input.key
             $0.value = input.value
-        })) {
+        }), stamp: stamp) {
             guard case .setMetadata(let reply) = $0, reply.hasOutcome else { throw smallReplyError }
             return .init(outcome: try smallOutcome(reply.outcome))
         }
@@ -252,24 +254,24 @@ extension GRPCStoreTransport {
         }
     }
 
-    static func vacuumActivities(_ input: DaemonVacuumActivitiesRequest, wikiID: String, session: AppDaemonSessionClient) async throws -> DaemonVacuumActivitiesReply {
-        try await small(session, wikiID, .vacuumActivities(.with { $0.dryRun = input.dryRun })) {
+    static func vacuumActivities(_ input: DaemonVacuumActivitiesRequest, wikiID: String, session: AppDaemonSessionClient, stamp: AppDaemonMutationStamp?) async throws -> DaemonVacuumActivitiesReply {
+        try await small(session, wikiID, .vacuumActivities(.with { $0.dryRun = input.dryRun }), stamp: stamp) {
             guard case .vacuumActivities(let reply) = $0, reply.hasReport, reply.hasOutcome else { throw smallReplyError }
             return .init(report: .init(orphanCount: Int(reply.report.orphanCount), applied: reply.report.applied),
                          outcome: try smallOutcome(reply.outcome))
         }
     }
 
-    static func vacuumBlobs(_ input: DaemonVacuumBlobsRequest, wikiID: String, session: AppDaemonSessionClient) async throws -> DaemonVacuumBlobsReply {
-        try await small(session, wikiID, .vacuumBlobs(.with { $0.dryRun = input.dryRun })) {
+    static func vacuumBlobs(_ input: DaemonVacuumBlobsRequest, wikiID: String, session: AppDaemonSessionClient, stamp: AppDaemonMutationStamp?) async throws -> DaemonVacuumBlobsReply {
+        try await small(session, wikiID, .vacuumBlobs(.with { $0.dryRun = input.dryRun }), stamp: stamp) {
             guard case .vacuumBlobs(let reply) = $0, reply.hasReport, reply.hasOutcome else { throw smallReplyError }
             return .init(report: .init(orphanCount: Int(reply.report.orphanCount), bytesReclaimed: Int(reply.report.bytesReclaimed),
                                        applied: reply.report.applied), outcome: try smallOutcome(reply.outcome))
         }
     }
 
-    static func vacuumPageVersions(_ input: DaemonVacuumPageVersionsRequest, wikiID: String, session: AppDaemonSessionClient) async throws -> DaemonVacuumPageVersionsReply {
-        try await small(session, wikiID, .vacuumPageVersions(.with { $0.dryRun = input.dryRun })) {
+    static func vacuumPageVersions(_ input: DaemonVacuumPageVersionsRequest, wikiID: String, session: AppDaemonSessionClient, stamp: AppDaemonMutationStamp?) async throws -> DaemonVacuumPageVersionsReply {
+        try await small(session, wikiID, .vacuumPageVersions(.with { $0.dryRun = input.dryRun }), stamp: stamp) {
             guard case .vacuumPageVersions(let reply) = $0, reply.hasReport, reply.hasOutcome else { throw smallReplyError }
             return .init(report: .init(deletedCount: Int(reply.report.deletedCount), applied: reply.report.applied),
                          outcome: try smallOutcome(reply.outcome))
