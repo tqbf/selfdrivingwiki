@@ -1132,7 +1132,14 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     return try GRPCStoreMapping.getPageReply(result) { handle in
                         do {
                             _ = try staging.resolve(id: handle.id, connectionID: session.connectionID)
-                            return try staging.consume(matching: handle)
+                            let first = try staging.read(DaemonPayloadReadRequest(handleID: handle.id, chunkIndex: 0))
+                            var bytes = first.bytes
+                            for chunkIndex in 1..<first.chunkCount {
+                                let chunk = try staging.read(
+                                    DaemonPayloadReadRequest(handleID: handle.id, chunkIndex: chunkIndex))
+                                bytes.append(chunk.bytes)
+                            }
+                            return bytes
                         } catch let error as DaemonStoreError {
                             throw AppDaemonFailure(
                                 code: .storeUnexpected,
@@ -1149,10 +1156,11 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                 },
                 upsertPage: { session, request in
                     let staging = daemon.storeCommandExecutor().payloadStaging
-                    // The dedicated request has no client stamp. This stamp
-                    // identifies one invocation, not a retry across RPCs.
                     let (wikiID, stamp, payload) = try GRPCStoreMapping.upsertPageRequest(
-                        request, requestID: ULID.generate(), epoch: daemon.daemonEpoch
+                        request, requestID: request.hasStamp ? "" : ULID.generate(), epoch: daemon.daemonEpoch,
+                        resolveBody: { handleID in
+                            try staging.resolve(id: handleID, connectionID: session.connectionID)
+                        }
                     ) { bytes in
                         let handle = staging.commitCompleteBytes(bytes, connectionID: session.connectionID)
                         return try staging.resolve(id: handle.id, connectionID: session.connectionID)

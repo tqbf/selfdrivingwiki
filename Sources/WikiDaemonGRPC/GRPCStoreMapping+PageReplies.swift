@@ -23,6 +23,11 @@ extension GRPCStoreMapping {
                 $0.pageID.value = dto.page.id
                 $0.title = dto.page.title
                 $0.body = body
+                $0.slug = dto.page.slug
+                $0.version = Int64(dto.page.version)
+                if let author = dto.page.createdBy { $0.createdBy = author }
+                if let editor = dto.page.lastEditedBy { $0.lastEditedBy = editor }
+                $0.bodyHandle.id = Data(dto.body.id.utf8)
                 $0.createdAt = Google_Protobuf_Timestamp(date: dto.page.createdAt)
                 $0.updatedAt = Google_Protobuf_Timestamp(date: dto.page.updatedAt)
             }
@@ -41,6 +46,7 @@ extension GRPCStoreMapping {
                 .with {
                     $0.pageID.value = page.id
                     $0.title = page.title
+                    $0.createdAt = Google_Protobuf_Timestamp(date: page.createdAt)
                     $0.updatedAt = Google_Protobuf_Timestamp(date: page.updatedAt)
                 }
             }
@@ -66,7 +72,8 @@ extension GRPCStoreMapping {
                 case .outcomeUnknown: $0.status = .outcomeUnknown
                 }
             }
-            // The executor returns the committed identity, not a page snapshot.
+            $0.didCreate = dto.result.didCreate
+            if let event = dto.event { $0.event = blobEvent(event) }
         }
     }
 }

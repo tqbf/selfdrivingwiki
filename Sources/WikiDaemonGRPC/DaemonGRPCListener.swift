@@ -243,7 +243,8 @@ public final class DaemonGRPCListener: @unchecked Sendable {
         state = .stopped
         let servingTask = serverTask
         serverTask = nil
-        let guardFD = takeGuardFD()
+        let guardFD = self.guardFD
+        self.guardFD = -1
         let failureBox = serverFailure
         let socketPath = socketPath
         let onShutdown = onShutdown

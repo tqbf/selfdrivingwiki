@@ -1,4 +1,5 @@
 #if os(macOS)
+import CryptoKit
 import Foundation
 import Synchronization
 import WikiDaemonContract
@@ -105,6 +106,63 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
     private func sendDedicated(_ operation: DaemonStoreOperation, store: DaemonStoreRequest) async throws -> Data {
         let payload: Data
         switch operation {
+        case .getPage:
+            let input = try Self.decode(DaemonGetPageRequest.self, store.payload)
+            let output = try await session.getPage(.with {
+                $0.wikiID.value = store.wikiID
+                $0.pageID.value = input.id
+            })
+            guard output.hasPage else { throw AppDaemonFailure(storeError: .notFound(input.id)) }
+            let page = output.page
+            guard page.hasBodyHandle,
+                  let handleID = String(data: page.bodyHandle.id, encoding: .utf8), !handleID.isEmpty else {
+                throw Self.invalidReply
+            }
+            let bytes = Data(page.body.utf8)
+            let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            let metadata = DaemonPageMetadata(
+                id: page.pageID.value, title: page.title, slug: page.slug,
+                createdAt: page.createdAt.date, updatedAt: page.updatedAt.date, version: Int(page.version),
+                createdBy: page.hasCreatedBy ? page.createdBy : nil,
+                lastEditedBy: page.hasLastEditedBy ? page.lastEditedBy : nil)
+            let handle = DaemonPayloadHandle(id: handleID, declaredByteCount: bytes.count, sha256Hex: digest)
+            payload = try JSONEncoder().encode(DaemonGetPageReply(
+                page: metadata, body: handle, bodyByteCount: bytes.count))
+        case .upsertPage:
+            let input = try Self.decode(DaemonUpsertPageRequest.self, store.payload)
+            guard let stamp = store.stamp else {
+                throw AppDaemonFailure(code: .invalidRequest, message: "UpsertPage requires a mutation stamp")
+            }
+            var request = AppDaemonUpsertPageRequest()
+            request.wikiID.value = store.wikiID
+            request.title = input.title
+            if let target = input.pageID { request.target.value = target }
+            if let author = input.author { request.author = author }
+            if let handle = input.rawBody { request.bodyHandle.id = Data(handle.id.utf8) }
+            request.provenance = try input.provenance.map(Self.blobPageSource)
+            request.stamp = try Self.mutationWireStamp(for: stamp)
+            switch input.expectation {
+            case .unrestricted:
+                request.unrestricted = .init()
+            case .expectedAbsence:
+                request.expectedAbsent = .init()
+            case .expectedHead(let versionID):
+                guard let target = input.pageID else {
+                    throw AppDaemonFailure(code: .invalidRequest, message: "Expected head requires a page ID")
+                }
+                request.expectedHead = .with {
+                    $0.pageID.value = target
+                    $0.expectedVersionID = versionID
+                }
+            }
+            let output = try await session.upsertPage(request)
+            guard output.hasPageID, output.hasOutcome else { throw Self.invalidReply }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            payload = try encoder.encode(DaemonUpsertPageReply(
+                result: .init(id: output.pageID.value, didCreate: output.didCreate),
+                outcome: Self.blobOutcome(output.outcome),
+                event: Self.blobEvent(output.hasEvent ? output.event : nil)))
         case .sessionBootstrap:
             let bootstrap = try await sessionBootstrap(wikiID: WikiID(rawValue: store.wikiID))
             payload = try JSONEncoder().encode(bootstrap.snapshot)

@@ -3200,6 +3200,16 @@ message GetPageReply {
     string body = 3;
     google.protobuf.Timestamp created_at = 4;
     google.protobuf.Timestamp updated_at = 5;
+    // Page slug.
+    string slug = 6;
+    // Current page version number.
+    int64 version = 7;
+    // Author who created the page, if recorded.
+    optional string created_by = 8;
+    // Author who last edited the page, if recorded.
+    optional string last_edited_by = 9;
+    // Session-scoped handle for the body bytes.
+    PayloadHandleRef body_handle = 10;
   }
 }
 
@@ -3225,6 +3235,8 @@ message PageSummaryRow {
   PageId page_id = 1;
   string title = 2;
   google.protobuf.Timestamp updated_at = 3;
+  // When the page was created.
+  google.protobuf.Timestamp created_at = 4;
 }
 
 message UpsertPageRequest {
@@ -3238,6 +3250,12 @@ message UpsertPageRequest {
     ExpectedHead expected_head = 7;
     ExpectedAbsent expected_absent = 8;
   }
+  // Client mutation identity for retries.
+  MutationStamp stamp = 9;
+  // Sources attributed to the new page version.
+  repeated PageVersionSourceInput provenance = 10;
+  // Session-scoped body upload, instead of inline bytes.
+  PayloadHandleRef body_handle = 11;
 
   message Unrestricted {
     reserved 1 to 16;
@@ -3255,6 +3273,10 @@ message UpsertPageReply {
   PageId page_id = 1;
   MutationOutcome outcome = 2;
   optional GetPageReply.PageBody page = 3;
+  // Whether the write created a page.
+  bool did_create = 4;
+  // Change emitted by the write, if any.
+  optional ResourceChangeEvent event = 5;
 }
 
 // ============================================================================

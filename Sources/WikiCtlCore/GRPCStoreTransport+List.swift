@@ -78,8 +78,21 @@ extension GRPCStoreTransport {
             guard case .listChats(let r) = try await call(.listChats(.init())) else { throw listReplyFailure }
             return try encode(DaemonListChatsReply(chats: r.chats.map(listChatSummary), cursor: cursor(r.nextPageToken)))
         case .listPages:
-            // Deferred: ListPages is a dedicated RPC, not a StoreList arm, and the admitted client does not expose it.
-            throw AppDaemonFailure(code: .operationFailed, message: "ListPages is not exposed by AppDaemonSessionClient")
+            let input = try decode(DaemonListPagesRequest.self)
+            let reply = try await session.listPages(.with {
+                $0.wikiID.value = wikiID
+                switch input.sortBy {
+                case .lastUpdated: $0.sortOrder = .updatedAt
+                case .titleAZ: $0.sortOrder = .title
+                case .newestFirst: $0.sortOrder = .createdAt
+                }
+                if let token { $0.continuationToken = token }
+            })
+            let pages = reply.pages.map { page in
+                DaemonPageSummary(id: page.pageID.value, title: page.title,
+                                  updatedAt: page.updatedAt.date, createdAt: page.createdAt.date)
+            }
+            return try encode(DaemonListPagesReply(pages: pages, cursor: cursor(reply.nextPageToken)))
         case .listPersistedChatTurns:
             let input = try decode(DaemonListPersistedChatTurnsRequest.self)
             guard case .listPersistedChatTurns(let r) = try await call(.listPersistedChatTurns(.with { $0.chatID.value = input.chatID })) else { throw listReplyFailure }

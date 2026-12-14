@@ -341,7 +341,7 @@ extension GRPCStoreMapping {
         }
     }
 
-    private static func blobPageSource(_ p: AppDaemonPageVersionSourceInput) throws -> DaemonPageVersionSourceInput {
+    static func blobPageSource(_ p: AppDaemonPageVersionSourceInput) throws -> DaemonPageVersionSourceInput {
         let role: DaemonPageVersionSourceRole
         switch p.role {
         case .primary: role = .primary

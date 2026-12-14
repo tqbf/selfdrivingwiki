@@ -18099,6 +18099,42 @@ public nonisolated struct AppDaemonGetPageReply: Sendable {
     /// Clears the value of `updatedAt`. Subsequent reads from it will return its default value.
     public mutating func clearUpdatedAt() {self._updatedAt = nil}
 
+    /// Page slug.
+    public var slug: String = String()
+
+    /// Current page version number.
+    public var version: Int64 = 0
+
+    /// Author who created the page, if recorded.
+    public var createdBy: String {
+      get {_createdBy ?? String()}
+      set {_createdBy = newValue}
+    }
+    /// Returns true if `createdBy` has been explicitly set.
+    public var hasCreatedBy: Bool {self._createdBy != nil}
+    /// Clears the value of `createdBy`. Subsequent reads from it will return its default value.
+    public mutating func clearCreatedBy() {self._createdBy = nil}
+
+    /// Author who last edited the page, if recorded.
+    public var lastEditedBy: String {
+      get {_lastEditedBy ?? String()}
+      set {_lastEditedBy = newValue}
+    }
+    /// Returns true if `lastEditedBy` has been explicitly set.
+    public var hasLastEditedBy: Bool {self._lastEditedBy != nil}
+    /// Clears the value of `lastEditedBy`. Subsequent reads from it will return its default value.
+    public mutating func clearLastEditedBy() {self._lastEditedBy = nil}
+
+    /// Session-scoped handle for the body bytes.
+    public var bodyHandle: AppDaemonPayloadHandleRef {
+      get {_bodyHandle ?? AppDaemonPayloadHandleRef()}
+      set {_bodyHandle = newValue}
+    }
+    /// Returns true if `bodyHandle` has been explicitly set.
+    public var hasBodyHandle: Bool {self._bodyHandle != nil}
+    /// Clears the value of `bodyHandle`. Subsequent reads from it will return its default value.
+    public mutating func clearBodyHandle() {self._bodyHandle = nil}
+
     public var unknownFields = SwiftProtobuf.UnknownStorage()
 
     public init() {}
@@ -18106,6 +18142,9 @@ public nonisolated struct AppDaemonGetPageReply: Sendable {
     fileprivate var _pageID: AppDaemonPageId? = nil
     fileprivate var _createdAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
     fileprivate var _updatedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+    fileprivate var _createdBy: String? = nil
+    fileprivate var _lastEditedBy: String? = nil
+    fileprivate var _bodyHandle: AppDaemonPayloadHandleRef? = nil
   }
 
   public init() {}
@@ -18238,12 +18277,23 @@ public nonisolated struct AppDaemonPageSummaryRow: Sendable {
   /// Clears the value of `updatedAt`. Subsequent reads from it will return its default value.
   public mutating func clearUpdatedAt() {self._updatedAt = nil}
 
+  /// When the page was created.
+  public var createdAt: SwiftProtobuf.Google_Protobuf_Timestamp {
+    get {_createdAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_createdAt = newValue}
+  }
+  /// Returns true if `createdAt` has been explicitly set.
+  public var hasCreatedAt: Bool {self._createdAt != nil}
+  /// Clears the value of `createdAt`. Subsequent reads from it will return its default value.
+  public mutating func clearCreatedAt() {self._createdAt = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _pageID: AppDaemonPageId? = nil
   fileprivate var _updatedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+  fileprivate var _createdAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
 }
 
 public nonisolated struct AppDaemonUpsertPageRequest: Sendable {
@@ -18301,6 +18351,29 @@ public nonisolated struct AppDaemonUpsertPageRequest: Sendable {
     set {expectation = .expectedAbsent(newValue)}
   }
 
+  /// Client mutation identity for retries.
+  public var stamp: AppDaemonMutationStamp {
+    get {_stamp ?? AppDaemonMutationStamp()}
+    set {_stamp = newValue}
+  }
+  /// Returns true if `stamp` has been explicitly set.
+  public var hasStamp: Bool {self._stamp != nil}
+  /// Clears the value of `stamp`. Subsequent reads from it will return its default value.
+  public mutating func clearStamp() {self._stamp = nil}
+
+  /// Sources attributed to the new page version.
+  public var provenance: [AppDaemonPageVersionSourceInput] = []
+
+  /// Session-scoped body upload, instead of inline bytes.
+  public var bodyHandle: AppDaemonPayloadHandleRef {
+    get {_bodyHandle ?? AppDaemonPayloadHandleRef()}
+    set {_bodyHandle = newValue}
+  }
+  /// Returns true if `bodyHandle` has been explicitly set.
+  public var hasBodyHandle: Bool {self._bodyHandle != nil}
+  /// Clears the value of `bodyHandle`. Subsequent reads from it will return its default value.
+  public mutating func clearBodyHandle() {self._bodyHandle = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Expectation: Equatable, Sendable {
@@ -18357,47 +18430,63 @@ public nonisolated struct AppDaemonUpsertPageRequest: Sendable {
 
   fileprivate var _wikiID: AppDaemonWikiId? = nil
   fileprivate var _target: AppDaemonPageId? = nil
+  fileprivate var _stamp: AppDaemonMutationStamp? = nil
+  fileprivate var _bodyHandle: AppDaemonPayloadHandleRef? = nil
 }
 
-public nonisolated struct AppDaemonUpsertPageReply: Sendable {
+public nonisolated struct AppDaemonUpsertPageReply: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
   public var pageID: AppDaemonPageId {
-    get {_pageID ?? AppDaemonPageId()}
-    set {_pageID = newValue}
+    get {_storage._pageID ?? AppDaemonPageId()}
+    set {_uniqueStorage()._pageID = newValue}
   }
   /// Returns true if `pageID` has been explicitly set.
-  public var hasPageID: Bool {self._pageID != nil}
+  public var hasPageID: Bool {_storage._pageID != nil}
   /// Clears the value of `pageID`. Subsequent reads from it will return its default value.
-  public mutating func clearPageID() {self._pageID = nil}
+  public mutating func clearPageID() {_uniqueStorage()._pageID = nil}
 
   public var outcome: AppDaemonMutationOutcome {
-    get {_outcome ?? AppDaemonMutationOutcome()}
-    set {_outcome = newValue}
+    get {_storage._outcome ?? AppDaemonMutationOutcome()}
+    set {_uniqueStorage()._outcome = newValue}
   }
   /// Returns true if `outcome` has been explicitly set.
-  public var hasOutcome: Bool {self._outcome != nil}
+  public var hasOutcome: Bool {_storage._outcome != nil}
   /// Clears the value of `outcome`. Subsequent reads from it will return its default value.
-  public mutating func clearOutcome() {self._outcome = nil}
+  public mutating func clearOutcome() {_uniqueStorage()._outcome = nil}
 
   public var page: AppDaemonGetPageReply.PageBody {
-    get {_page ?? AppDaemonGetPageReply.PageBody()}
-    set {_page = newValue}
+    get {_storage._page ?? AppDaemonGetPageReply.PageBody()}
+    set {_uniqueStorage()._page = newValue}
   }
   /// Returns true if `page` has been explicitly set.
-  public var hasPage: Bool {self._page != nil}
+  public var hasPage: Bool {_storage._page != nil}
   /// Clears the value of `page`. Subsequent reads from it will return its default value.
-  public mutating func clearPage() {self._page = nil}
+  public mutating func clearPage() {_uniqueStorage()._page = nil}
+
+  /// Whether the write created a page.
+  public var didCreate: Bool {
+    get {_storage._didCreate}
+    set {_uniqueStorage()._didCreate = newValue}
+  }
+
+  /// Change emitted by the write, if any.
+  public var event: AppDaemonResourceChangeEvent {
+    get {_storage._event ?? AppDaemonResourceChangeEvent()}
+    set {_uniqueStorage()._event = newValue}
+  }
+  /// Returns true if `event` has been explicitly set.
+  public var hasEvent: Bool {_storage._event != nil}
+  /// Clears the value of `event`. Subsequent reads from it will return its default value.
+  public mutating func clearEvent() {_uniqueStorage()._event = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _pageID: AppDaemonPageId? = nil
-  fileprivate var _outcome: AppDaemonMutationOutcome? = nil
-  fileprivate var _page: AppDaemonGetPageReply.PageBody? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 public nonisolated struct AppDaemonBeginPayloadUploadRequest: Sendable {
@@ -44128,7 +44217,7 @@ nonisolated extension AppDaemonGetPageReply: SwiftProtobuf.Message, SwiftProtobu
 
 nonisolated extension AppDaemonGetPageReply.PageBody: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = AppDaemonGetPageReply.protoMessageName + ".PageBody"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}page_id\0\u{1}title\0\u{1}body\0\u{3}created_at\0\u{3}updated_at\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}page_id\0\u{1}title\0\u{1}body\0\u{3}created_at\0\u{3}updated_at\0\u{1}slug\0\u{1}version\0\u{3}created_by\0\u{3}last_edited_by\0\u{3}body_handle\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -44141,6 +44230,11 @@ nonisolated extension AppDaemonGetPageReply.PageBody: SwiftProtobuf.Message, Swi
       case 3: try { try decoder.decodeSingularStringField(value: &self.body) }()
       case 4: try { try decoder.decodeSingularMessageField(value: &self._createdAt) }()
       case 5: try { try decoder.decodeSingularMessageField(value: &self._updatedAt) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.slug) }()
+      case 7: try { try decoder.decodeSingularInt64Field(value: &self.version) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self._createdBy) }()
+      case 9: try { try decoder.decodeSingularStringField(value: &self._lastEditedBy) }()
+      case 10: try { try decoder.decodeSingularMessageField(value: &self._bodyHandle) }()
       default: break
       }
     }
@@ -44166,6 +44260,21 @@ nonisolated extension AppDaemonGetPageReply.PageBody: SwiftProtobuf.Message, Swi
     try { if let v = self._updatedAt {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
     } }()
+    if !self.slug.isEmpty {
+      try visitor.visitSingularStringField(value: self.slug, fieldNumber: 6)
+    }
+    if self.version != 0 {
+      try visitor.visitSingularInt64Field(value: self.version, fieldNumber: 7)
+    }
+    try { if let v = self._createdBy {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 8)
+    } }()
+    try { if let v = self._lastEditedBy {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 9)
+    } }()
+    try { if let v = self._bodyHandle {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -44175,6 +44284,11 @@ nonisolated extension AppDaemonGetPageReply.PageBody: SwiftProtobuf.Message, Swi
     if lhs.body != rhs.body {return false}
     if lhs._createdAt != rhs._createdAt {return false}
     if lhs._updatedAt != rhs._updatedAt {return false}
+    if lhs.slug != rhs.slug {return false}
+    if lhs.version != rhs.version {return false}
+    if lhs._createdBy != rhs._createdBy {return false}
+    if lhs._lastEditedBy != rhs._lastEditedBy {return false}
+    if lhs._bodyHandle != rhs._bodyHandle {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -44274,7 +44388,7 @@ nonisolated extension AppDaemonListPagesReply: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension AppDaemonPageSummaryRow: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".PageSummaryRow"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}page_id\0\u{1}title\0\u{3}updated_at\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}page_id\0\u{1}title\0\u{3}updated_at\0\u{3}created_at\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -44285,6 +44399,7 @@ nonisolated extension AppDaemonPageSummaryRow: SwiftProtobuf.Message, SwiftProto
       case 1: try { try decoder.decodeSingularMessageField(value: &self._pageID) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.title) }()
       case 3: try { try decoder.decodeSingularMessageField(value: &self._updatedAt) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._createdAt) }()
       default: break
       }
     }
@@ -44304,6 +44419,9 @@ nonisolated extension AppDaemonPageSummaryRow: SwiftProtobuf.Message, SwiftProto
     try { if let v = self._updatedAt {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
     } }()
+    try { if let v = self._createdAt {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -44311,6 +44429,7 @@ nonisolated extension AppDaemonPageSummaryRow: SwiftProtobuf.Message, SwiftProto
     if lhs._pageID != rhs._pageID {return false}
     if lhs.title != rhs.title {return false}
     if lhs._updatedAt != rhs._updatedAt {return false}
+    if lhs._createdAt != rhs._createdAt {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -44318,7 +44437,7 @@ nonisolated extension AppDaemonPageSummaryRow: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension AppDaemonUpsertPageRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".UpsertPageRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}wiki_id\0\u{1}target\0\u{1}title\0\u{1}body\0\u{1}author\0\u{1}unrestricted\0\u{3}expected_head\0\u{3}expected_absent\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}wiki_id\0\u{1}target\0\u{1}title\0\u{1}body\0\u{1}author\0\u{1}unrestricted\0\u{3}expected_head\0\u{3}expected_absent\0\u{1}stamp\0\u{1}provenance\0\u{3}body_handle\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -44370,6 +44489,9 @@ nonisolated extension AppDaemonUpsertPageRequest: SwiftProtobuf.Message, SwiftPr
           self.expectation = .expectedAbsent(v)
         }
       }()
+      case 9: try { try decoder.decodeSingularMessageField(value: &self._stamp) }()
+      case 10: try { try decoder.decodeRepeatedMessageField(value: &self.provenance) }()
+      case 11: try { try decoder.decodeSingularMessageField(value: &self._bodyHandle) }()
       default: break
       }
     }
@@ -44410,6 +44532,15 @@ nonisolated extension AppDaemonUpsertPageRequest: SwiftProtobuf.Message, SwiftPr
     }()
     case nil: break
     }
+    try { if let v = self._stamp {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+    } }()
+    if !self.provenance.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.provenance, fieldNumber: 10)
+    }
+    try { if let v = self._bodyHandle {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -44420,6 +44551,9 @@ nonisolated extension AppDaemonUpsertPageRequest: SwiftProtobuf.Message, SwiftPr
     if lhs.body != rhs.body {return false}
     if lhs.author != rhs.author {return false}
     if lhs.expectation != rhs.expectation {return false}
+    if lhs._stamp != rhs._stamp {return false}
+    if lhs.provenance != rhs.provenance {return false}
+    if lhs._bodyHandle != rhs._bodyHandle {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -44504,43 +44638,97 @@ nonisolated extension AppDaemonUpsertPageRequest.ExpectedAbsent: SwiftProtobuf.M
 
 nonisolated extension AppDaemonUpsertPageReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".UpsertPageReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}page_id\0\u{1}outcome\0\u{1}page\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}page_id\0\u{1}outcome\0\u{1}page\0\u{3}did_create\0\u{1}event\0")
+
+  fileprivate class _StorageClass {
+    var _pageID: AppDaemonPageId? = nil
+    var _outcome: AppDaemonMutationOutcome? = nil
+    var _page: AppDaemonGetPageReply.PageBody? = nil
+    var _didCreate: Bool = false
+    var _event: AppDaemonResourceChangeEvent? = nil
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _pageID = source._pageID
+      _outcome = source._outcome
+      _page = source._page
+      _didCreate = source._didCreate
+      _event = source._event
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularMessageField(value: &self._pageID) }()
-      case 2: try { try decoder.decodeSingularMessageField(value: &self._outcome) }()
-      case 3: try { try decoder.decodeSingularMessageField(value: &self._page) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularMessageField(value: &_storage._pageID) }()
+        case 2: try { try decoder.decodeSingularMessageField(value: &_storage._outcome) }()
+        case 3: try { try decoder.decodeSingularMessageField(value: &_storage._page) }()
+        case 4: try { try decoder.decodeSingularBoolField(value: &_storage._didCreate) }()
+        case 5: try { try decoder.decodeSingularMessageField(value: &_storage._event) }()
+        default: break
+        }
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    try { if let v = self._pageID {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
-    } }()
-    try { if let v = self._outcome {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
-    } }()
-    try { if let v = self._page {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
-    } }()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      try { if let v = _storage._pageID {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+      } }()
+      try { if let v = _storage._outcome {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+      } }()
+      try { if let v = _storage._page {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+      } }()
+      if _storage._didCreate != false {
+        try visitor.visitSingularBoolField(value: _storage._didCreate, fieldNumber: 4)
+      }
+      try { if let v = _storage._event {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+      } }()
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonUpsertPageReply, rhs: AppDaemonUpsertPageReply) -> Bool {
-    if lhs._pageID != rhs._pageID {return false}
-    if lhs._outcome != rhs._outcome {return false}
-    if lhs._page != rhs._page {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._pageID != rhs_storage._pageID {return false}
+        if _storage._outcome != rhs_storage._outcome {return false}
+        if _storage._page != rhs_storage._page {return false}
+        if _storage._didCreate != rhs_storage._didCreate {return false}
+        if _storage._event != rhs_storage._event {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
