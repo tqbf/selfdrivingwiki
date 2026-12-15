@@ -969,6 +969,14 @@ public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
         stateLock.unlock()
     }
 
+    /// A lost stream can hide commits even when unary RPCs are still healthy.
+    public func invalidateStoreEventStream(error: any Error) {
+        DebugLog.store("Store event stream failed for \(wikiID.rawValue): \(error)")
+        handleEpochMismatch()
+        noteTransportDegraded()
+        fireReloadSignalOnce()
+    }
+
     /// Coalesce every staleness detection in this epoch lifecycle into ONE
     /// reload signal for the session wiring.
     private func fireReloadSignalOnce() {

@@ -26,9 +26,15 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
     private let uploadProgress = UploadProgress()
 
     private final class StoreStreams: Sendable {
-        let tasks = Mutex<[Task<Void, Never>]>([])
+        struct Subscription {
+            let id: UUID
+            let epoch: UInt64
+            let task: Task<Void, Never>
+        }
 
-        deinit { tasks.withLock { $0.forEach { $0.cancel() } } }
+        let tasks = Mutex<[WikiID: Subscription]>([:])
+
+        deinit { tasks.withLock { $0.values.forEach { $0.task.cancel() } } }
     }
 
     private let streams = StoreStreams()
@@ -49,7 +55,7 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
 
     public func stopStoreEvents() {
         streams.tasks.withLock {
-            $0.forEach { $0.cancel() }
+            $0.values.forEach { $0.task.cancel() }
             $0.removeAll()
         }
     }
@@ -57,14 +63,18 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
     private func startStoreEvents(_ reply: DaemonSinkHandshakeReply) {
         guard let deliverEvent else { return }
         streams.tasks.withLock { tasks in
-            tasks.forEach { $0.cancel() }
-            tasks = reply.perWiki.map { watermark in
+            for watermark in reply.perWiki {
                 let wikiID = WikiID(rawValue: watermark.wikiID)
+                // A different wiki's handshake can advertise a newer cursor
+                // than this live stream has delivered. Keep the live stream.
+                if tasks[wikiID]?.epoch == reply.daemonEpoch { continue }
+                tasks[wikiID]?.task.cancel()
+                let id = UUID()
                 let cursor = AppDaemonStoreEventCursor.with {
                     $0.epoch = reply.daemonEpoch
                     $0.sequence = watermark.lastSequence
                 }
-                return session.subscribeStoreEvents(wikiID: wikiID, cursor: cursor) { frame in
+                let task = session.subscribeStoreEvents(wikiID: wikiID, cursor: cursor) { frame in
                     guard case .store(let store) = frame.event, store.hasWikiID,
                           store.wikiID.value == wikiID.rawValue, frame.epoch == cursor.epoch else {
                         throw Self.invalidReply
@@ -76,11 +86,15 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
                     let data = try JSONEncoder().encode(DaemonStoreEventEnvelope(event: event))
                     try Task.checkCancellation()
                     deliverEvent(data)
-                } ended: { [streamFailed] error in
-                    // Do not resume an expired cursor or synthesize a store event. The
-                    // owner reloads authoritative state and handshakes again to rearm.
-                    streamFailed(wikiID, error)
+                } ended: { [weak streams, streamFailed] error in
+                    let wasCurrent = streams?.tasks.withLock { tasks in
+                        guard tasks[wikiID]?.id == id else { return false }
+                        tasks.removeValue(forKey: wikiID)
+                        return true
+                    } ?? false
+                    if wasCurrent { streamFailed(wikiID, error) }
                 }
+                tasks[wikiID] = .init(id: id, epoch: reply.daemonEpoch, task: task)
             }
         }
     }
@@ -142,9 +156,6 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
             reply = DaemonStoreReply(result: result, error: nil)
         } catch let failure as AppDaemonFailure where !failure.isTransportFailure {
             reply = DaemonStoreReply(result: nil, error: failure.storeError)
-        } catch {
-            stopStoreEvents()
-            throw error
         }
         return .init(version: request.version, requestID: request.requestID, family: request.family,
                      operation: request.operation, payload: try DaemonStoreWire.encode(reply))
@@ -258,6 +269,11 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
         case .sessionBootstrap:
             let bootstrap = try await sessionBootstrap(wikiID: WikiID(rawValue: store.wikiID))
             payload = try JSONEncoder().encode(bootstrap.snapshot)
+            // Bootstrap can prepare a wiki absent from the daemon-wide handshake.
+            startStoreEvents(.init(daemonEpoch: bootstrap.eventCursor.epoch, perWiki: [
+                .init(wikiID: store.wikiID, changeToken: bootstrap.snapshot.changeToken,
+                      lastSequence: bootstrap.eventCursor.sequence)
+            ]))
         case .chatTranscriptCheckpoint:
             let input = try Self.decode(DaemonChatTranscriptCheckpointRequest.self, store.payload)
             let output = try await session.storeSmall(.with {

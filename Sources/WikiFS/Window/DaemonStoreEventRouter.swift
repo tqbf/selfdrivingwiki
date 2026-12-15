@@ -3,6 +3,8 @@ import Foundation
 import WikiCtlCore
 import WikiDaemonContract
 import WikiFSCore
+import WikiFSEngine
+import WikiFSTypes
 
 // Phase 3 slice 3 (plans/daemon-only-access.md 3.2 + 2c): the app's
 // store-connection event sink. The remote store connection's daemon-side
@@ -52,6 +54,34 @@ final class DaemonStoreEventRouter: NSObject, WikiDaemonEventSink,
     /// the factory seam).
     func register(store: RemoteWikiStore) {
         lock.withLock { stores[ObjectIdentifier(store)] = StoreBox(store: store) }
+    }
+
+    static func selectedStoreTransport(
+        xpc: XPCStoreTransport, grpc: LazyGRPCStoreTransport?
+    ) -> any RemoteWikiStoreTransport {
+        if let grpc { return grpc }
+        return xpc
+    }
+
+    func makeStoreFactories(
+        xpc: XPCStoreTransport, grpc: LazyGRPCStoreTransport?,
+        degraded: (@Sendable () -> Void)? = nil, recovered: (@Sendable () -> Void)? = nil
+    ) -> StorePlugin.StoreOpenFactories {
+        let transport = Self.selectedStoreTransport(xpc: xpc, grpc: grpc)
+        return .remoteStore { context in
+            let store = RemoteWikiStore(transport: transport, wikiID: WikiID(rawValue: context.wikiID))
+            store.onTransportDegraded = degraded
+            store.onTransportRecovered = recovered
+            self.register(store: store)
+            return store
+        }
+    }
+
+    func storeStreamFailed(wikiID: WikiID? = nil, error: any Error) {
+        let liveStores = lock.withLock { stores.values.compactMap(\.store) }
+        for store in liveStores where wikiID == nil || store.wikiID == wikiID {
+            store.invalidateStoreEventStream(error: error)
+        }
     }
 
     func deliverEvent(_ payload: Data) {

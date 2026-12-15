@@ -7,7 +7,9 @@ import Testing
 import WikiDaemonContract
 import WikiDaemonGRPC
 import WikiDaemonGRPCContract
+@testable import WikiFS
 import WikiFSCore
+import WikiFSEngine
 @testable import wikid
 
 @Suite(.serialized, .timeLimit(.minutes(3)))
@@ -23,6 +25,73 @@ struct GRPCStoreDispatchTests {
         let payloads = Mutex<[Data]>([])
 
         func deliverEvent(_ payload: Data) { payloads.withLock { $0.append(payload) } }
+    }
+
+    @Test func appFactoryDeliversAcrossWikiHandshakesAndRecovers() async throws {
+        let directory = try makeDirectory()
+        defer { remove(directory) }
+        let daemon = WikiDaemon(containerDirectory: directory)
+        let first = try createWiki(daemon)
+        let second = try createWiki(daemon, name: "Second wiki")
+        _ = try await daemon.domainCommandStore(wikiID: first)
+        _ = try await daemon.domainCommandStore(wikiID: second)
+        defer {
+            daemon.storeEvents.closeWikiDelivery(first)
+            daemon.storeEvents.closeWikiDelivery(second)
+        }
+        // The registry client is main-actor isolated in production (built in
+        // WikiFSApp.init); construct it the same way, then leave the main
+        // actor so the session closure stays nonisolated.
+        let registry = await MainActor.run {
+            WikiRegistryClient(containerDirectory: directory, accessMode: .remote, daemonInvoker: nil)
+        }
+        let router = DaemonStoreEventRouter(registryClient: registry)
+        let client = Mutex<AppDaemonSessionClient?>(nil)
+        let bootstrapCount = Mutex(0)
+        let grpc = LazyGRPCStoreTransport(bootstrap: {
+            bootstrapCount.withLock { $0 += 1 }
+            return try #require(client.withLock { $0 })
+        }, deliverEvent: { router.deliverEvent($0) }, streamFailed: {
+            router.storeStreamFailed(wikiID: $0, error: $1)
+        })
+        let xpc = XPCStoreTransport(invoker: { _, _, _ in Issue.record("Unexpected XPC request") })
+        let factory = try #require(router.makeStoreFactories(xpc: xpc, grpc: grpc).makeStore)
+        let a = try #require(try factory(.init(databaseURL: directory, wikiID: first.rawValue)) as? RemoteWikiStore)
+        let b = try #require(try factory(.init(databaseURL: directory, wikiID: second.rawValue)) as? RemoteWikiStore)
+        let bus = WikiEventBus(wikiID: first)
+        let events = Mutex<[String]>([])
+        bus.subscribe(.page) { event in events.withLock { $0.append(event.id) } }
+        a.eventBus = bus
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon),
+                              sessionReady: { value in client.withLock { $0 = value } }) { _ in
+            try await a.warmSession()
+            try await b.warmSession()
+            #expect(bootstrapCount.withLock { $0 } == 1)
+            let page = try await a.createPage(title: "After second handshake")
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !events.withLock({ $0.contains(page.id.rawValue) }) {
+                guard ContinuousClock.now < deadline else { throw Timeout() }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let before = events.withLock { $0 }
+            router.storeStreamFailed(wikiID: first, error: Timeout())
+            #expect(a.sessionEpoch() == nil)
+            #expect(b.sessionEpoch() != nil)
+            try await a.warmSession()
+            #expect(a.sessionEpoch() == daemon.daemonEpoch)
+            #expect(events.withLock { $0 } == before)
+            await grpc.close()
+        }
+    }
+
+    @Test func transportSwitchDefaultsToXPC() {
+        let xpc = XPCStoreTransport(invoker: { _, _, _ in Issue.record("Unexpected XPC request") })
+        let selected = DaemonStoreEventRouter.selectedStoreTransport(xpc: xpc, grpc: nil)
+        #expect((selected as? XPCStoreTransport) === xpc)
+        #expect(StoreModeConfiguration.resolveTransport(environment: [:], enabledInDefaults: false) == .xpc)
+        #expect(StoreModeConfiguration.resolveTransport(
+            environment: [StoreModeConfiguration.transportKey: "1"], enabledInDefaults: false) == .grpc)
+        #expect(StoreModeConfiguration.resolveTransport(environment: [:], enabledInDefaults: true) == .grpc)
     }
 
     @Test func liveWriteDeliversIdenticalStoreEvents() async throws {
