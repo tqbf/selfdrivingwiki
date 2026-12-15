@@ -1741,6 +1741,19 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                         payload: GRPCStoreMapping.encodeLegacyRequest(resolve))
                     return try GRPCStoreMapping.resolveStoreOutcomeReply(result)
                 },
+                getStoreSinkHandshake: { _ in
+                    let snapshot = try daemon.grpcSinkHandshake()
+                    return .with {
+                        $0.daemonEpoch = snapshot.daemonEpoch
+                        $0.perWiki = snapshot.perWiki.map { watermark in
+                            .with {
+                                $0.wikiID.value = watermark.wikiID
+                                $0.changeToken = watermark.changeToken
+                                $0.lastSequence = watermark.lastSequence
+                            }
+                        }
+                    }
+                },
                 getStoreSessionBootstrap: { session, request in
                     let wikiID = try GRPCStoreMapping.stagingWikiID(request.wikiID, present: request.hasWikiID)
                     let cursor = daemon.storeEvents.startCursor(wikiID: WikiID(rawValue: wikiID))

@@ -3358,6 +3358,19 @@ message ResolveStoreOutcomeReply {
 // Store session bootstrap
 // ============================================================================
 
+message GetStoreSinkHandshakeRequest {}
+
+message GetStoreSinkHandshakeReply {
+  uint64 daemon_epoch = 1;
+  repeated StoreSinkHandshakeWatermark per_wiki = 2;
+}
+
+message StoreSinkHandshakeWatermark {
+  WikiId wiki_id = 1;
+  string change_token = 2;
+  uint64 last_sequence = 3;
+}
+
 message GetStoreSessionBootstrapRequest {
   WikiId wiki_id = 1;
 }

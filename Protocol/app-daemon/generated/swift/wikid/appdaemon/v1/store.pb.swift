@@ -18735,6 +18735,55 @@ public nonisolated struct AppDaemonResolveStoreOutcomeReply: Sendable {
   public init() {}
 }
 
+public nonisolated struct AppDaemonGetStoreSinkHandshakeRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct AppDaemonGetStoreSinkHandshakeReply: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var daemonEpoch: UInt64 = 0
+
+  public var perWiki: [AppDaemonStoreSinkHandshakeWatermark] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct AppDaemonStoreSinkHandshakeWatermark: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var wikiID: AppDaemonWikiId {
+    get {_wikiID ?? AppDaemonWikiId()}
+    set {_wikiID = newValue}
+  }
+  /// Returns true if `wikiID` has been explicitly set.
+  public var hasWikiID: Bool {self._wikiID != nil}
+  /// Clears the value of `wikiID`. Subsequent reads from it will return its default value.
+  public mutating func clearWikiID() {self._wikiID = nil}
+
+  public var changeToken: String = String()
+
+  public var lastSequence: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _wikiID: AppDaemonWikiId? = nil
+}
+
 public nonisolated struct AppDaemonGetStoreSessionBootstrapRequest: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -45200,6 +45249,104 @@ nonisolated extension AppDaemonResolveStoreOutcomeReply.Unknown: SwiftProtobuf.M
   }
 
   public static func ==(lhs: AppDaemonResolveStoreOutcomeReply.Unknown, rhs: AppDaemonResolveStoreOutcomeReply.Unknown) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonGetStoreSinkHandshakeRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".GetStoreSinkHandshakeRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonGetStoreSinkHandshakeRequest, rhs: AppDaemonGetStoreSinkHandshakeRequest) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonGetStoreSinkHandshakeReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".GetStoreSinkHandshakeReply"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}daemon_epoch\0\u{3}per_wiki\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.daemonEpoch) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.perWiki) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.daemonEpoch != 0 {
+      try visitor.visitSingularUInt64Field(value: self.daemonEpoch, fieldNumber: 1)
+    }
+    if !self.perWiki.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.perWiki, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonGetStoreSinkHandshakeReply, rhs: AppDaemonGetStoreSinkHandshakeReply) -> Bool {
+    if lhs.daemonEpoch != rhs.daemonEpoch {return false}
+    if lhs.perWiki != rhs.perWiki {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonStoreSinkHandshakeWatermark: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".StoreSinkHandshakeWatermark"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}wiki_id\0\u{3}change_token\0\u{3}last_sequence\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._wikiID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.changeToken) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.lastSequence) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._wikiID {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    if !self.changeToken.isEmpty {
+      try visitor.visitSingularStringField(value: self.changeToken, fieldNumber: 2)
+    }
+    if self.lastSequence != 0 {
+      try visitor.visitSingularUInt64Field(value: self.lastSequence, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonStoreSinkHandshakeWatermark, rhs: AppDaemonStoreSinkHandshakeWatermark) -> Bool {
+    if lhs._wikiID != rhs._wikiID {return false}
+    if lhs.changeToken != rhs.changeToken {return false}
+    if lhs.lastSequence != rhs.lastSequence {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

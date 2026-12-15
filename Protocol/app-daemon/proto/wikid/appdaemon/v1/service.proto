@@ -95,6 +95,7 @@ service AppDaemon {
   // --- Store session bootstrap (step 2) ---
 
   rpc GetStoreSessionBootstrap(GetStoreSessionBootstrapRequest) returns (GetStoreSessionBootstrapReply);
+  rpc GetStoreSinkHandshake(GetStoreSinkHandshakeRequest) returns (GetStoreSinkHandshakeReply);
 
   // --- Search (step 2) ---
 

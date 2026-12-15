@@ -100,6 +100,7 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         public var commitPayloadUpload: @Sendable (DaemonSessionStore.SessionContext, AppDaemonCommitPayloadUploadRequest) async throws -> AppDaemonCommitPayloadUploadReply
         public var readPayloadChunk: @Sendable (DaemonSessionStore.SessionContext, AppDaemonReadPayloadChunkRequest) async throws -> AppDaemonReadPayloadChunkReply
         public var resolveStoreOutcome: @Sendable (DaemonSessionStore.SessionContext, AppDaemonResolveStoreOutcomeRequest) async throws -> AppDaemonResolveStoreOutcomeReply
+        public var getStoreSinkHandshake: @Sendable (DaemonSessionStore.SessionContext) async throws -> AppDaemonGetStoreSinkHandshakeReply
         public var getStoreSessionBootstrap: @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetStoreSessionBootstrapRequest) async throws -> AppDaemonGetStoreSessionBootstrapReply
 
         public init(
@@ -214,6 +215,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             resolveStoreOutcome: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonResolveStoreOutcomeRequest) async throws -> AppDaemonResolveStoreOutcomeReply = { _, _ in
                 throw AppDaemonFailure(code: .unavailable, message: "resolveStoreOutcome not wired")
             },
+            getStoreSinkHandshake: @escaping @Sendable (DaemonSessionStore.SessionContext) async throws -> AppDaemonGetStoreSinkHandshakeReply = { _ in
+                throw AppDaemonFailure(code: .unavailable, message: "getStoreSinkHandshake not wired")
+            },
             getStoreSessionBootstrap: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetStoreSessionBootstrapRequest) async throws -> AppDaemonGetStoreSessionBootstrapReply = { _, _ in
                 throw AppDaemonFailure(code: .unavailable, message: "getStoreSessionBootstrap not wired")
             }
@@ -267,6 +271,7 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             self.commitPayloadUpload = commitPayloadUpload
             self.readPayloadChunk = readPayloadChunk
             self.resolveStoreOutcome = resolveStoreOutcome
+            self.getStoreSinkHandshake = getStoreSinkHandshake
             self.getStoreSessionBootstrap = getStoreSessionBootstrap
         }
     }
@@ -694,6 +699,16 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             let session = try authenticate(request.metadata)
             let reply = try await handlers.resolveStoreOutcome(session, request.message)
             return GRPCCore.ServerResponse(message: reply)
+        }
+    }
+
+    public func getStoreSinkHandshake(
+        request: GRPCCore.ServerRequest<AppDaemonGetStoreSinkHandshakeRequest>,
+        context: GRPCCore.ServerContext
+    ) async throws -> GRPCCore.ServerResponse<AppDaemonGetStoreSinkHandshakeReply> {
+        try await wire {
+            let session = try authenticate(request.metadata)
+            return GRPCCore.ServerResponse(message: try await handlers.getStoreSinkHandshake(session))
         }
     }
 

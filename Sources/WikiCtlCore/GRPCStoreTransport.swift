@@ -25,8 +25,90 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
     private let session: AppDaemonSessionClient
     private let uploadProgress = UploadProgress()
 
-    public init(session: AppDaemonSessionClient) {
+    private final class StoreStreams: Sendable {
+        let tasks = Mutex<[Task<Void, Never>]>([])
+
+        deinit { tasks.withLock { $0.forEach { $0.cancel() } } }
+    }
+
+    private let streams = StoreStreams()
+    private let deliverEvent: (@Sendable (Data) -> Void)?
+    private let streamFailed: @Sendable (WikiID, any Error) -> Void
+
+    public init(
+        session: AppDaemonSessionClient,
+        deliverEvent: (@Sendable (Data) -> Void)? = nil,
+        streamFailed: @escaping @Sendable (WikiID, any Error) -> Void = { wikiID, error in
+            DebugLog.store("Store event stream ended for \(wikiID.rawValue): \(error)")
+        }
+    ) {
         self.session = session
+        self.deliverEvent = deliverEvent
+        self.streamFailed = streamFailed
+    }
+
+    public func stopStoreEvents() {
+        streams.tasks.withLock {
+            $0.forEach { $0.cancel() }
+            $0.removeAll()
+        }
+    }
+
+    private func startStoreEvents(_ reply: DaemonSinkHandshakeReply) {
+        guard let deliverEvent else { return }
+        streams.tasks.withLock { tasks in
+            tasks.forEach { $0.cancel() }
+            tasks = reply.perWiki.map { watermark in
+                let wikiID = WikiID(rawValue: watermark.wikiID)
+                let cursor = AppDaemonStoreEventCursor.with {
+                    $0.epoch = reply.daemonEpoch
+                    $0.sequence = watermark.lastSequence
+                }
+                return session.subscribeStoreEvents(wikiID: wikiID, cursor: cursor) { frame in
+                    guard case .store(let store) = frame.event, store.hasWikiID,
+                          store.wikiID.value == wikiID.rawValue, frame.epoch == cursor.epoch else {
+                        throw Self.invalidReply
+                    }
+                    guard frame.sequence > cursor.sequence else { return }
+                    let batch = try store.batch.map(Self.storeChange)
+                    let event = DaemonStoreEvent(epoch: frame.epoch, wikiID: wikiID.rawValue,
+                        sequence: frame.sequence, changeToken: store.changeToken, batch: batch)
+                    let data = try JSONEncoder().encode(DaemonStoreEventEnvelope(event: event))
+                    try Task.checkCancellation()
+                    deliverEvent(data)
+                } ended: { [streamFailed] error in
+                    // Do not resume an expired cursor or synthesize a store event. The
+                    // owner reloads authoritative state and handshakes again to rearm.
+                    streamFailed(wikiID, error)
+                }
+            }
+        }
+    }
+
+    private static func storeChange(_ event: AppDaemonResourceChange) throws -> DaemonResourceChangeEvent {
+        let change: String
+        switch event.kind {
+        case .created: change = "created"
+        case .updated: change = "updated"
+        case .deleted: change = "deleted"
+        case .unspecified, .UNRECOGNIZED:
+            // A current daemon only stamps concrete change kinds.
+            throw invalidReply
+        }
+        let target: (kind: String?, id: String)
+        switch event.target {
+        case .page(let value): target = ("page", value.id.value)
+        case .source(let value): target = ("source", value.id.value)
+        case .chat(let value): target = ("chat", value.id.value)
+        case .bookmark(let value): target = ("bookmark", value.id.value)
+        case .log(let value): target = ("log", value.id.value)
+        case .systemPrompt(let value): target = ("systemPrompt", value.legacyID)
+        case .wikiIndex(let value): target = ("wikiIndex", value.legacyID)
+        case .strategy(let value): target = ("strategy", value.legacyID)
+        case .legacyUnclassified(let value): target = (nil, value.id)
+        case nil: throw invalidReply
+        }
+        return .init(kind: target.kind, id: target.id, change: change, seq: event.seq)
     }
 
     public var connectionIdentifier: String? { nil }
@@ -60,6 +142,9 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
             reply = DaemonStoreReply(result: result, error: nil)
         } catch let failure as AppDaemonFailure where !failure.isTransportFailure {
             reply = DaemonStoreReply(result: nil, error: failure.storeError)
+        } catch {
+            stopStoreEvents()
+            throw error
         }
         return .init(version: request.version, requestID: request.requestID, family: request.family,
                      operation: request.operation, payload: try DaemonStoreWire.encode(reply))
@@ -84,9 +169,6 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
             payload = try await Self.sendBlob(session, operation: operation, store: store)
         case .mutation:
             payload = try await Self.sendMutation(operation, store: store, session: session)
-        case .notMapped:
-            throw AppDaemonFailure(code: .capabilityMismatch,
-                                   message: "Store operation is not mapped to gRPC: \(operation.rawValue)")
         }
         return payload
     }
@@ -106,6 +188,16 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
     private func sendDedicated(_ operation: DaemonStoreOperation, store: DaemonStoreRequest) async throws -> Data {
         let payload: Data
         switch operation {
+        case .sinkHandshake:
+            let reply = try await session.getStoreSinkHandshake()
+            let watermarks = try reply.perWiki.map { watermark in
+                guard watermark.hasWikiID, !watermark.wikiID.value.isEmpty else { throw Self.invalidReply }
+                return DaemonSinkHandshakeWatermark(wikiID: watermark.wikiID.value,
+                    changeToken: watermark.changeToken, lastSequence: watermark.lastSequence)
+            }
+            let handshake = DaemonSinkHandshakeReply(daemonEpoch: reply.daemonEpoch, perWiki: watermarks)
+            payload = try JSONEncoder().encode(handshake)
+            startStoreEvents(handshake)
         case .getPage:
             let input = try Self.decode(DaemonGetPageRequest.self, store.payload)
             let output = try await session.getPage(.with {
