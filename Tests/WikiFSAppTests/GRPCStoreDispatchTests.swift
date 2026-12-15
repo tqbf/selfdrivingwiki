@@ -1,6 +1,7 @@
 #if os(macOS)
 import CryptoKit
 import Foundation
+import Synchronization
 import Testing
 @testable import WikiCtlCore
 import WikiDaemonContract
@@ -18,8 +19,218 @@ struct GRPCStoreDispatchTests {
 
     private struct Timeout: Error {}
 
+    private final class EventSink: NSObject, WikiDaemonEventSink, Sendable {
+        let payloads = Mutex<[Data]>([])
+
+        func deliverEvent(_ payload: Data) { payloads.withLock { $0.append(payload) } }
+    }
+
+    @Test func liveWriteDeliversIdenticalStoreEvents() async throws {
+        let directory = try makeDirectory()
+        defer {
+            do { try FileManager.default.removeItem(at: directory) }
+            catch { Issue.record("Fixture cleanup failed: \(error)") }
+        }
+        let daemon = WikiDaemon(containerDirectory: directory)
+        let wiki = try createWiki(daemon)
+        let store = try await daemon.domainCommandStore(wikiID: wiki)
+        defer { daemon.storeEvents.closeWikiDelivery(wiki) }
+        let seedDeadline = ContinuousClock.now + .seconds(5)
+        while daemon.storeEvents.startCursor(wikiID: wiki).sequence == 0 {
+            guard ContinuousClock.now < seedDeadline else { throw Timeout() }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let xpc = EventSink()
+        let registration = daemon.registerEventSink(xpc)
+        defer { daemon.unregisterEventSink(id: registration) }
+        _ = daemon.sinkHandshake(sinkRegistrationID: registration)
+        let grpc = Mutex<[Data]>([])
+        var handlers = makeGRPCStoreHandlers(daemon: daemon)
+        let produce = try #require(handlers.storeEvents)
+        handlers.storeEvents = { request, write in
+            let cursor = request.resumeCursor
+            for sequence in [cursor.sequence - 1, cursor.sequence] {
+                try await write(.with {
+                    $0.epoch = cursor.epoch
+                    $0.sequence = sequence
+                    $0.store.wikiID = request.wikiID
+                })
+            }
+            try await produce(request, write)
+        }
+        try await withSession(in: directory, handlers: handlers,
+                              deliverEvent: { data in grpc.withLock { $0.append(data) } }) { transport in
+            let request = try JSONEncoder().encode(DaemonSinkHandshakeRequest())
+            let reply = try await send(.sinkHandshake, payload: request, wiki: wiki, transport: transport)
+            let handshake = try JSONDecoder().decode(DaemonSinkHandshakeReply.self, from: #require(reply.result))
+            let watermark = try #require(handshake.perWiki.first)
+            let page = try await store.createPage(title: "Shared delivery")
+            let deadline = ContinuousClock.now + .seconds(5)
+            while grpc.withLock({ $0.isEmpty }) {
+                guard ContinuousClock.now < deadline else { throw Timeout() }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let decoder = JSONDecoder()
+            let delivered = try decoder.decode(DaemonStoreEventEnvelope.self,
+                                               from: #require(grpc.withLock { $0.first }))
+            let legacy = try xpc.payloads.withLock { $0 }.map {
+                try decoder.decode(DaemonStoreEventEnvelope.self, from: $0)
+            }
+            // Both paths serialize the same coordinator stamp, not separate counters.
+            #expect(delivered == legacy.first { $0.event.sequence == delivered.event.sequence })
+            #expect(delivered.event.epoch == handshake.daemonEpoch)
+            #expect(delivered.event.wikiID == wiki.rawValue)
+            #expect(delivered.event.sequence == watermark.lastSequence + 1)
+            let current = try #require(daemon.grpcSinkHandshake().perWiki.first)
+            #expect(delivered.event.changeToken == current.changeToken)
+            let change = try #require(delivered.event.batch.first)
+            #expect(delivered.event.batch.count == 1)
+            #expect(change.kind == "page")
+            #expect(change.id == page.id.rawValue)
+            #expect(change.change == "created")
+        }
+    }
+
+    @Test func staleEpochEndsStreamAndHandshakeRecovers() async throws {
+        let directory = try makeDirectory()
+        defer {
+            do { try FileManager.default.removeItem(at: directory) }
+            catch { Issue.record("Fixture cleanup failed: \(error)") }
+        }
+        let daemon = WikiDaemon(containerDirectory: directory)
+        let wiki = try createWiki(daemon)
+        let store = try await daemon.domainCommandStore(wikiID: wiki)
+        defer { daemon.storeEvents.closeWikiDelivery(wiki) }
+        let attempts = Mutex(0)
+        let events = Mutex<[Data]>([])
+        let failures = Mutex<[AppDaemonFailure]>([])
+        var handlers = makeGRPCStoreHandlers(daemon: daemon)
+        let handshake = handlers.getStoreSinkHandshake
+        handlers.getStoreSinkHandshake = { session in
+            var reply = try await handshake(session)
+            let first = attempts.withLock { value in
+                value += 1
+                return value == 1
+            }
+            if first { reply.daemonEpoch ^= 1 }
+            return reply
+        }
+        var session: AppDaemonSessionClient?
+        try await withSession(in: directory, handlers: handlers,
+                              deliverEvent: { data in events.withLock { $0.append(data) } },
+                              streamFailed: { _, error in
+            guard let failure = error as? AppDaemonFailure else {
+                Issue.record("Expected typed failure, got \(error)")
+                return
+            }
+            failures.withLock { $0.append(failure) }
+        }, sessionReady: { session = $0 }) { transport in
+            let client = try #require(session)
+            let request = try JSONEncoder().encode(DaemonSinkHandshakeRequest())
+            _ = try await send(.sinkHandshake, payload: request, wiki: wiki, transport: transport)
+            try await waitUntil { failures.withLock { !$0.isEmpty } && client.activeSubscriptionCount == 0 }
+            #expect(failures.withLock { $0.map(\.code) } == [.resyncRequired])
+            #expect(events.withLock { $0.isEmpty })
+            let reply = try await send(.sinkHandshake, payload: request, wiki: wiki, transport: transport)
+            #expect(reply.error == nil)
+            let page = try await store.createPage(title: "After resync")
+            try await waitUntil {
+                try events.withLock { payloads in
+                    try payloads.contains {
+                        try JSONDecoder().decode(DaemonStoreEventEnvelope.self, from: $0)
+                            .event.batch.contains { $0.id == page.id.rawValue }
+                    }
+                }
+            }
+            #expect(client.activeSubscriptionCount == 1)
+        }
+    }
+
+    @Test func sessionClientReplaysFromOlderCursor() async throws {
+        let directory = try makeDirectory()
+        defer {
+            do { try FileManager.default.removeItem(at: directory) }
+            catch { Issue.record("Fixture cleanup failed: \(error)") }
+        }
+        let daemon = WikiDaemon(containerDirectory: directory)
+        let wiki = try createWiki(daemon)
+        let store = try await daemon.domainCommandStore(wikiID: wiki)
+        defer { daemon.storeEvents.closeWikiDelivery(wiki) }
+        try await waitUntil { daemon.storeEvents.startCursor(wikiID: wiki).sequence > 0 }
+        let baseline = daemon.storeEvents.startCursor(wikiID: wiki)
+        var pageIDs: [PageID] = []
+        for title in ["First replay", "Second replay", "Third replay"] {
+            pageIDs.append(try await store.createPage(title: title).id)
+        }
+        let endSequence = baseline.sequence + UInt64(pageIDs.count)
+        try await waitUntil { daemon.storeEvents.startCursor(wikiID: wiki).sequence == endSequence }
+        var session: AppDaemonSessionClient?
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon),
+                              sessionReady: { session = $0 }) { _ in
+            let client = try #require(session)
+            let events = Mutex<[AppDaemonDaemonEvent]>([])
+            let task = client.subscribeStoreEvents(wikiID: wiki, cursor: .with {
+                $0.epoch = baseline.epoch
+                $0.sequence = baseline.sequence
+            }) { event in
+                events.withLock { $0.append(event) }
+            } ended: { error in
+                Issue.record("Unexpected replay failure: \(error)")
+            }
+            defer { task.cancel() }
+            try await waitUntil { events.withLock { $0.count >= pageIDs.count } }
+            let replay = events.withLock { $0 }
+            #expect(replay.map(\.sequence) == Array((baseline.sequence + 1)...endSequence))
+            #expect(replay.map { $0.store.batch.first?.page.id.value } == pageIDs.map { Optional($0.rawValue) })
+        }
+    }
+
+    private func waitUntil(_ ready: () throws -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while try !ready() {
+            guard ContinuousClock.now < deadline else { throw Timeout() }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    @Test func handshakeMatchesLegacyMetadataAndUsesGRPCLogTail() async throws {
+        let directory = try makeDirectory()
+        defer {
+            do { try FileManager.default.removeItem(at: directory) }
+            catch { Issue.record("Fixture cleanup failed: \(error)") }
+        }
+        let daemon = WikiDaemon(containerDirectory: directory)
+        let first = try createWiki(daemon, name: "First handshake wiki")
+        let second = try createWiki(daemon, name: "Second handshake wiki")
+        _ = try await daemon.domainCommandStore(wikiID: first)
+        _ = try await daemon.domainCommandStore(wikiID: second)
+        defer {
+            daemon.storeEvents.closeWikiDelivery(first)
+            daemon.storeEvents.closeWikiDelivery(second)
+        }
+        let payload = try JSONEncoder().encode(DaemonSinkHandshakeRequest())
+        let legacy = try await legacyReply(.sinkHandshake, payload: payload, wiki: first,
+                                           exporter: WikiDaemonExporter(daemon: daemon))
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+            let reply = try await send(.sinkHandshake, payload: payload, wiki: first, transport: transport)
+            #expect(reply.error == nil)
+            let decoded = try JSONDecoder().decode(DaemonSinkHandshakeReply.self, from: #require(reply.result))
+            let expected = try JSONDecoder().decode(DaemonSinkHandshakeReply.self, from: #require(legacy.result))
+            #expect(decoded.daemonEpoch == expected.daemonEpoch)
+            #expect(decoded.perWiki.map(\.wikiID) == [first.rawValue, second.rawValue].sorted())
+            #expect(decoded.perWiki.map(\.changeToken) == expected.perWiki.map(\.changeToken))
+            // gRPC starts at the coordinator log tail, not the legacy XPC delivery
+            // watermark. Bootstrap and change-token reconciliation cover earlier writes.
+            #expect(decoded.perWiki.allSatisfy { $0.lastSequence == daemon.storeEvents.startCursor(
+                wikiID: WikiID(rawValue: $0.wikiID)).sequence })
+        }
+    }
+
     private func withSession(
         in directory: URL, handlers: AppDaemonServiceProvider.Handlers,
+        deliverEvent: (@Sendable (Data) -> Void)? = nil,
+        streamFailed: @escaping @Sendable (WikiID, any Error) -> Void = { _, error in Issue.record("Unexpected stream failure: \(error)") },
+        sessionReady: (AppDaemonSessionClient) -> Void = { _ in },
         run: (GRPCStoreTransport) async throws -> Void
     ) async throws {
         let sessions = DaemonSessionStore()
@@ -41,7 +252,8 @@ struct GRPCStoreDispatchTests {
                 daemonInstanceID: offer.daemonInstanceID, expiresAt: offer.expiresAt))
             defer { client.close() }
             try await client.bootstrap()
-            try await run(GRPCStoreTransport(session: client))
+            sessionReady(client)
+            try await run(GRPCStoreTransport(session: client, deliverEvent: deliverEvent, streamFailed: streamFailed))
         } catch {
             await listener.stop()
             throw error
@@ -101,7 +313,7 @@ struct GRPCStoreDispatchTests {
                     stamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
                 case .small, .list, .blob:
                     stamp = nil
-                case .dedicated, .notMapped: continue
+                case .dedicated: continue
                 }
                 do {
                     let reply = try await send(operation, payload: malformed, wiki: wiki, transport: transport, stamp: stamp)

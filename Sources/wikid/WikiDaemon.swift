@@ -2208,6 +2208,18 @@ final class WikiDaemon: @unchecked Sendable {
     /// The handshake NEVER resolves a store: the token fold is a cheap
     /// bounded read over the already-prepared stores, snapshot under the
     /// daemon queue and executed outside it.
+    func grpcSinkHandshake() throws -> DaemonSinkHandshakeReply {
+        let prepared = queue.sync { openStores.sorted { $0.key.rawValue < $1.key.rawValue } }
+        let watermarks = try prepared.map { wikiID, store in
+            // Read the cursor first so a concurrent write is eligible for replay.
+            let cursor = storeEvents.startCursor(wikiID: wikiID)
+            return DaemonSinkHandshakeWatermark(
+                wikiID: wikiID.rawValue, changeToken: try store.changeToken().rawString,
+                lastSequence: cursor.sequence)
+        }
+        return DaemonSinkHandshakeReply(daemonEpoch: daemonEpoch, perWiki: watermarks)
+    }
+
     func sinkHandshake(sinkRegistrationID: UUID?) -> DaemonSinkHandshakeReply {
         let prepared: [(wikiID: String, store: GRDBWikiStore)] = queue.sync {
             openStores

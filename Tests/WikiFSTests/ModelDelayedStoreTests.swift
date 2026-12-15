@@ -490,10 +490,13 @@ struct DelayedStoreGateContractTests {
     ///   continuation attach — out of scope for this harness.
     @Test func openAfterTimeoutSurfacesTimeoutAndLateOpenIsHarmlessNoOp() async throws {
         let timeout = Duration.milliseconds(100)
-        // 50 ms margin over the timeout: the open must land clearly AFTER the
-        // timeout fired, so the "timeout surfaces" assertion stays
-        // deterministic under parallel-suite load.
-        let openDelay = Duration.milliseconds(150)
+        // The open must land clearly AFTER the timeout fired, so the
+        // "timeout surfaces" assertion stays deterministic under
+        // parallel-suite load. The margin was 50 ms and it starved on CI:
+        // a loaded runner delayed the timeout continuation past the opener,
+        // wait() passed through, and the assertion failed. One second of
+        // grace absorbs that starvation while the test stays fast.
+        let openDelay = Duration.milliseconds(1000)
         let gate = DelayedStoreGate(name: "open-after-timeout-h7")
         let timedOut = try await withWatchdog(watchdogFor: Self.hangWatchdog) {
             () -> Bool in

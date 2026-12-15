@@ -354,6 +354,19 @@ public enum AppDaemonAppDaemon: Sendable {
                 type: .unary
             )
         }
+        /// Namespace for "GetStoreSinkHandshake" metadata.
+        public enum GetStoreSinkHandshake: Sendable {
+            /// Request type for "GetStoreSinkHandshake".
+            public typealias Input = AppDaemonGetStoreSinkHandshakeRequest
+            /// Response type for "GetStoreSinkHandshake".
+            public typealias Output = AppDaemonGetStoreSinkHandshakeReply
+            /// Descriptor for "GetStoreSinkHandshake".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "wikid.appdaemon.v1.AppDaemon"),
+                method: "GetStoreSinkHandshake",
+                type: .unary
+            )
+        }
         /// Namespace for "Search" metadata.
         public enum Search: Sendable {
             /// Request type for "Search".
@@ -757,6 +770,7 @@ public enum AppDaemonAppDaemon: Sendable {
             ReadPayloadChunk.descriptor,
             ResolveStoreOutcome.descriptor,
             GetStoreSessionBootstrap.descriptor,
+            GetStoreSinkHandshake.descriptor,
             Search.descriptor,
             Autocomplete.descriptor,
             UpgradeSearchIndex.descriptor,
@@ -1174,6 +1188,20 @@ extension AppDaemonAppDaemon {
             request: GRPCCore.StreamingServerRequest<AppDaemonGetStoreSessionBootstrapRequest>,
             context: GRPCCore.ServerContext
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonGetStoreSessionBootstrapReply>
+
+        /// Handle the "GetStoreSinkHandshake" method.
+        ///
+        /// - Parameters:
+        ///   - request: A streaming request of `AppDaemonGetStoreSinkHandshakeRequest` messages.
+        ///   - context: Context providing information about the RPC.
+        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
+        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
+        ///     to an internal error.
+        /// - Returns: A streaming response of `AppDaemonGetStoreSinkHandshakeReply` messages.
+        func getStoreSinkHandshake(
+            request: GRPCCore.StreamingServerRequest<AppDaemonGetStoreSinkHandshakeRequest>,
+            context: GRPCCore.ServerContext
+        ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonGetStoreSinkHandshakeReply>
 
         /// Handle the "Search" method.
         ///
@@ -1953,6 +1981,20 @@ extension AppDaemonAppDaemon {
             context: GRPCCore.ServerContext
         ) async throws -> GRPCCore.ServerResponse<AppDaemonGetStoreSessionBootstrapReply>
 
+        /// Handle the "GetStoreSinkHandshake" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `AppDaemonGetStoreSinkHandshakeRequest` message.
+        ///   - context: Context providing information about the RPC.
+        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
+        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
+        ///     to an internal error.
+        /// - Returns: A response containing a single `AppDaemonGetStoreSinkHandshakeReply` message.
+        func getStoreSinkHandshake(
+            request: GRPCCore.ServerRequest<AppDaemonGetStoreSinkHandshakeRequest>,
+            context: GRPCCore.ServerContext
+        ) async throws -> GRPCCore.ServerResponse<AppDaemonGetStoreSinkHandshakeReply>
+
         /// Handle the "Search" method.
         ///
         /// - Parameters:
@@ -2730,6 +2772,20 @@ extension AppDaemonAppDaemon {
             context: GRPCCore.ServerContext
         ) async throws -> AppDaemonGetStoreSessionBootstrapReply
 
+        /// Handle the "GetStoreSinkHandshake" method.
+        ///
+        /// - Parameters:
+        ///   - request: A `AppDaemonGetStoreSinkHandshakeRequest` message.
+        ///   - context: Context providing information about the RPC.
+        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
+        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
+        ///     to an internal error.
+        /// - Returns: A `AppDaemonGetStoreSinkHandshakeReply` to respond with.
+        func getStoreSinkHandshake(
+            request: AppDaemonGetStoreSinkHandshakeRequest,
+            context: GRPCCore.ServerContext
+        ) async throws -> AppDaemonGetStoreSinkHandshakeReply
+
         /// Handle the "Search" method.
         ///
         /// - Parameters:
@@ -3407,6 +3463,17 @@ extension AppDaemonAppDaemon.StreamingServiceProtocol {
             }
         )
         router.registerHandler(
+            forMethod: AppDaemonAppDaemon.Method.GetStoreSinkHandshake.descriptor,
+            deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonGetStoreSinkHandshakeRequest>(),
+            serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonGetStoreSinkHandshakeReply>(),
+            handler: { request, context in
+                try await self.getStoreSinkHandshake(
+                    request: request,
+                    context: context
+                )
+            }
+        )
+        router.registerHandler(
             forMethod: AppDaemonAppDaemon.Method.Search.descriptor,
             deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonSearchRequest>(),
             serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonSearchReply>(),
@@ -3989,6 +4056,17 @@ extension AppDaemonAppDaemon.ServiceProtocol {
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonGetStoreSessionBootstrapReply> {
         let response = try await self.getStoreSessionBootstrap(
+            request: GRPCCore.ServerRequest(stream: request),
+            context: context
+        )
+        return GRPCCore.StreamingServerResponse(single: response)
+    }
+
+    public func getStoreSinkHandshake(
+        request: GRPCCore.StreamingServerRequest<AppDaemonGetStoreSinkHandshakeRequest>,
+        context: GRPCCore.ServerContext
+    ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonGetStoreSinkHandshakeReply> {
+        let response = try await self.getStoreSinkHandshake(
             request: GRPCCore.ServerRequest(stream: request),
             context: context
         )
@@ -4627,6 +4705,19 @@ extension AppDaemonAppDaemon.SimpleServiceProtocol {
     ) async throws -> GRPCCore.ServerResponse<AppDaemonGetStoreSessionBootstrapReply> {
         return GRPCCore.ServerResponse<AppDaemonGetStoreSessionBootstrapReply>(
             message: try await self.getStoreSessionBootstrap(
+                request: request.message,
+                context: context
+            ),
+            metadata: [:]
+        )
+    }
+
+    public func getStoreSinkHandshake(
+        request: GRPCCore.ServerRequest<AppDaemonGetStoreSinkHandshakeRequest>,
+        context: GRPCCore.ServerContext
+    ) async throws -> GRPCCore.ServerResponse<AppDaemonGetStoreSinkHandshakeReply> {
+        return GRPCCore.ServerResponse<AppDaemonGetStoreSinkHandshakeReply>(
+            message: try await self.getStoreSinkHandshake(
                 request: request.message,
                 context: context
             ),
@@ -5502,6 +5593,25 @@ extension AppDaemonAppDaemon {
             deserializer: some GRPCCore.MessageDeserializer<AppDaemonGetStoreSessionBootstrapReply>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonGetStoreSessionBootstrapReply>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "GetStoreSinkHandshake" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `AppDaemonGetStoreSinkHandshakeRequest` message.
+        ///   - serializer: A serializer for `AppDaemonGetStoreSinkHandshakeRequest` messages.
+        ///   - deserializer: A deserializer for `AppDaemonGetStoreSinkHandshakeReply` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func getStoreSinkHandshake<Result>(
+            request: GRPCCore.ClientRequest<AppDaemonGetStoreSinkHandshakeRequest>,
+            serializer: some GRPCCore.MessageSerializer<AppDaemonGetStoreSinkHandshakeRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<AppDaemonGetStoreSinkHandshakeReply>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonGetStoreSinkHandshakeReply>) async throws -> Result
         ) async throws -> Result where Result: Sendable
 
         /// Call the "Search" method.
@@ -6810,6 +6920,36 @@ extension AppDaemonAppDaemon {
             try await self.client.unary(
                 request: request,
                 descriptor: AppDaemonAppDaemon.Method.GetStoreSessionBootstrap.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "GetStoreSinkHandshake" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `AppDaemonGetStoreSinkHandshakeRequest` message.
+        ///   - serializer: A serializer for `AppDaemonGetStoreSinkHandshakeRequest` messages.
+        ///   - deserializer: A deserializer for `AppDaemonGetStoreSinkHandshakeReply` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func getStoreSinkHandshake<Result>(
+            request: GRPCCore.ClientRequest<AppDaemonGetStoreSinkHandshakeRequest>,
+            serializer: some GRPCCore.MessageSerializer<AppDaemonGetStoreSinkHandshakeRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<AppDaemonGetStoreSinkHandshakeReply>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonGetStoreSinkHandshakeReply>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: AppDaemonAppDaemon.Method.GetStoreSinkHandshake.descriptor,
                 serializer: serializer,
                 deserializer: deserializer,
                 options: options,
@@ -8312,6 +8452,31 @@ extension AppDaemonAppDaemon.ClientProtocol {
         )
     }
 
+    /// Call the "GetStoreSinkHandshake" method.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `AppDaemonGetStoreSinkHandshakeRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func getStoreSinkHandshake<Result>(
+        request: GRPCCore.ClientRequest<AppDaemonGetStoreSinkHandshakeRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonGetStoreSinkHandshakeReply>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.getStoreSinkHandshake(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonGetStoreSinkHandshakeRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonGetStoreSinkHandshakeReply>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
     /// Call the "Search" method.
     ///
     /// - Parameters:
@@ -9751,6 +9916,35 @@ extension AppDaemonAppDaemon.ClientProtocol {
             metadata: metadata
         )
         return try await self.getStoreSessionBootstrap(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "GetStoreSinkHandshake" method.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func getStoreSinkHandshake<Result>(
+        _ message: AppDaemonGetStoreSinkHandshakeRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonGetStoreSinkHandshakeReply>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<AppDaemonGetStoreSinkHandshakeRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.getStoreSinkHandshake(
             request: request,
             options: options,
             onResponse: handleResponse

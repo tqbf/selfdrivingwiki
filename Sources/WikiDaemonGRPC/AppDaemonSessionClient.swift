@@ -3,6 +3,7 @@ import Foundation
 import GRPCCore
 import GRPCNIOTransportHTTP2Posix
 import WikiDaemonGRPCContract
+import WikiFSTypes
 
 /// What the XPC admission call hands the client: where the endpoint is and
 /// which short-lived bootstrap credential admits it. JSON over XPC — the
@@ -301,6 +302,12 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
         try await unary(request) { try await stub.upgradeSearchIndex(request: $0, options: $1) }
     }
 
+    public func getStoreSinkHandshake() async throws -> AppDaemonGetStoreSinkHandshakeReply {
+        try await unary(AppDaemonGetStoreSinkHandshakeRequest()) {
+            try await stub.getStoreSinkHandshake(request: $0, options: $1)
+        }
+    }
+
     public func getStoreSessionBootstrap(
         _ request: AppDaemonGetStoreSessionBootstrapRequest
     ) async throws -> AppDaemonGetStoreSessionBootstrapReply {
@@ -487,6 +494,51 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
                 self?.forgetSubscription(task)
             }
         }
+    }
+
+    public func subscribeStoreEvents(
+        wikiID: WikiID, cursor: AppDaemonStoreEventCursor,
+        receive: @escaping @Sendable (AppDaemonDaemonEvent) throws -> Void,
+        ended: @escaping @Sendable (any Error) -> Void
+    ) -> Task<Void, Never> {
+        let task = lock.withLock {
+            let task = Task {
+                do {
+                    try Task.checkCancellation()
+                    let bearer = try self.requireBearerSync()
+                    var options = CallOptions.defaults
+                    options.timeout = nil
+                    try await self.stub.subscribeEvents(
+                        request: ClientRequest(message: AppDaemonSubscribeEventsRequest.with {
+                            $0.families = [.store]
+                            $0.wikiID.value = wikiID.rawValue
+                            $0.resumeCursor = cursor
+                        }, metadata: Self.authorization(bearer)), options: options
+                    ) { response in
+                        for try await event in response.messages {
+                            try Task.checkCancellation()
+                            try receive(event)
+                        }
+                    }
+                    if !Task.isCancelled {
+                        ended(AppDaemonFailure(code: .unavailable, message: "Store event stream ended"))
+                    }
+                } catch {
+                    if !Task.isCancelled { ended(Self.typed(error)) }
+                }
+            }
+            if closed { task.cancel() } else { subscriptionTasks.append(task) }
+            return task
+        }
+        Task { [weak self] in
+            await task.value
+            self?.forgetSubscription(task)
+        }
+        return task
+    }
+
+    package var activeSubscriptionCount: Int {
+        lock.withLock { subscriptionTasks.count }
     }
 
     private func forgetSubscription(_ task: Task<Void, Never>) {

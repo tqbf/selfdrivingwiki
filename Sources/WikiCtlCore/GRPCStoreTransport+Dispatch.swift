@@ -7,7 +7,6 @@ extension GRPCStoreTransport {
         case dedicated, small, list, blob
         /// Submit a stamped write through the typed StoreMutation RPC.
         case mutation
-        case notMapped
     }
 
     /// The one exhaustive classification of every store operation. A new
@@ -63,7 +62,7 @@ extension GRPCStoreTransport {
              .workspaceMerge, .workspaceRefresh, .workspaceResolveConflict, .workspaceRetryMerge:
             return .mutation
         case .sinkHandshake:
-            return .notMapped
+            return .dedicated
         }
     }
 }

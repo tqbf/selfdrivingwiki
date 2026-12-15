@@ -109,14 +109,20 @@ jobs:
         timeout-minutes: 30
         env:
           SKIP: 'CLITantivyLegResolverTests|TantivySmokeTests|TantivyShadowIndexTests|TantivyBM25LegCutoverTests|TantivyAutocompleteTests|RunAwaitsTurnTests|SourceEmbeddingSearchTests|PdfExtractionServiceTests|YouTubeEmbedWebViewTests|QuoteHighlightWebViewTests|SplitDiffSnapshotTests|BlobSchemeHandlerTests|ReaderRenderPerfTests|TransclusionEmbedTests|PageDetailViewHostedTests|PageVersionTests|EnumeratorDeletionTests|BlobVacuumTests|AgentCASTests|GenerationGateLaneTests|WorkspaceStagingTests|WorkspaceMergeCompletenessTests|IngestIsolationTests|IngestGateTests|ChatSummaryTests|ProjectionTreeTests|SessionManagerTests|SidebarDropBuilderIntegrationTests|MediaEmbedPlayerTests|Phase6PinningModelTests|DropLinkTextViewDropTests|ComposerTextViewTests|EditorAutocompleteHostedTests|ComposerAutocompleteHostedTests|ChatAutocompleteSelectionTests|ChatAutocompletePanelPlacementTests|ActivityPermissionPendingRowTests|AddressBarLayoutHostedTests|BookmarkInsertPositionTests|SidebarDragPasteboardBridgeTests|SidebarSelectAllShortcutTests|SourceWebAnchorTests|FootnoteAnchorTests|RetryStuckRegressionTests|ExternalWriteBookmarkRefreshTests|ExternalWriteDraftRefreshTests|RuntimeCommandLocatorIntegrationTests|ManagedExtractorProcessExecutorTests'
-        run: xcrun swift test --parallel --num-workers 1 --filter WikiFSCoreTests --skip "$SKIP"
+        # The chunk carries timing-sensitive contracts (gate margins,
+        # concurrency high-water marks, boot budgets) that intermittently
+        # starve on the shared runner pool: 2026-12-15 failed four runs on
+        # four different tests, each green locally. The wrapper retries
+        # once after a cooldown; a deterministic failure still fails both
+        # attempts.
+        run: scripts/ci-retry.sh xcrun swift test --parallel --num-workers 1 --filter WikiFSCoreTests --skip "$SKIP"
       - name: Test serialized Cordis search suites
         # Real Tantivy and CLI search can starve a small cooperative pool when
         # they run with the broad suite. Keep this required gate at one worker.
         timeout-minutes: 15
         env:
           WIKIFS_APP_TESTS: "1"
-        run: SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect SessionManagerTests --filter 'SearchCordisBoundaryPolicyTests|SessionManagerTests|CLITantivyLegResolverTests|TantivyAutocompleteTests|TantivyBM25LegCutoverTests'
+        run: scripts/ci-retry.sh env SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect SessionManagerTests --filter 'SearchCordisBoundaryPolicyTests|SessionManagerTests|CLITantivyLegResolverTests|TantivyAutocompleteTests|TantivyBM25LegCutoverTests'
       - name: Test opt-in chat lifecycle suites
         # This opt-in app target contains source-contract and daemon lifecycle
         # tests only. It does not host AppKit or WebKit views, so it avoids the
@@ -129,7 +135,7 @@ jobs:
         timeout-minutes: 15
         env:
           WIKIFS_APP_TESTS: "1"
-        run: SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect ChatPresentationAPIManifestTests --filter 'ChatPresentationAPIManifestTests|DaemonChatUsageTests|DaemonChatControllerMetadataTests|DaemonChatControllerTests|DaemonWorkloadClientTimeoutTests|WikiChangeBridgeTests'
+        run: scripts/ci-retry.sh env SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect ChatPresentationAPIManifestTests --filter 'ChatPresentationAPIManifestTests|DaemonChatUsageTests|DaemonChatControllerMetadataTests|DaemonChatControllerTests|DaemonWorkloadClientTimeoutTests|WikiChangeBridgeTests'
       - name: Test Phase 5 portable WebKit-facing security suites
         # This enables the macOS app-test target, then runs only the portable
         # Phase 5 bridge, package-scheme, external-activation, and host/session
@@ -140,7 +146,7 @@ jobs:
         timeout-minutes: 15
         env:
           WIKIFS_APP_TESTS: "1"
-        run: SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect 'configuration factory creates fresh ephemeral components' --filter 'RendererPackageSchemeHandlerTests|RendererContentWorldBridgeTests|RendererExternalLinkRedemptionGateTests|WikiAppWebViewSessionTests|WikiAppWebViewTests'
+        run: scripts/ci-retry.sh env SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect 'configuration factory creates fresh ephemeral components' --filter 'RendererPackageSchemeHandlerTests|RendererContentWorldBridgeTests|RendererExternalLinkRedemptionGateTests|WikiAppWebViewSessionTests|WikiAppWebViewTests'
       - name: Test daemon store integration suites
         # The daemon store integration tier: executor, RemoteWikiStore, the
         # concurrency and dedupe outcome contracts, session bootstrap, store
@@ -176,7 +182,7 @@ jobs:
         timeout-minutes: 15
         env:
           WIKIFS_APP_TESTS: "1"
-        run: SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect RemoteWikiStoreTests --filter 'DaemonStoreCommandExecutorTests|RemoteWikiStoreTests|RemoteStoreConcurrencyTests|RemoteStoreDedupeTests|RemoteStoreSessionBootstrapTests|DaemonStoreEventTests|WikiDaemonEventSinkTests'
+        run: scripts/ci-retry.sh env SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect RemoteWikiStoreTests --filter 'DaemonStoreCommandExecutorTests|RemoteWikiStoreTests|RemoteStoreConcurrencyTests|RemoteStoreDedupeTests|RemoteStoreSessionBootstrapTests|DaemonStoreEventTests|WikiDaemonEventSinkTests'
       # --- App–daemon wire contract (plans/app-daemon-wire-contract.md) ----
       # Required gates, NO continue-on-error: schema drift or a breaking
       # edit must fail the build.
@@ -193,10 +199,10 @@ jobs:
         timeout-minutes: 20
         env:
           WIKIFS_APP_TESTS: "1"
-        run: SWIFT_TEST_NUM_WORKERS=1 WIKIFS_INTEROP_PEER="$PWD/tools/app-daemon-interop/target/debug/app-daemon-interop" scripts/test-optin-app-tests-reconciled.sh --expect 'App Daemon Rust interop' --filter 'AppDaemonAdmissionTests|AppDaemonRustInteropTests'
+        run: scripts/ci-retry.sh env SWIFT_TEST_NUM_WORKERS=1 WIKIFS_INTEROP_PEER="$PWD/tools/app-daemon-interop/target/debug/app-daemon-interop" scripts/test-optin-app-tests-reconciled.sh --expect 'App Daemon Rust interop' --filter 'AppDaemonAdmissionTests|AppDaemonRustInteropTests'
       - name: App-daemon contract suites (source contracts)
         timeout-minutes: 15
-        run: SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect 'App Daemon proto coverage' --filter 'AppDaemonProtoCoverageTests|AppDaemonBootstrapOnlyContractTests|AppDaemonSessionStoreContractTests'
+        run: scripts/ci-retry.sh env SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect 'App Daemon proto coverage' --filter 'AppDaemonProtoCoverageTests|AppDaemonBootstrapOnlyContractTests|AppDaemonSessionStoreContractTests'
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.0'

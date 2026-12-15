@@ -71,7 +71,7 @@ struct AppDaemonProtoCoverageTests {
         "GetPage", "ListPages", "UpsertPage",
         "StoreSmall", "StoreList", "StoreBlob", "StoreMutation",
         "BeginPayloadUpload", "AppendPayloadChunk", "CommitPayloadUpload", "ReadPayloadChunk",
-        "ResolveStoreOutcome", "GetStoreSessionBootstrap",
+        "ResolveStoreOutcome", "GetStoreSessionBootstrap", "GetStoreSinkHandshake",
         "Search", "Autocomplete", "UpgradeSearchIndex",
         "GetQueueSnapshot", "EnqueueItem", "CancelItem", "CancelAllInFlight",
         "RetryItem", "PauseQueue", "ResumeQueue", "HaltQueue", "ReorderItem",

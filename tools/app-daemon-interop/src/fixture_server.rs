@@ -212,6 +212,13 @@ impl AppDaemon for FixtureServer {
         Err(Status::unimplemented("GetStoreSessionBootstrap is schema-defined but not yet implemented (step-3 migration)"))
     }
 
+    async fn get_store_sink_handshake(
+        &self,
+        request: Request<v1::GetStoreSinkHandshakeRequest>,
+    ) -> Result<Response<v1::GetStoreSinkHandshakeReply>, Status> {
+        Err(Status::unimplemented("GetStoreSinkHandshake is schema-defined but not yet implemented (step-3 migration)"))
+    }
+
     async fn search(
         &self,
         request: Request<v1::SearchRequest>,
