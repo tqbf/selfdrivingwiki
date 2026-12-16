@@ -612,24 +612,15 @@ public final class WikiRegistryClient {
         let url = databaseURL(forWikiID: descriptor.id)
         do {
             let store = try makeStore(url)
-            if seedHome, let model = await makeModelIfEmpty(store) {
-                return await model.newPage(title: "Home")
+            if seedHome {
+                let model = WikiStoreModel(store: store)
+                await model.bootstrapFromStore()
+                return try await model.seedHomeIfEmpty()
             }
         } catch {
             DebugLog.store("WikiRegistryClient: createDatabase failed for \(descriptor.id.rawValue): \(error)")
         }
         return nil
-    }
-
-    /// Wrap a freshly-opened store in a model only when it has no pages, so
-    /// the caller seeds a Home exactly once. Returns nil if pages already
-    /// exist.
-    private func makeModelIfEmpty(_ store: WikiStore) async -> WikiStoreModel? {
-        let model = WikiStoreModel(store: store)
-        // Plan P1.3: construction performs no store work — bootstrap the
-        // projections before the emptiness check means anything.
-        await model.bootstrapFromStore()
-        return model.summaries.isEmpty ? model : nil
     }
 
     /// Force any committed WAL pages back into the main database file so backup

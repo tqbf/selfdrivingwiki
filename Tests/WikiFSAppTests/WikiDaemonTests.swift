@@ -38,6 +38,49 @@ struct WikiDaemonTests {
         await daemon.shutdown()
     }
 
+    @Test func homeSeedSkipsCreationWhenListPagesThrows() {
+        enum ReadError: Error { case unavailable }
+        var descriptor = WikiDescriptor.make(displayName: "Existing Wiki")
+        descriptor.homePageID = PageID(rawValue: ULID.generate())
+
+        let result = WikiDaemon.descriptorAfterHomeSeed(
+            descriptor,
+            listPages: { throw ReadError.unavailable },
+            createHome: {
+                Issue.record("Home must not be created after a failed read")
+                return PageID(rawValue: ULID.generate())
+            })
+
+        #expect(result == descriptor)
+    }
+
+    @Test func homeSeedPreservesConfiguredHomeInEmptyStore() {
+        var descriptor = WikiDescriptor.make(displayName: "Recreated Wiki")
+        descriptor.homePageID = PageID(rawValue: ULID.generate())
+        var createdHome = false
+
+        let result = WikiDaemon.descriptorAfterHomeSeed(
+            descriptor,
+            listPages: { [] },
+            createHome: {
+                createdHome = true
+                return PageID(rawValue: ULID.generate())
+            })
+
+        #expect(createdHome)
+        #expect(result == descriptor)
+    }
+
+    @Test func homeSeedSetsHomeInFreshEmptyStore() {
+        let descriptor = WikiDescriptor.make(displayName: "Fresh Wiki")
+        let homeID = PageID(rawValue: ULID.generate())
+
+        let result = WikiDaemon.descriptorAfterHomeSeed(
+            descriptor, listPages: { [] }, createHome: { homeID })
+
+        #expect(result.homePageID == homeID)
+    }
+
     // MARK: - Registry: listWikis
 
     @Test func listWikisEmptyOnFreshDirectory() {

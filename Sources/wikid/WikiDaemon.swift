@@ -1195,6 +1195,24 @@ final class WikiDaemon: @unchecked Sendable {
     }
     #endif
 
+    static func descriptorAfterHomeSeed(
+        _ descriptor: WikiDescriptor,
+        listPages: () throws -> [WikiPageSummary],
+        createHome: () throws -> PageID
+    ) -> WikiDescriptor {
+        do {
+            guard try listPages().isEmpty else { return descriptor }
+            let homeID = try createHome()
+            guard descriptor.homePageID == nil else { return descriptor }
+            var updated = descriptor
+            updated.homePageID = homeID
+            return updated
+        } catch {
+            DebugLog.store("wikid: Home seeding failed for \(descriptor.id): \(error)")
+            return descriptor
+        }
+    }
+
     /// Synchronous test/Linux compatibility boundary. Production uses
     /// `createWiki(name:) async` with `StoreBootstrap` and child profiles.
     func testFixtureCreateWiki(name: String) -> Data? {
@@ -1223,29 +1241,14 @@ final class WikiDaemon: @unchecked Sendable {
                 return (nil, nil)
             }
 
-            // Seed a Home page if the store is empty (mirrors WikiRegistryClient.createWiki)
             if let store = openStores[descriptor.id] {
-                let pages = (DebugLog.trying("listPages", operation: { try store.listPages(sortBy: .newestFirst) })) ?? []
-                if pages.isEmpty {
-                    // #797: pre-fix `createdBy: nil` mapped to the shared
-                    // `legacy-import` agent, so the daemon-seeded Home page
-                    // read as `legacy-import` in `pageOrigin` / the Provenance
-                    // panel. A daemon bootstrap is an explicit (synthesized)
-                    // user action — stamp `user`.
-                    if let homePage = DebugLog.trying("createPage", operation: {
-                        try store.createPage(
-                            title: "Home",
-                            createdBy: PageAuthor.user.rawValue)
-                    }) {
-                        var desc = descriptor
-                        desc.homePageID = homePage.id
-                        registry.add(desc)
-                    } else {
-                        registry.add(descriptor)
-                    }
-                } else {
-                    registry.add(descriptor)
-                }
+                registry.add(Self.descriptorAfterHomeSeed(
+                    descriptor,
+                    listPages: { try store.listPages(sortBy: .newestFirst) },
+                    createHome: {
+                        // Bootstrap is a user action, not a legacy import (#797).
+                        try store.createPage(title: "Home", createdBy: PageAuthor.user.rawValue).id
+                    }))
             } else {
                 registry.add(descriptor)
             }

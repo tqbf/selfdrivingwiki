@@ -2611,6 +2611,14 @@ public final class WikiStoreModel {
 
     // MARK: - Mutations
 
+    public func seedHomeIfEmpty() async throws -> PageID? {
+        // Summaries can be empty after a failed refresh; only a successful
+        // store read can establish that there are no pages.
+        let pages = try await store.listPages(sortBy: .newestFirst)
+        guard pages.isEmpty else { return nil }
+        return await newPage(title: "Home")
+    }
+
     @discardableResult
     public func newPage(title: String = WikiStoreModel.defaultUntitledTitle()) async -> PageID? {
         await flushPendingSaves()
