@@ -10,21 +10,11 @@ private struct StoreAdmissionInterrupted: Error {}
 
 // MARK: - Store-mode composition (Phase 3 slice 3)
 
-/// What the app constructed for the launch-fixed
-/// `StoreModeConfiguration.resolvedMode`. REMOTE fills every field:
-/// `transport`/`invoker`/`router` share ONE daemon connection (the same
-/// live-object injection pattern as `makeDaemonTransport`). The DEBUG
-/// local override — and a failed remote connection — leave the remote
-/// pieces nil: the registry client degrades to typed lifecycle failures
-/// (`daemonInvokerUnavailable`, never a local write), and the catalog build
-/// fails explicitly in remote mode (no session can boot without the store
-/// transport; no local open is ever substituted).
-struct StoreModeComposition {
+/// The app's remote store and registry share one XPC connection for admission and event registration.
+private struct StoreModeComposition {
     let registry: WikiRegistryClient
-    let transport: XPCStoreTransport?
-    let invoker: GRPCWikiRegistryInvoker?
-    let router: DaemonStoreEventRouter?
-    var grpcStore: LazyGRPCStoreTransport? = nil
+    let router: DaemonStoreEventRouter
+    let grpcStore: LazyGRPCStoreTransport
 }
 
 /// A weak, Sendable hop into the `@MainActor` health monitor. The remote
@@ -90,9 +80,8 @@ struct WikiFSApp: App {
     private let daemonTransportBridge: DaemonTransportAppBridge
     /// Adapts typed transport events into queue/chat ownership policy.
     private let daemonTransportCoordinator: DaemonTransportAppCoordinator
-    /// The shared gRPC wiki-store session when the development switch
-    /// selects gRPC for store traffic; nil on the default XPC path.
-    private let grpcStoreTransport: LazyGRPCStoreTransport?
+    /// The shared gRPC transport for wiki stores.
+    private let grpcStoreTransport: LazyGRPCStoreTransport
     /// App-wide queue engine. Owns the hot-swap daemon client; drives
     /// extraction/ingestion workloads DAEMON-SIDE (P4.3: the app constructs
     /// no queue provider and executes no workload — it enqueues and projects
@@ -237,11 +226,9 @@ struct WikiFSApp: App {
         // to daemon failure: a daemon-down run stays remote and degrades
         // through the health surface.
         let storeAccessMode = StoreModeConfiguration.resolvedMode
-        let transportSelection = StoreModeConfiguration.resolvedTransport
-        DebugLog.store("WikiFSApp: wiki store transport = \(transportSelection.rawValue)")
-        let storeModeComposition = Self.makeStoreModeComposition(
-            containerDirectory: directory, selection: transportSelection)
-        self.grpcStoreTransport = storeModeComposition.grpcStore
+        let storeModeComposition = Self.makeStoreModeComposition(containerDirectory: directory)
+        let grpcStore = storeModeComposition.grpcStore
+        self.grpcStoreTransport = grpcStore
         // Populate wikis BEFORE handing the registry to @State so SwiftUI's
         // first render sees a non-empty list.  activateNow: false means
         // activeWikiID stays nil for that render — NSTableView's initial
@@ -297,16 +284,8 @@ struct WikiFSApp: App {
             })
 
         let activityTracker = QueueActivityTracker(loader: QueueClosedWikiNameLoader.daemonLoader { wikiID in
-            // The closed-wiki name reader: the DAEMON answers each target
-            // read over the shared store transport (P5 — no local read
-            // pool). The transport is mandatory in remote mode (the
-            // fail-explicit contract above).
-            guard let storeTransport = storeModeComposition.transport else {
-                preconditionFailure(
-                    "Remote store composition failed at launch — "
-                        + "no local fallback exists")
-            }
-            return RemoteWikiStore(transport: storeTransport, wikiID: wikiID)
+            // Read closed-wiki names from the daemon, not from local files.
+            RemoteWikiStore(transport: grpcStore, wikiID: wikiID)
         })
         let queueEngine = runtimeController.client
         activityTracker.attach(engine: queueEngine)
@@ -317,48 +296,15 @@ struct WikiFSApp: App {
         _localQueueRuntimeController = State(initialValue: runtimeController)
         _activityTracker = State(initialValue: activityTracker)
 
-        // Store-mode cutover (plans/daemon-only-access.md Phase 3 item 1 +
-        // slice 3): the launch-fixed mode resolved `storeModeComposition`
-        // above; the catalog consumes it here. Remote (the default in every
-        // configuration): every wiki session's store is a `RemoteWikiStore`
-        // over the shared app-scoped XPC store transport — no local
-        // GRDBWikiStore is ever opened. Local (the DEBUG-only
-        // `WIKI_ALLOW_LOCAL_STORE` override): nil factories keep
-        // StorePlugin's production local open. The mode is never a response
-        // to daemon failure.
         let appCatalog = {
             do {
-                let storeOpenFactories: StorePlugin.StoreOpenFactories?
-                if storeAccessMode == .remote {
-                    // The plumbing bundle is MANDATORY in remote mode (the
-                    // fail-explicit contract): a missing transport fails the
-                    // catalog build — never a local open. (The invoker is
-                    // already injected INTO the registry client by the
-                    // composition builder; the catalog needs only the
-                    // transport and the firehose router.)
-                    guard let storeTransport = storeModeComposition.transport,
-                        let eventRouter = storeModeComposition.router
-                    else {
-                        preconditionFailure(
-                            "Remote store composition failed at launch — "
-                                + "no local fallback exists")
-                    }
-                    // Degradation UX (Phase 3 item 4): transport-level
-                    // store failures feed the EXISTING health state
-                    // machine (the wiki-window reconnecting banner); the
-                    // first successful call stands it back down. Writes
-                    // still fail explicitly through their normal throw
-                    // path — this only drives the surface.
-                    let healthFeed = WeakDaemonHealthBox(transportMonitor)
-                    storeOpenFactories = eventRouter.makeStoreFactories(
-                        xpc: storeTransport, grpc: storeModeComposition.grpcStore,
-                        degraded: { healthFeed { $0.noteStoreTransportDegraded() } },
-                        recovered: { healthFeed { $0.noteStoreTransportRecovered() } })
-                } else {
-                    // Local store access: nil factories keep StorePlugin's
-                    // production local open (DEBUG override only).
-                    storeOpenFactories = nil
-                }
+                // Store transport failures drive the reconnecting banner.
+                // Failed writes still throw to their callers.
+                let healthFeed = WeakDaemonHealthBox(transportMonitor)
+                let storeOpenFactories = storeModeComposition.router.makeStoreFactories(
+                    grpc: grpcStore,
+                    degraded: { healthFeed { $0.noteStoreTransportDegraded() } },
+                    recovered: { healthFeed { $0.noteStoreTransportRecovered() } })
                 return try AppPluginCatalog.build(factories: AppPluginCatalogFactories(
                     base: BasePluginCatalogFactories(
                         agentProviderServices: providerServices),
@@ -475,75 +421,36 @@ struct WikiFSApp: App {
         }
     }
 
-    /// Build the store-mode composition for the launch-fixed mode.
-    ///
-    /// REMOTE: one daemon connection shared by the store transport, the
-    /// mediated-registry invoker (injected INTO the registry client), and
-    /// the firehose router — registered with the exporter BEFORE any store
-    /// operation exists to send (same-connection XPC messages deliver in
-    /// issue order, so the handshake correlates the registered sink and
-    /// flips it live). A connection failure here degrades explicitly: the
-    /// registry client keeps remote semantics with no invoker (typed
-    /// `daemonInvokerUnavailable` lifecycle failures, no local write path),
-    /// and the remote pieces stay nil so the catalog build fails the app at
-    /// launch — the plan's fail-explicit contract.
-    /// REMOTE-ONLY (P5): the registry client is a daemon-mediated read
-    /// cache — lifecycle ops cross the invoker, `wikis.json` is only ever
-    /// read, and firehose registry events refresh it — and every wiki
-    /// session boots a `RemoteWikiStore` over the shared transport. The
-    /// `allowLocalStore` override is DELETED (the sole-writer milestone):
-    /// there is no local branch, and this is never a response to daemon
-    /// failure — a daemon-down run stays remote and degrades through the
-    /// health surface. A connection failure here degrades explicitly: the
-    /// registry client keeps remote semantics with no invoker (typed
-    /// `daemonInvokerUnavailable` lifecycle failures, no local write path),
-    /// and the remote pieces stay nil so the catalog build fails the app at
-    /// launch — the plan's fail-explicit contract.
-    private static func makeStoreModeComposition(
-        containerDirectory: URL,
-        selection: StoreModeConfiguration.Transport
-    ) -> StoreModeComposition {
+    /// Set up XPC admission and registry event registration before the first gRPC store request.
+    private static func makeStoreModeComposition(containerDirectory: URL) -> StoreModeComposition {
         let connection: WikiDaemonConnection
-        let invoker: GRPCWikiRegistryInvoker
         do {
             connection = try WikiDaemonConnection.connect()
-            invoker = GRPCWikiRegistryInvoker(connection: connection)
         } catch {
-            DebugLog.store(
-                "WikiFSApp: store daemon connection failed at launch: \(error)")
-            return StoreModeComposition(
-                registry: WikiRegistryClient(
-                    containerDirectory: containerDirectory,
-                    accessMode: .remote,
-                    daemonInvoker: nil),
-                transport: nil, invoker: nil, router: nil)
+            DebugLog.store("WikiFSApp: store daemon connection failed at launch: \(error)")
+            preconditionFailure("Remote store composition failed at launch — no local fallback exists")
         }
+        let invoker = GRPCWikiRegistryInvoker(connection: connection)
         let registry = WikiRegistryClient(
             containerDirectory: containerDirectory,
             accessMode: .remote,
             daemonInvoker: invoker)
         let router = DaemonStoreEventRouter(registryClient: registry)
         connection.registerEventSink(router)
-        let grpcStore: LazyGRPCStoreTransport? = selection == .grpc ? LazyGRPCStoreTransport(
+        let grpcStore = LazyGRPCStoreTransport(
             bootstrap: { try await DaemonGRPCSession.bootstrap(connection: connection) },
             deliverEvent: { router.deliverEvent($0) },
-            streamFailed: { router.storeStreamFailed(wikiID: $0, error: $1) }) : nil
-        if let grpcStore {
-            connection.setInterruptionHandler { [weak grpcStore, weak router] in
-                Task {
-                    await grpcStore?.reset()
-                    router?.storeStreamFailed(error: StoreAdmissionInterrupted())
-                }
-            }
-            connection.setInvalidationHandler { [weak grpcStore] in
-                Task { await grpcStore?.close() }
+            streamFailed: { router.storeStreamFailed(wikiID: $0, error: $1) })
+        connection.setInterruptionHandler { [weak grpcStore, weak router] in
+            Task {
+                await grpcStore?.reset()
+                router?.storeStreamFailed(error: StoreAdmissionInterrupted())
             }
         }
-        return StoreModeComposition(
-            registry: registry,
-            transport: XPCStoreTransport(connection: connection),
-            invoker: invoker,
-            router: router, grpcStore: grpcStore)
+        connection.setInvalidationHandler { [weak grpcStore] in
+            Task { await grpcStore?.close() }
+        }
+        return StoreModeComposition(registry: registry, router: router, grpcStore: grpcStore)
     }
 
     /// App-level bootstrap: activateMostRecent + file provider wiring. Called
@@ -718,7 +625,7 @@ struct WikiFSApp: App {
         ] in
             await daemonTransportCoordinator.shutdown()
             await sessionManager.shutdownSearchRuntimes()
-            await grpcStoreTransport?.close()
+            await grpcStoreTransport.close()
             await processProfileOwner.shutdown()
             // Remove this session's extractor operation directories. Each run
             // leaves a private operation root (input/output/home/cache); a

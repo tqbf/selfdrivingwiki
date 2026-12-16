@@ -1,5 +1,4 @@
 #if os(macOS)
-import Foundation
 import WikiFSEngine
 
 // The store-mode resolution — ONE definition (plans/daemon-only-access.md).
@@ -16,20 +15,5 @@ public enum StoreModeConfiguration {
     /// override mechanics were deleted at the P5 sole-writer milestone
     /// (store, read-pool, queue, index-build rows all `none`).
     public static let resolvedMode: StoreAccessMode = .remote
-
-    public enum Transport: String, Sendable {
-        case xpc, grpc
-    }
-
-    public static let transportKey = "WIKIFS_GRPC_STORE"
-    public static let resolvedTransport = resolveTransport(
-        environment: ProcessInfo.processInfo.environment,
-        enabledInDefaults: UserDefaults.standard.bool(forKey: transportKey))
-
-    public static func resolveTransport(
-        environment: [String: String], enabledInDefaults: Bool
-    ) -> Transport {
-        environment[transportKey] == "1" || enabledInDefaults ? .grpc : .xpc
-    }
 }
 #endif
