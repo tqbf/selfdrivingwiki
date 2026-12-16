@@ -1,4 +1,5 @@
 #if os(macOS)
+import CryptoKit
 import Foundation
 import SwiftProtobuf
 import WikiDaemonContract
@@ -15,7 +16,9 @@ extension GRPCStoreMapping {
             throw AppDaemonFailure(code: .storeUnexpected, message: "Could not decode GetPage reply")
         }
         let bytes = try readBody(dto.body)
-        guard bytes.count == dto.bodyByteCount, let body = String(data: bytes, encoding: .utf8) else {
+        guard bytes.count == dto.bodyByteCount, bytes.count == dto.body.declaredByteCount,
+              AppDaemonSessionClient.hex(Array(SHA256.hash(data: bytes))) == dto.body.sha256Hex,
+              let body = String(data: bytes, encoding: .utf8) else {
             throw AppDaemonFailure(code: .storeUnexpected, message: "Invalid staged page body")
         }
         return .with {

@@ -8,19 +8,11 @@
 # trip over gRPC must stay within the greater of 1.25× the XPC baseline or
 # the measured noise floor.
 #
-# What this script does today:
-#   1. Verifies the harness prerequisites (signed app, quiet-machine
-#      checks, no runaway CPU).
-#   2. Runs the paired measurement harness (swift test filter
-#      AppDaemonTransportBudget in WikiFSAppTests) once per transport,
-#      writing JSON samples to tmp/benchmark-app-daemon-grpc/.
-#   3. Compares against the recorded baseline (progress note) and fails on
-#      budget breach.
-#
-# The measurement harness lands with the family-migration PR (the gRPC
-# route must carry real workload for the comparison to mean something).
-# Until then this script exits non-success with an explicit NOT-READY
-# marker so the gate cannot silently pass.
+#   1. Checks host load before the run.
+#   2. Runs AppDaemonTransportBudgetTests once to sample both transports.
+#   3. Compares the paired JSON files in tmp/benchmark-app-daemon-grpc/.
+# The harness uses an in-process XPC exporter and a Unix-socket gRPC listener.
+# It does not require a signed app or replace the signed smoke test.
 
 set -uo pipefail
 
@@ -30,18 +22,76 @@ OUT="$REPO_ROOT/tmp/benchmark-app-daemon-grpc"
 log() { printf '%s\n' "$*"; }
 fail() { printf 'benchmark-app-daemon-grpc: FAIL: %s\n' "$*" >&2; exit 1; }
 
-mkdir -p "$OUT"
-
-# Quiet-machine check: load average below the CPU count, no runaway
-# build processes. A busy machine invalidates the noise floor.
-CPUS="$(sysctl -n hw.ncpu)"
-LOAD="$(sysctl -n vm.loadavg | awk '{print $3}')"
-if awk "BEGIN{exit !($LOAD > $CPUS)}"; then
-  fail "load average $LOAD exceeds CPU count $CPUS — run on a quiet Mac"
+# The one-minute load is the first number inside the braces on macOS.
+CPUS="$(sysctl -n hw.ncpu)" || fail "cannot read CPU count"
+LOAD="$(sysctl -n vm.loadavg | awk '{print $2}')" || fail "cannot read load average"
+if ! awk -v load="$LOAD" -v cpus="$CPUS" 'BEGIN { exit !(length(load) && cpus > 0 && load < cpus) }'; then
+  fail "load average $LOAD is not below CPU count $CPUS — run on a quiet Mac"
 fi
 
 log "quiet machine: load $LOAD / $CPUS cpus"
-log "NOT READY: the paired measurement harness (AppDaemonTransportBudget) lands"
-log "with the family-migration PR, when the gRPC route carries real workload."
-log "This gate cannot pass before then, by construction."
-exit 3
+cd "$REPO_ROOT" || fail "cannot open repository root"
+mkdir -p "$OUT" || fail "cannot create $OUT"
+rm -f "$OUT/xpc-samples.json" "$OUT/grpc-samples.json" || fail "cannot clear old samples"
+WIKIFS_APP_TESTS=1 scripts/test-optin-app-tests-reconciled.sh \
+  --expect 'App-daemon transport budget' --filter AppDaemonTransportBudget || fail "measurement suite failed"
+
+log "comparing paired transport samples (ms)"
+python3 - "$OUT" <<'PY'
+import json
+import math
+from pathlib import Path
+from statistics import median
+import sys
+
+operations = {"coldConnect": 3, "pageOpen": 20, "search": 20, "queueRoundTrip": 5}
+
+
+def read_samples(transport):
+    path = Path(sys.argv[1]) / f"{transport}-samples.json"
+    with path.open() as file:
+        report = json.load(file)
+    if report["transport"] != transport:
+        raise ValueError(f"{path.name}: wrong transport")
+    samples = report["samplesMs"]
+    for operation, minimum in operations.items():
+        values = samples[operation]
+        if (not isinstance(values, list) or len(values) < minimum
+                or len(values) != report["iterationCounts"][operation]
+                or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in values)):
+            raise ValueError(f"{path.name}: invalid {operation} samples")
+    return report
+
+
+def p95(samples):
+    ordered = sorted(samples)
+    rank = (len(ordered) - 1) * 0.95
+    lo, hi = math.floor(rank), math.ceil(rank)
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (rank - lo)
+
+
+try:
+    xpc, grpc = (read_samples(transport) for transport in ("xpc", "grpc"))
+    if xpc["timestamp"] != grpc["timestamp"] or xpc["iterationCounts"] != grpc["iterationCounts"]:
+        raise ValueError("sample files are not a pair")
+except (OSError, ValueError, KeyError, TypeError, OverflowError) as error:
+    sys.exit(f"benchmark-app-daemon-grpc: FAIL: {error}")
+
+print(f"sampling host: load {xpc['loadAverage']:.2f} / {xpc['hostCPUCount']} cpus")
+print(f"{'Operation':<17} {'XPC p50':>9} {'XPC p95':>9} {'gRPC p50':>9} {'Budget':>9}  Result")
+breaches = []
+for operation in operations:
+    baseline = xpc["samplesMs"][operation]
+    xpc_median, xpc_p95 = median(baseline), p95(baseline)
+    grpc_median = median(grpc["samplesMs"][operation])
+    noise = max(1.0, xpc_p95 - xpc_median)
+    budget = max(1.25 * xpc_median, xpc_median + noise)
+    passed = grpc_median <= budget
+    result = "PASS" if passed else "FAIL"
+    print(f"{operation:<17} {xpc_median:9.3f} {xpc_p95:9.3f} {grpc_median:9.3f} {budget:9.3f}  {result}")
+    if not passed:
+        breaches.append(f"{operation} by {grpc_median - budget:.3f} ms")
+if breaches:
+    sys.exit("benchmark-app-daemon-grpc: FAIL: budget exceeded: " + ", ".join(breaches))
+print("benchmark-app-daemon-grpc: PASS: all operations within budget")
+PY

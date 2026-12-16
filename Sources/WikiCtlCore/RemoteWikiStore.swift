@@ -448,6 +448,12 @@ public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
         payload: Data? = nil,
         stamp: DaemonMutationStamp? = nil
     ) async throws -> Data {
+        try await sendStoreReply(operation, payload: payload, stamp: stamp).result
+    }
+
+    private func sendStoreReply(
+        _ operation: DaemonStoreOperation, payload: Data?, stamp: DaemonMutationStamp? = nil
+    ) async throws -> (result: Data, pageBody: Data?) {
         let storeRequest = DaemonStoreRequest(
             wikiID: wikiID.rawValue,
             operation: operation.rawValue,
@@ -460,9 +466,13 @@ public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
             payload: try DaemonStoreWire.encode(storeRequest))
 
         let reply: DaemonDomainReply
+        let pageBody: Data?
         do {
-            reply = try await withDeadline(operation.rawValue) { [transport] in
-                try await transport.send(domainRequest, sinkRegistrationID: nil)
+            (reply, pageBody) = try await withDeadline(operation.rawValue) { [transport] in
+                if operation == .getPage, let grpc = transport as? GRPCStoreTransport {
+                    return try await grpc.sendWithPageBody(domainRequest)
+                }
+                return (try await transport.send(domainRequest, sinkRegistrationID: nil), nil)
             }
         } catch {
             // Transport-level failure. The transport contract does not pin
@@ -524,7 +534,7 @@ public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
         // A clean round trip ends any degradation episode (the health
         // surface stands the reconnecting state back down).
         noteTransportRecoveredIfNeeded()
-        return result
+        return (result, pageBody)
     }
 
     /// Decode one reply DTO's bytes. Internal for the slice-2 family files.
@@ -1721,12 +1731,19 @@ public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
     /// reassembles through `payloadRead` chunks with the SHA-256 check.
     public func getPage(id: PageID) async throws -> WikiPage {
         _ = try await ensureSession()
-        let result = try await sendStore(
+        let (result, inlineBody) = try await sendStoreReply(
             .getPage,
             payload: JSONEncoder().encode(DaemonGetPageRequest(id: id.rawValue)))
         let reply = try Self.decodeResult(
             DaemonGetPageReply.self, result, "getPage")
-        let body = try await readHandle(reply.body)
+        // The gRPC daemon verifies the inline bytes against the staged handle
+        // before sending the reply. Other transports still fetch the chunks.
+        let body: Data
+        if let inlineBody {
+            body = inlineBody
+        } else {
+            body = try await readHandle(reply.body)
+        }
         guard let markdown = String(data: body, encoding: .utf8) else {
             throw RemoteStoreClientError.malformedReply(
                 "getPage body was not UTF-8")

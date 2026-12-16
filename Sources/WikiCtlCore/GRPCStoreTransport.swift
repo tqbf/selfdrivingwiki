@@ -150,18 +150,23 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
     }
 
     public func send(_ request: DaemonDomainRequest, sinkRegistrationID: UUID?) async throws -> DaemonDomainReply {
+        try await sendWithPageBody(request).reply
+    }
+
+    func sendWithPageBody(_ request: DaemonDomainRequest) async throws -> (reply: DaemonDomainReply, pageBody: Data?) {
         let reply: DaemonStoreReply
+        var pageBody: Data?
         do {
-            let result = try await sendResult(request)
+            let result = try await sendResult(request, pageBody: &pageBody)
             reply = DaemonStoreReply(result: result, error: nil)
         } catch let failure as AppDaemonFailure where !failure.isTransportFailure {
             reply = DaemonStoreReply(result: nil, error: failure.storeError)
         }
-        return .init(version: request.version, requestID: request.requestID, family: request.family,
-                     operation: request.operation, payload: try DaemonStoreWire.encode(reply))
+        return (.init(version: request.version, requestID: request.requestID, family: request.family,
+                      operation: request.operation, payload: try DaemonStoreWire.encode(reply)), pageBody)
     }
 
-    private func sendResult(_ request: DaemonDomainRequest) async throws -> Data {
+    private func sendResult(_ request: DaemonDomainRequest, pageBody: inout Data?) async throws -> Data {
         guard request.family == .store, let envelope = request.payload,
               let operation = DaemonStoreOperation(rawValue: request.operation) else {
             throw Self.invalidRequest
@@ -171,7 +176,7 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
         let payload: Data
         switch Self.route(for: operation) {
         case .dedicated:
-            payload = try await sendDedicated(operation, store: store)
+            payload = try await sendDedicated(operation, store: store, pageBody: &pageBody)
         case .small:
             payload = try await sendSmall(operation, store: store)
         case .list:
@@ -196,7 +201,9 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
         return (try GRPCStoreMapping.storeSessionBootstrap(from: reply), reply.daemonEpoch, cursor)
     }
 
-    private func sendDedicated(_ operation: DaemonStoreOperation, store: DaemonStoreRequest) async throws -> Data {
+    private func sendDedicated(
+        _ operation: DaemonStoreOperation, store: DaemonStoreRequest, pageBody: inout Data?
+    ) async throws -> Data {
         let payload: Data
         switch operation {
         case .sinkHandshake:
@@ -222,6 +229,7 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
                 throw Self.invalidReply
             }
             let bytes = Data(page.body.utf8)
+            pageBody = bytes
             let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
             let metadata = DaemonPageMetadata(
                 id: page.pageID.value, title: page.title, slug: page.slug,
