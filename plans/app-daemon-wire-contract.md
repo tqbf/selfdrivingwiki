@@ -64,11 +64,11 @@ the selected tier — build it first with `make app-daemon-interop`.
   the development switch belong to that step.
 - **Cutover** — step 4. The legacy workload selectors stay on XPC; the
   gRPC surface serves the first-slice read/event family only.
-- **Signed smoke + paired benchmark** — the make targets exist
-  (`test-signed-app-daemon-grpc`, `benchmark-app-daemon-grpc`) and their
-  harness scripts document the local procedure; they require a developer
-  Mac with `signing/local.config` and a quiet machine. Cutover requires
-  their recorded evidence (AC.1, AC.6).
+- **Signed smoke + paired benchmark** — the signed smoke target
+  (`test-signed-app-daemon-grpc`) requires a developer Mac with `signing/local.config`.
+  On a quiet Mac, `make benchmark-app-daemon-grpc` runs the paired harness in
+  `Tests/WikiFSAppTests/AppDaemonTransportBudgetTests.swift`.
+  Cutover requires recorded evidence from both gates (AC.1, AC.6).
 
 ## Toolchain pins
 
