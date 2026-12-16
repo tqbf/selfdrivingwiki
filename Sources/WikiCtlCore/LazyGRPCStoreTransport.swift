@@ -30,7 +30,30 @@ public actor LazyGRPCStoreTransport: RemoteWikiStoreTransport {
     public nonisolated var connectionIdentifier: String? { nil }
 
     public func send(_ request: DaemonDomainRequest, sinkRegistrationID: UUID?) async throws -> DaemonDomainReply {
-        guard !closed else { throw CancellationError() }
+        let (id, session) = try await admittedSession()
+        do {
+            return try await session.transport.sendWithPageBody(request, propagateUnauthenticated: true).reply
+        } catch let failure as AppDaemonFailure where failure.isDaemonSessionRejection
+            || (failure.code == .unauthenticated && opening?.id != id) {
+            try Task.checkCancellation()
+            if opening?.id == id {
+                opening = nil
+                session.transport.stopStoreEvents(notifying: failure)
+                session.client.close()
+            }
+            let (_, replacement) = try await admittedSession()
+            return try await replacement.transport.send(request, sinkRegistrationID: sinkRegistrationID)
+        } catch let failure as AppDaemonFailure where failure.code == .unauthenticated && !failure.isTransportFailure {
+            let reply = DaemonStoreReply(result: nil, error: failure.storeError)
+            return .init(version: request.version, requestID: request.requestID, family: request.family,
+                         operation: request.operation, payload: try DaemonStoreWire.encode(reply))
+        }
+    }
+
+    private func admittedSession() async throws -> (UUID, Session) {
+        guard !closed else {
+            throw RemoteStoreClientError.daemonUnavailable("The daemon connection was invalidated")
+        }
         let attempt: (id: UUID, task: Task<Session, Error>)
         if let opening {
             attempt = opening
@@ -55,7 +78,12 @@ public actor LazyGRPCStoreTransport: RemoteWikiStoreTransport {
         }
         try Task.checkCancellation()
         guard opening?.id == attempt.id else { throw CancellationError() }
-        return try await session.transport.send(request, sinkRegistrationID: sinkRegistrationID)
+        return (attempt.id, session)
+    }
+
+    private func release(_ session: Session) {
+        session.transport.stopStoreEvents()
+        session.client.close()
     }
 
     /// On interruption, release the old admission; the next call can re-admit.
@@ -64,8 +92,7 @@ public actor LazyGRPCStoreTransport: RemoteWikiStoreTransport {
         opening = nil
         attempt?.task.cancel()
         if let attempt, case .success(let session) = await attempt.task.result {
-            session.transport.stopStoreEvents()
-            session.client.close()
+            release(session)
         }
     }
 

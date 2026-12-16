@@ -146,19 +146,28 @@ public struct GRPCQueueOwnershipClient: Sendable {
 }
 
 public struct GRPCQueueCommandClient: Sendable {
-    private let session: AppDaemonSessionClient
+    private let session: GRPCQueueSession
 
-    public init(session: AppDaemonSessionClient) {
+    public init(
+        session: AppDaemonSessionClient,
+        bootstrap: (@Sendable () async throws -> AppDaemonSessionClient)? = nil
+    ) {
+        self.init(session: GRPCQueueSession(client: session, bootstrap: bootstrap))
+    }
+
+    public init(session: GRPCQueueSession) {
         self.session = session
     }
 
     public func enqueue(_ request: QueueItemRequest) async throws -> QueueItem.ID {
-        let reply = try await session.enqueue(.with {
-            $0.wikiID.value = request.wikiID.rawValue
-            $0.workKind = GRPCQueuePayload.encodeKind(request.queue)
-            $0.itemPayload = GRPCQueuePayload.encode(request.payload)
-            if let dedupe = request.dedupeKey { $0.dedupeKey = dedupe.rawValue }
-        })
+        let reply = try await session.call { client in
+            try await client.enqueue(.with {
+                $0.wikiID.value = request.wikiID.rawValue
+                $0.workKind = GRPCQueuePayload.encodeKind(request.queue)
+                $0.itemPayload = GRPCQueuePayload.encode(request.payload)
+                if let dedupe = request.dedupeKey { $0.dedupeKey = dedupe.rawValue }
+            })
+        }
         guard reply.hasItemID, !reply.itemID.value.isEmpty else {
             throw AppDaemonFailure(code: .unavailable, message: "EnqueueItem reply is missing the item ID")
         }
@@ -166,7 +175,7 @@ public struct GRPCQueueCommandClient: Sendable {
     }
 
     public func loadAllActivitySnapshots() async throws -> [QueueItem.ID: QueueEngine.ActivitySnapshot] {
-        let reply = try await session.loadQueueActivitySnapshots()
+        let reply = try await session.call { client in try await client.loadQueueActivitySnapshots() }
         var snapshots: [QueueItem.ID: QueueEngine.ActivitySnapshot] = [:]
         for row in reply.rows {
             let id = try GRPCStoreMapping.queueItemID(row.itemID, present: row.hasItemID, operation: "LoadQueueActivitySnapshots")
@@ -180,7 +189,7 @@ public struct GRPCQueueCommandClient: Sendable {
     }
 
     public func loadTranscript(for itemID: QueueItem.ID) async throws -> [ChatTranscriptItem] {
-        let reply = try await session.loadQueueTranscript(.with { $0.itemID.value = itemID.rawValue })
+        let reply = try await session.call { client in try await client.loadQueueTranscript(.with { $0.itemID.value = itemID.rawValue }) }
         guard reply.items.count == reply.rows.count else {
             throw AppDaemonFailure(code: .unavailable, message: "Queue transcript reply is missing typed items")
         }
@@ -188,7 +197,7 @@ public struct GRPCQueueCommandClient: Sendable {
     }
 
     public func loadQueueReport(for id: QueueItem.ID) async throws -> QueueReportLoadResult {
-        let reply = try await session.loadQueueReport(.with { $0.itemID.value = id.rawValue })
+        let reply = try await session.call { client in try await client.loadQueueReport(.with { $0.itemID.value = id.rawValue }) }
         switch reply.outcome {
         case .loaded(let report): return .loaded(try GRPCQueueReport.decode(report))
         case .notReported: return .notReported
@@ -198,9 +207,11 @@ public struct GRPCQueueCommandClient: Sendable {
     }
 
     public func loadQueueReportSummaries(for ids: [QueueItem.ID]) async throws -> QueueReportSummariesResult {
-        let reply = try await session.loadQueueReportSummaries(.with {
-            $0.itemIds = ids.map { id in .with { $0.value = id.rawValue } }
-        })
+        let reply = try await session.call { client in
+            try await client.loadQueueReportSummaries(.with {
+                $0.itemIds = ids.map { id in .with { $0.value = id.rawValue } }
+            })
+        }
         if reply.hasUnavailableReason { return .unavailable(reason: reply.unavailableReason) }
         var summaries: [QueueItem.ID: QueueReportSummary] = [:]
         for row in reply.summaries {
@@ -213,7 +224,7 @@ public struct GRPCQueueCommandClient: Sendable {
     }
 
     public func snapshot() async throws -> QueueSnapshot {
-        let reply = try await session.queueSnapshot()
+        let reply = try await session.call { client in try await client.queueSnapshot() }
         let invalid = AppDaemonFailure(code: .unavailable, message: "Invalid queue snapshot reply")
         var snapshot = QueueSnapshot()
         for lane in reply.runStates {
@@ -277,36 +288,38 @@ public struct GRPCQueueCommandClient: Sendable {
 
     public func pause(_ queue: QueueKind) async throws {
         let kind = try wireKind(queue)
-        try await session.pauseQueue(.with { $0.kind = kind })
+        try await session.call { client in try await client.pauseQueue(.with { $0.kind = kind }) }
     }
 
     public func resume(_ queue: QueueKind) async throws {
         let kind = try wireKind(queue)
-        try await session.resumeQueue(.with { $0.kind = kind })
+        try await session.call { client in try await client.resumeQueue(.with { $0.kind = kind }) }
     }
 
     public func halt(_ queue: QueueKind) async throws {
         let kind = try wireKind(queue)
-        try await session.haltQueue(.with { $0.kind = kind })
+        try await session.call { client in try await client.haltQueue(.with { $0.kind = kind }) }
     }
 
     public func hasActiveWork(for wikiID: WikiID) async throws -> Bool {
-        try await session.hasActiveWork(.with { $0.wikiID.value = wikiID.rawValue })
+        try await session.call { client in try await client.hasActiveWork(.with { $0.wikiID.value = wikiID.rawValue }) }
     }
 
     public func reorderItem(id: QueueItem.ID, beforeItemID: QueueItem.ID?) async throws {
-        try await session.reorderItem(.with {
-            $0.itemID.value = id.rawValue
-            if let beforeItemID { $0.beforeItemID.value = beforeItemID.rawValue }
-        })
+        try await session.call { client in
+            try await client.reorderItem(.with {
+                $0.itemID.value = id.rawValue
+                if let beforeItemID { $0.beforeItemID.value = beforeItemID.rawValue }
+            })
+        }
     }
 
     public func cancelItem(_ id: QueueItem.ID) async throws {
-        try await session.cancelItem(.with { $0.itemID.value = id.rawValue })
+        try await session.call { client in try await client.cancelItem(.with { $0.itemID.value = id.rawValue }) }
     }
 
     public func retryItem(_ id: QueueItem.ID) async throws {
-        try await session.retryItem(.with { $0.itemID.value = id.rawValue })
+        try await session.call { client in try await client.retryItem(.with { $0.itemID.value = id.rawValue }) }
     }
 }
 
