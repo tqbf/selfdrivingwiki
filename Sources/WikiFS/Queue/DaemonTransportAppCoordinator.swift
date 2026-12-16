@@ -135,11 +135,16 @@ final class DaemonTransportAppCoordinator {
     ) async -> DaemonTransportAcceptanceOutcome {
         do {
             let session = try await DaemonGRPCSession.bootstrap(connection: connection)
+            var retained = false
+            defer { if !retained { session.close() } }
             let ownershipClient = GRPCQueueOwnershipClient(session: session)
             guard let epoch = try await ownershipClient.servingEpoch(),
                   isAdmitted(expectedGeneration) else { return .retry }
 
             let workloadClient = try DaemonWorkloadClient(connection: connection)
+            let commands = GRPCQueueSession(client: session) {
+                try await DaemonGRPCSession.bootstrap(connection: connection)
+            }
             let makeEndpoint: @MainActor (QueueOwnershipEpoch) -> (
                 endpoint: LocalQueueRuntimeController.DaemonEndpoint,
                 chatCoordinator: ChatDaemonCoordinator
@@ -149,11 +154,11 @@ final class DaemonTransportAppCoordinator {
                 let proxy = XPCQueueEngineProxy(
                     workloadClient: workloadClient,
                     eventSink: eventSink,
-                    queueCommands: GRPCQueueCommandClient(session: session))
+                    queueCommands: GRPCQueueCommandClient(session: commands))
                 return (
                     .init(client: proxy, epoch: epoch),
                     ChatDaemonCoordinator(
-                        client: GRPCChatCommands(session: session, workload: workloadClient),
+                        client: GRPCChatCommands(session: commands, workload: workloadClient),
                         eventSink: eventSink))
             }
 
@@ -169,6 +174,7 @@ final class DaemonTransportAppCoordinator {
                 guard isAdmitted(expectedGeneration) else { return .retry }
                 if accepted {
                     replaceChatCoordinator(daemon.chatCoordinator)
+                    retained = true
                 }
                 return accepted ? .connected : .retry
             }
@@ -177,7 +183,10 @@ final class DaemonTransportAppCoordinator {
             guard isAdmitted(expectedGeneration) else { return .retry }
             let accepted = await queueController.activateDaemon(daemon.endpoint)
             guard isAdmitted(expectedGeneration) else { return .retry }
-            if accepted { replaceChatCoordinator(daemon.chatCoordinator) }
+            if accepted {
+                replaceChatCoordinator(daemon.chatCoordinator)
+                retained = true
+            }
             return accepted ? .connected : .retry
         } catch {
             DebugLog.store("WikiFSApp: reconnect queue transition failed: \(error)")
@@ -220,6 +229,7 @@ final class DaemonTransportAppCoordinator {
                 client: workloadClient,
                 eventSink: eventSink))
         } catch {
+            replaceChatCoordinator(nil)
             DebugLog.store("WikiFSApp: interrupt re-registration failed: \(error)")
         }
     }

@@ -188,6 +188,11 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
     /// True when no recognized typed details were available in the RPC status.
     public let isTransportFailure: Bool
 
+    /// A typed rejection from the daemon, not a local missing-bearer error.
+    public var isDaemonSessionRejection: Bool {
+        code == .unauthenticated && daemonInstanceID != nil && !isTransportFailure
+    }
+
     public init(
         code: Code, message: String, retryable: Bool? = nil,
         context: AppDaemonWorkloadErrorContext? = nil,

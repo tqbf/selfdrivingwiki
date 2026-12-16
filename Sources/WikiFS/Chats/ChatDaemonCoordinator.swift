@@ -24,16 +24,16 @@ public protocol ChatDaemonCommands: AnyObject, Sendable {
 extension DaemonWorkloadClient: ChatDaemonCommands {}
 
 final class GRPCChatCommands: ChatDaemonCommands {
-    private let session: AppDaemonSessionClient
+    private let session: GRPCQueueSession
     private let workload: DaemonWorkloadClient
 
-    init(session: AppDaemonSessionClient, workload: DaemonWorkloadClient) {
+    init(session: GRPCQueueSession, workload: DaemonWorkloadClient) {
         self.session = session
         self.workload = workload
     }
 
     func submitChatTurn(_ request: ChatSubmitRequest) async throws -> ChatID {
-        let reply = try await session.submitChatTurn(.with {
+        let reply = try await session.call { client in try await client.submitChatTurn(.with {
             $0.wikiID.value = request.wikiID.rawValue
             $0.submission = GRPCChatSubmission.encode(request.submission)
             if let id = request.chatID {
@@ -47,22 +47,22 @@ final class GRPCChatCommands: ChatDaemonCommands {
                     }
                 }
             }
-        })
+        }) }
         return try GRPCStoreMapping.chatID(reply.hasChatID ? reply.chatID : nil, operation: "SubmitChatTurn reply")
     }
 
     func stopChat(wikiID: WikiID, chatID: ChatID) async throws {
-        try await session.stopChat(.with {
+        try await session.call { client in try await client.stopChat(.with {
             $0.wikiID.value = wikiID.rawValue
             $0.chatID.value = chatID.rawValue
-        })
+        }) }
     }
 
     func chatSessionState(wikiID: WikiID, chatID: ChatID) async throws -> ChatSyncSnapshot {
-        let reply = try await session.getChatSessionState(.with {
+        let reply = try await session.call { client in try await client.getChatSessionState(.with {
             $0.wikiID.value = wikiID.rawValue
             $0.chatID.value = chatID.rawValue
-        })
+        }) }
         let snapshot: ChatSyncSnapshot
         do {
             snapshot = try ChatSyncSnapshotEnvelope.decodeData(reply.syncSnapshotEnvelope)
@@ -92,12 +92,12 @@ final class GRPCChatCommands: ChatDaemonCommands {
     }
 
     func setChatConfigOption(_ request: ChatConfigOptionRequest) async throws {
-        try await session.setChatConfigOption(.with {
+        try await session.call { client in try await client.setChatConfigOption(.with {
             $0.wikiID.value = request.wikiID.rawValue
             $0.chatID.value = request.chatID.rawValue
             $0.optionID = request.option
             $0.valueID = request.value
-        })
+        }) }
     }
 }
 

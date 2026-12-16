@@ -54,9 +54,18 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
     }
 
     public func stopStoreEvents() {
-        streams.tasks.withLock {
-            $0.values.forEach { $0.task.cancel() }
-            $0.removeAll()
+        stopStoreEvents(notifying: nil)
+    }
+
+    func stopStoreEvents(notifying failure: AppDaemonFailure?) {
+        let stopped = streams.tasks.withLock { tasks in
+            let stopped = tasks
+            tasks.removeAll()
+            return stopped
+        }
+        for (wikiID, subscription) in stopped {
+            subscription.task.cancel()
+            if let failure { streamFailed(wikiID, failure) }
         }
     }
 
@@ -153,13 +162,16 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
         try await sendWithPageBody(request).reply
     }
 
-    func sendWithPageBody(_ request: DaemonDomainRequest) async throws -> (reply: DaemonDomainReply, pageBody: Data?) {
+    func sendWithPageBody(
+        _ request: DaemonDomainRequest, propagateUnauthenticated: Bool = false
+    ) async throws -> (reply: DaemonDomainReply, pageBody: Data?) {
         let reply: DaemonStoreReply
         var pageBody: Data?
         do {
             let result = try await sendResult(request, pageBody: &pageBody)
             reply = DaemonStoreReply(result: result, error: nil)
         } catch let failure as AppDaemonFailure where !failure.isTransportFailure {
+            if propagateUnauthenticated && failure.code == .unauthenticated { throw failure }
             reply = DaemonStoreReply(result: nil, error: failure.storeError)
         }
         return (.init(version: request.version, requestID: request.requestID, family: request.family,

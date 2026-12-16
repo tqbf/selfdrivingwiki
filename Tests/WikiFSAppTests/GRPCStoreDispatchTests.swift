@@ -83,6 +83,75 @@ struct GRPCStoreDispatchTests {
         }
     }
 
+    @Test func cachedQueueAndStoreReadmitAfterSessionLoss() async throws {
+        let original = try makeDirectory()
+        defer { remove(original) }
+        let replacement = try makeDirectory()
+        defer { remove(replacement) }
+        let daemon = WikiDaemon(containerDirectory: original)
+        let wiki = try createWiki(daemon)
+        var handlers = makeGRPCStoreHandlers(daemon: daemon)
+        handlers.getQueueSnapshot = { _, _ in .init() }
+        let oldClient = Mutex<AppDaemonSessionClient?>(nil)
+        let oldStore = Mutex<DaemonSessionStore?>(nil)
+        handlers.stopChat = { _, _ in .init() }
+        let nextClient = Mutex<AppDaemonSessionClient?>(nil)
+        let storeClient = Mutex<AppDaemonSessionClient?>(nil)
+        try await withSession(in: original, handlers: handlers,
+                              sessionReady: { value in oldClient.withLock { $0 = value } },
+                              sessionStoreReady: { value in oldStore.withLock { $0 = value } },
+                              extraClientReady: { value in storeClient.withLock { $0 = value } }) { raw in
+            let old = try #require(oldClient.withLock { $0 })
+            let queueAdmissions = Mutex(0)
+            let commands = GRPCQueueSession(client: old) {
+                queueAdmissions.withLock { $0 += 1 }
+                return try #require(nextClient.withLock { $0 })
+            }
+            let queue = GRPCQueueCommandClient(session: commands)
+            let workload = try DaemonWorkloadClient(socketContainerDirectory: original)
+            let chat = GRPCChatCommands(session: commands, workload: workload)
+            let chatID = ChatID(rawValue: ULID.generate())
+            let storeAdmissions = Mutex(0)
+            let grpc = LazyGRPCStoreTransport(bootstrap: {
+                storeAdmissions.withLock { $0 += 1 }
+                return try #require(storeClient.withLock { $0 })
+            }, deliverEvent: { _ in }, streamFailed: { _, _ in })
+            let payload = try JSONEncoder().encode(DaemonSinkHandshakeRequest())
+            _ = try await queue.snapshot()
+            let before = try await send(.sinkHandshake, payload: payload, wiki: wiki, transport: grpc)
+            #expect(before.error == nil)
+            try await withSession(in: replacement, handlers: handlers,
+                                  sessionReady: { value in nextClient.withLock { $0 = value } },
+                                  extraClientReady: { value in storeClient.withLock { $0 = value } }) { _ in
+                try #require(oldStore.withLock { $0 }).revokeAll()
+                do {
+                    _ = try await old.queueSnapshot()
+                    Issue.record("Old bearer was accepted")
+                } catch let failure as AppDaemonFailure {
+                    #expect(failure.code == .unauthenticated)
+                    #expect(failure.isDaemonSessionRejection)
+                    #expect(!failure.isTransportFailure)
+                }
+                let rejected = try await send(.sinkHandshake, payload: payload, wiki: wiki, transport: raw)
+                #expect(rejected.result == nil)
+                if case .daemonUnavailable(let message) = rejected.error {
+                    #expect(message.contains("session credential"))
+                } else {
+                    Issue.record("Expected a typed store availability error")
+                }
+                async let first = queue.snapshot()
+                async let second = queue.snapshot()
+                async let stop: Void = chat.stopChat(wikiID: wiki, chatID: chatID)
+                _ = try await (first, second, stop)
+                #expect(queueAdmissions.withLock { $0 } == 1)
+                let recovered = try await send(.sinkHandshake, payload: payload, wiki: wiki, transport: grpc)
+                #expect(recovered.error == nil)
+                #expect(storeAdmissions.withLock { $0 } == 2)
+                await grpc.close()
+            }
+        }
+    }
+
     @Test func appFactoryUsesGRPCTransport() async throws {
         let directory = try makeDirectory()
         defer { remove(directory) }
@@ -311,6 +380,8 @@ struct GRPCStoreDispatchTests {
         deliverEvent: (@Sendable (Data) -> Void)? = nil,
         streamFailed: @escaping @Sendable (WikiID, any Error) -> Void = { _, error in Issue.record("Unexpected stream failure: \(error)") },
         sessionReady: (AppDaemonSessionClient) -> Void = { _ in },
+        sessionStoreReady: (DaemonSessionStore) -> Void = { _ in },
+        extraClientReady: ((AppDaemonSessionClient) -> Void)? = nil,
         run: (GRPCStoreTransport) async throws -> Void
     ) async throws {
         let sessions = DaemonSessionStore()
@@ -333,6 +404,20 @@ struct GRPCStoreDispatchTests {
             defer { client.close() }
             try await client.bootstrap()
             sessionReady(client)
+            sessionStoreReady(sessions)
+            let extra: AppDaemonSessionClient?
+            if let extraClientReady {
+                let offer = try #require(sessions.admissionOffer(socketPath: listener.socketPath, connectionID: UUID().uuidString))
+                let client = try AppDaemonSessionClient(admission: .init(
+                    socketPath: offer.socketPath, bootstrapCredentialHex: offer.bootstrapCredentialHex,
+                    daemonInstanceID: offer.daemonInstanceID, expiresAt: offer.expiresAt))
+                extra = client
+                try await client.bootstrap()
+                extraClientReady(client)
+            } else {
+                extra = nil
+            }
+            defer { extra?.close() }
             try await run(GRPCStoreTransport(session: client, deliverEvent: deliverEvent, streamFailed: streamFailed))
         } catch {
             await listener.stop()
@@ -355,7 +440,7 @@ struct GRPCStoreDispatchTests {
     }
 
     private func send(_ operation: DaemonStoreOperation, payload: Data?, wiki: WikiID,
-                      transport: GRPCStoreTransport, stamp: DaemonMutationStamp? = nil) async throws -> DaemonStoreReply {
+                      transport: any RemoteWikiStoreTransport, stamp: DaemonMutationStamp? = nil) async throws -> DaemonStoreReply {
         let envelope = try GRPCStoreMapping.storeEnvelope(
             wikiID: wiki.rawValue, operation: operation.rawValue, stamp: stamp, payload: payload)
         let request = DaemonDomainRequest(requestID: UUID().uuidString, family: .store,
