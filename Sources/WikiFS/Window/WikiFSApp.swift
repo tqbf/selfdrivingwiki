@@ -6,6 +6,8 @@ import WikiCtlCore
 import WikiDaemonContract
 import WikiFSMLX
 
+private struct StoreAdmissionInterrupted: Error {}
+
 // MARK: - Store-mode composition (Phase 3 slice 3)
 
 /// What the app constructed for the launch-fixed
@@ -22,6 +24,7 @@ struct StoreModeComposition {
     let transport: XPCStoreTransport?
     let invoker: GRPCWikiRegistryInvoker?
     let router: DaemonStoreEventRouter?
+    var grpcStore: LazyGRPCStoreTransport? = nil
 }
 
 /// A weak, Sendable hop into the `@MainActor` health monitor. The remote
@@ -87,6 +90,9 @@ struct WikiFSApp: App {
     private let daemonTransportBridge: DaemonTransportAppBridge
     /// Adapts typed transport events into queue/chat ownership policy.
     private let daemonTransportCoordinator: DaemonTransportAppCoordinator
+    /// The shared gRPC wiki-store session when the development switch
+    /// selects gRPC for store traffic; nil on the default XPC path.
+    private let grpcStoreTransport: LazyGRPCStoreTransport?
     /// App-wide queue engine. Owns the hot-swap daemon client; drives
     /// extraction/ingestion workloads DAEMON-SIDE (P4.3: the app constructs
     /// no queue provider and executes no workload — it enqueues and projects
@@ -231,8 +237,11 @@ struct WikiFSApp: App {
         // to daemon failure: a daemon-down run stays remote and degrades
         // through the health surface.
         let storeAccessMode = StoreModeConfiguration.resolvedMode
+        let transportSelection = StoreModeConfiguration.resolvedTransport
+        DebugLog.store("WikiFSApp: wiki store transport = \(transportSelection.rawValue)")
         let storeModeComposition = Self.makeStoreModeComposition(
-            containerDirectory: directory)
+            containerDirectory: directory, selection: transportSelection)
+        self.grpcStoreTransport = storeModeComposition.grpcStore
         // Populate wikis BEFORE handing the registry to @State so SwiftUI's
         // first render sees a non-empty list.  activateNow: false means
         // activeWikiID stays nil for that render — NSTableView's initial
@@ -341,25 +350,10 @@ struct WikiFSApp: App {
                     // still fail explicitly through their normal throw
                     // path — this only drives the surface.
                     let healthFeed = WeakDaemonHealthBox(transportMonitor)
-                    storeOpenFactories = StorePlugin.StoreOpenFactories
-                        .remoteStore { context in
-                            let store = RemoteWikiStore(
-                                transport: storeTransport,
-                                wikiID: WikiID(rawValue: context.wikiID))
-                            store.onTransportDegraded = {
-                                healthFeed { $0.noteStoreTransportDegraded() }
-                            }
-                            store.onTransportRecovered = {
-                                healthFeed { $0.noteStoreTransportRecovered() }
-                            }
-                            // This connection's ONE firehose sink fans
-                            // store commits + registry events out to every
-                            // open session's store (the router registered
-                            // with the exporter before the first
-                            // handshake — see makeStoreModeComposition).
-                            eventRouter.register(store: store)
-                            return store
-                        }
+                    storeOpenFactories = eventRouter.makeStoreFactories(
+                        xpc: storeTransport, grpc: storeModeComposition.grpcStore,
+                        degraded: { healthFeed { $0.noteStoreTransportDegraded() } },
+                        recovered: { healthFeed { $0.noteStoreTransportRecovered() } })
                 } else {
                     // Local store access: nil factories keep StorePlugin's
                     // production local open (DEBUG override only).
@@ -506,7 +500,8 @@ struct WikiFSApp: App {
     /// and the remote pieces stay nil so the catalog build fails the app at
     /// launch — the plan's fail-explicit contract.
     private static func makeStoreModeComposition(
-        containerDirectory: URL
+        containerDirectory: URL,
+        selection: StoreModeConfiguration.Transport
     ) -> StoreModeComposition {
         let connection: WikiDaemonConnection
         let invoker: GRPCWikiRegistryInvoker
@@ -529,11 +524,26 @@ struct WikiFSApp: App {
             daemonInvoker: invoker)
         let router = DaemonStoreEventRouter(registryClient: registry)
         connection.registerEventSink(router)
+        let grpcStore: LazyGRPCStoreTransport? = selection == .grpc ? LazyGRPCStoreTransport(
+            bootstrap: { try await DaemonGRPCSession.bootstrap(connection: connection) },
+            deliverEvent: { router.deliverEvent($0) },
+            streamFailed: { router.storeStreamFailed(wikiID: $0, error: $1) }) : nil
+        if let grpcStore {
+            connection.setInterruptionHandler { [weak grpcStore, weak router] in
+                Task {
+                    await grpcStore?.reset()
+                    router?.storeStreamFailed(error: StoreAdmissionInterrupted())
+                }
+            }
+            connection.setInvalidationHandler { [weak grpcStore] in
+                Task { await grpcStore?.close() }
+            }
+        }
         return StoreModeComposition(
             registry: registry,
             transport: XPCStoreTransport(connection: connection),
             invoker: invoker,
-            router: router)
+            router: router, grpcStore: grpcStore)
     }
 
     /// App-level bootstrap: activateMostRecent + file provider wiring. Called
@@ -703,10 +713,12 @@ struct WikiFSApp: App {
             daemonTransportCoordinator,
             sessionManager,
             processProfileOwner,
-            containerDirectory
+            containerDirectory,
+            grpcStoreTransport
         ] in
             await daemonTransportCoordinator.shutdown()
             await sessionManager.shutdownSearchRuntimes()
+            await grpcStoreTransport?.close()
             await processProfileOwner.shutdown()
             // Remove this session's extractor operation directories. Each run
             // leaves a private operation root (input/output/home/cache); a
