@@ -54,8 +54,7 @@ struct GRPCStoreDispatchTests {
         }, deliverEvent: { router.deliverEvent($0) }, streamFailed: {
             router.storeStreamFailed(wikiID: $0, error: $1)
         })
-        let xpc = XPCStoreTransport(invoker: { _, _, _ in Issue.record("Unexpected XPC request") })
-        let factory = try #require(router.makeStoreFactories(xpc: xpc, grpc: grpc).makeStore)
+        let factory = try #require(router.makeStoreFactories(grpc: grpc).makeStore)
         let a = try #require(try factory(.init(databaseURL: directory, wikiID: first.rawValue)) as? RemoteWikiStore)
         let b = try #require(try factory(.init(databaseURL: directory, wikiID: second.rawValue)) as? RemoteWikiStore)
         let bus = WikiEventBus(wikiID: first)
@@ -84,14 +83,26 @@ struct GRPCStoreDispatchTests {
         }
     }
 
-    @Test func transportSwitchDefaultsToXPC() {
-        let xpc = XPCStoreTransport(invoker: { _, _, _ in Issue.record("Unexpected XPC request") })
-        let selected = DaemonStoreEventRouter.selectedStoreTransport(xpc: xpc, grpc: nil)
-        #expect((selected as? XPCStoreTransport) === xpc)
-        #expect(StoreModeConfiguration.resolveTransport(environment: [:], enabledInDefaults: false) == .xpc)
-        #expect(StoreModeConfiguration.resolveTransport(
-            environment: [StoreModeConfiguration.transportKey: "1"], enabledInDefaults: false) == .grpc)
-        #expect(StoreModeConfiguration.resolveTransport(environment: [:], enabledInDefaults: true) == .grpc)
+    @Test func appFactoryUsesGRPCTransport() async throws {
+        let directory = try makeDirectory()
+        defer { remove(directory) }
+        let registry = await MainActor.run {
+            WikiRegistryClient(containerDirectory: directory, accessMode: .remote, daemonInvoker: nil)
+        }
+        let router = DaemonStoreEventRouter(registryClient: registry)
+        struct AdmissionFailed: Error {}
+        let attempts = Mutex(0)
+        let grpc = LazyGRPCStoreTransport(bootstrap: {
+            attempts.withLock { $0 += 1 }
+            throw AdmissionFailed()
+        }, deliverEvent: { _ in }, streamFailed: { _, _ in })
+        let factory = try #require(router.makeStoreFactories(grpc: grpc).makeStore)
+        let context = StorePlugin.StoreOpenContext(databaseURL: directory, wikiID: ULID.generate())
+        let store = try #require(try factory(context) as? RemoteWikiStore)
+        #expect(attempts.withLock { $0 } == 0)
+        await #expect(throws: (any Error).self) { try await store.warmSession() }
+        #expect(attempts.withLock { $0 } == 1)
+        await grpc.close()
     }
 
     @Test func liveWriteDeliversIdenticalStoreEvents() async throws {

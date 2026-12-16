@@ -57,18 +57,16 @@ boundaries are stated next to the schemas in
 `make test-app-daemon-interop` fails when the peer binary is missing for
 the selected tier — build it first with `make app-daemon-interop`.
 
-## What is deliberately NOT here yet
+## Store cutover
 
-- **Family migration** (store, queue, chat) — step 3 of the plan. The
-  subscriber-cursor replacement, per-family adapters, parity fixtures, and
-  the development switch belong to that step.
-- **Cutover** — step 4. The legacy workload selectors stay on XPC; the
-  gRPC surface serves the first-slice read/event family only.
-- **Signed smoke + paired benchmark** — the signed smoke target
-  (`test-signed-app-daemon-grpc`) requires a developer Mac with `signing/local.config`.
-  On a quiet Mac, `make benchmark-app-daemon-grpc` runs the paired harness in
-  `Tests/WikiFSAppTests/AppDaemonTransportBudgetTests.swift`.
-  Cutover requires recorded evidence from both gates (AC.1, AC.6).
+The app uses gRPC for all store traffic, with no XPC store selector.
+Registry, admission, and queue and chat workload transports did not change.
+
+**Signed smoke + paired benchmark.** The AC.1 signed smoke passed on 2026-12-16.
+The owner accepted an AC.6 exception for cold connect (6.685 ms vs. a 2.170 ms budget)
+and queue round trip (2.794 ms vs. a 1.775 ms budget).
+Page open and search met their budgets.
+On a quiet Mac, `make benchmark-app-daemon-grpc` runs the paired benchmark.
 
 ## Toolchain pins
 

@@ -56,20 +56,12 @@ final class DaemonStoreEventRouter: NSObject, WikiDaemonEventSink,
         lock.withLock { stores[ObjectIdentifier(store)] = StoreBox(store: store) }
     }
 
-    static func selectedStoreTransport(
-        xpc: XPCStoreTransport, grpc: LazyGRPCStoreTransport?
-    ) -> any RemoteWikiStoreTransport {
-        if let grpc { return grpc }
-        return xpc
-    }
-
     func makeStoreFactories(
-        xpc: XPCStoreTransport, grpc: LazyGRPCStoreTransport?,
+        grpc: LazyGRPCStoreTransport,
         degraded: (@Sendable () -> Void)? = nil, recovered: (@Sendable () -> Void)? = nil
     ) -> StorePlugin.StoreOpenFactories {
-        let transport = Self.selectedStoreTransport(xpc: xpc, grpc: grpc)
-        return .remoteStore { context in
-            let store = RemoteWikiStore(transport: transport, wikiID: WikiID(rawValue: context.wikiID))
+        .remoteStore { context in
+            let store = RemoteWikiStore(transport: grpc, wikiID: WikiID(rawValue: context.wikiID))
             store.onTransportDegraded = degraded
             store.onTransportRecovered = recovered
             self.register(store: store)
