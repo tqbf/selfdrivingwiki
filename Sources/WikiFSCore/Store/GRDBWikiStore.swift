@@ -6371,9 +6371,10 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         // Post-commit: re-embed + refresh FTS for the new title (best-effort),
         // using the current processed-markdown HEAD body so embedding reflects
         // both the new name and the content.
-        let headBody = DebugLog.trying("reindexSource", operation: { try processedMarkdownHead(sourceID: id)?.content }) ?? ""
-        reembedSource(sourceID: id, body: headBody)
-        upsertSourceSearchPostCommit(sourceID: id, body: headBody)
+        if let headBody = DebugLog.trying("reindexSource", operation: { try processedMarkdownHead(sourceID: id)?.content ?? "" }) {
+            reembedSource(sourceID: id, body: headBody)
+            upsertSourceSearchPostCommit(sourceID: id, body: headBody)
+        }
     }
 
     /// Post-commit FTS upsert for `source_search` (opens its own write so it

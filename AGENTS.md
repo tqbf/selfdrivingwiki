@@ -347,6 +347,8 @@ agents, NOT Polytoken):
   Console.app. If ignoring the error is genuinely correct, add a comment saying
   why.
 
+* **Coercing a failed operation's logged-nil into a default value is error-as-data, not error-ignoring.** `DebugLog.trying(…) ?? []` satisfies the letter of the no-bare-`try?` rule — the failure is logged — but then misinterprets the failure as data: `[]` means "the store is empty", and a read failure means nothing of the kind. If the default drives a decision (emptiness, existence, identity, retry), the operation must propagate: log AND skip, or throw. Defaults are acceptable only when they genuinely mean "nothing to do" (cosmetic display, optional hints), and the call site needs a comment stating why the failure is safe to treat as the default. Found in production: a seeding check reading `trying("listPages") ?? []` seeded duplicate Home pages over real content after every daemon restart.
+
 * Never commit or push directly to `main`. Always work on a feature branch, push
   the branch, and open a PR. Agents may prepare, push, open, review, and report
   PR readiness. The operator owns the merge decision. Only the operator may

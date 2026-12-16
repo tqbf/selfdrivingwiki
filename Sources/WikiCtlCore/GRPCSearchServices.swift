@@ -16,6 +16,8 @@ public struct GRPCSearchServices: SearchServices {
     private func admit() async throws -> AppDaemonSessionClient {
         do {
             return try await DaemonGRPCSession.bootstrap(connection: connection)
+        } catch DaemonGRPCSession.StartFailure.bootstrapFailed(let failure?) {
+            throw failure
         } catch {
             throw AppDaemonFailure(code: .unavailable, message: "Search session admission failed: \(error)")
         }
