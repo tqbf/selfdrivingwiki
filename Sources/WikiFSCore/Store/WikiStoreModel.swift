@@ -4664,15 +4664,23 @@ public final class WikiStoreModel {
         // `sources` array `==`, and views key their derived-state refresh on this
         // counter (#1179), so the bump must not depend on the array changing.
         sourcesVersion &+= 1
-        await sources = DebugLog.trying("listSources", operation: { try await store.listSources() }) ?? []
-        // The explicit completion marker is written only after a validated
-        // successful pipeline run. Log text is not completion evidence: an
-        // agent can append a log before its run is canceled or fails.
-        let markedIDs = await DebugLog.trying("markedSourceIDs", operation: { try await store.markedSourceIDs() }) ?? []
-
-        sourceIngestedStatus = Dictionary(uniqueKeysWithValues: sources.map { file in
-            (file.id, markedIDs.contains(file.id.rawValue))
-        })
+        // A failed listSources read must keep the prior source list: coercing
+        // the failure to [] empties the list and every [[source:…]] link in
+        // open views resolves as unavailable until the next successful refresh.
+        guard let updatedSources = await DebugLog.trying("listSources", operation: { try await store.listSources() }) else {
+            DebugLog.store("WikiStoreModel.reloadSourcesAsync: listSources failed — keeping prior source list")
+            return
+        }
+        sources = updatedSources
+        // A failed markedSourceIDs read keeps the prior ingestion status rather
+        // than marking every source un-ingested.
+        if let markedIDs = await DebugLog.trying("markedSourceIDs", operation: { try await store.markedSourceIDs() }) {
+            sourceIngestedStatus = Dictionary(uniqueKeysWithValues: sources.map { file in
+                (file.id, markedIDs.contains(file.id.rawValue))
+            })
+        } else {
+            DebugLog.store("WikiStoreModel.reloadSourcesAsync: markedSourceIDs failed — keeping prior ingestion status")
+        }
         // Phase A.1: any source mutation invalidates the memoized render context.
         renderContextGeneration &+= 1
     }
