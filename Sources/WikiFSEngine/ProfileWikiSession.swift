@@ -197,8 +197,12 @@ public final class ProfileWikiSession: WikiSessionProtocol {
     /// id into the session descriptor. Awaited by the session loader after
     /// `bootstrapFromStore` (plan P1.3).
     public func seedHomeIfNeeded() async {
-        if store.summaries.isEmpty, let homeID = await store.newPage(title: "Home"), descriptor.homePageID == nil {
-            descriptor.homePageID = homeID
+        do {
+            if let homeID = try await store.seedHomeIfEmpty(), descriptor.homePageID == nil {
+                descriptor.homePageID = homeID
+            }
+        } catch {
+            DebugLog.store("Cannot check whether to seed Home for \(descriptor.id): \(error)")
         }
     }
 
