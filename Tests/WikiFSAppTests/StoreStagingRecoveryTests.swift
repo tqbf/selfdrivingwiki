@@ -128,6 +128,24 @@ struct StoreStagingRecoveryTests {
         }
     }
 
+    @Test func processedMarkdownSeedCommitPreservesSizeAndDigest() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let bytes = Data(String(repeating: "# Café\n\nExtracted text.\n\n", count: 4_400).utf8)
+        let id = try await fixture.begin(bytes)
+        try await fixture.append(id, bytes)
+        let request = AppDaemonCommitPayloadUploadRequest.with { $0.uploadID = id }
+        let result = try await fixture.result(.payloadCommit, GRPCStoreMapping.stagingRequest(request))
+        let legacy = try JSONDecoder().decode(DaemonPayloadCommitReply.self, from: result)
+        #expect(legacy.handle.declaredByteCount == bytes.count)
+        #expect(legacy.handle.sha256Hex == hex(bytes))
+        let mapped = try GRPCStoreMapping.commitPayloadUploadReply(result)
+        #expect(mapped.size == UInt64(bytes.count))
+        #expect(mapped.sha256 == Data(SHA256.hash(data: bytes)))
+        let read = try await fixture.read(mapped.handle)
+        #expect(read.chunk == bytes)
+    }
+
     private func hex(_ bytes: Data) -> String {
         SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }

@@ -26,6 +26,23 @@ struct AppDaemonWorkloadErrorContextTests {
             code: status.code, message: status.message, metadata: metadata))
     }
 
+    @Test(arguments: ["Invalid committed payload metadata", "Invalid committed payload digest", "Invalid payload read metadata"])
+    func messageOnlyStoreUnexpectedRoundTrip(message: String) {
+        let decoded = Self.roundTrip(.init(code: .storeUnexpected, message: message))
+        #expect(decoded.code == .storeUnexpected)
+        #expect(decoded.context == nil)
+        #expect(!decoded.isTransportFailure)
+        #expect(decoded.storeError == .unexpected(message))
+    }
+
+    @Test("storeUnexpected prefers its typed diagnostic over the status message")
+    func typedStoreUnexpectedRoundTrip() {
+        let decoded = Self.roundTrip(.init(storeError: .unexpected("staging invariant")))
+        #expect(decoded.message == "unexpected store failure")
+        #expect(!decoded.isTransportFailure)
+        #expect(decoded.storeError == .unexpected("staging invariant"))
+    }
+
     @Test("every store error round-trips code, context arm and stable message")
     func storeErrorRoundTrip() {
         let cases: [(DaemonStoreError, AppDaemonFailure.Code, AppDaemonWorkloadErrorContext.OneOf_Context?, String)] = [

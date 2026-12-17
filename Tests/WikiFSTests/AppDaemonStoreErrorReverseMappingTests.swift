@@ -41,7 +41,7 @@ struct AppDaemonStoreErrorReverseMappingTests {
         case .unavailable, .unauthenticated, .deadlineExceeded, .resourceExhausted:
             #expect(result == .daemonUnavailable(message))
         case .invalidRequest, .capabilityMismatch, .resyncRequired, .wikiNotFound,
-             .queueOwnershipTransition, .operationFailed, .invalidEnvelope:
+             .queueOwnershipTransition, .operationFailed, .invalidEnvelope, .storeUnexpected:
             #expect(result == .unexpected(message))
         default:
             #expect(result == .unexpected("Invalid store error context for \(code)"))

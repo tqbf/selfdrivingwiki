@@ -307,7 +307,7 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
             guard case .invalidRendererEventID(let detail) = context?.context else { return invalidContext }
             return .invalidRendererEventID(detail.value)
         case .storeUnexpected:
-            guard case .unexpected(let detail) = context?.context else { return invalidContext }
+            guard case .unexpected(let detail) = context?.context else { return .unexpected(message) }
             return .unexpected(detail.diagnostic)
         case .duplicateContent, .duplicateURL:
             guard case .duplicateSource(let detail) = context?.context,
@@ -543,7 +543,9 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
         for code: Code
     ) -> Bool {
         switch (code, context?.context) {
-        // Workload codes REQUIRE their matching typed arm.
+        // Reply mappers can send storeUnexpected with only a message.
+        case (.storeUnexpected, .none): return true
+        // Other workload codes require their matching typed arm.
         case (.pageNotFound, .page), (.chatNotFound, .chat),
              (.sourceNotFound, .source), (.sourceVersionNotFound, .sourceVersion),
              (.sourceMarkdownVersionNotFound, .sourceMarkdownVersion),
@@ -567,7 +569,7 @@ public struct AppDaemonFailure: Error, Equatable, Sendable {
              (.sourceMarkdownVersionNotFound, .none),
              (.noProcessedMarkdown, .none), (.deletionRestricted, .none),
              (.invalidBookmarkRow, .none), (.invalidRendererEventID, .none),
-             (.storeUnexpected, .none), (.duplicateContent, .none),
+             (.duplicateContent, .none),
              (.duplicateURL, .none), (.pageConflict, .none),
              (.pageCreateConflict, .none), (.pageExpectedTargetMissing, .none),
              (.strategyRevisionConflict, .none), (.sourceMarkdownConflict, .none),
