@@ -5,7 +5,7 @@ import Synchronization
 import Testing
 @testable import WikiCtlCore
 import WikiDaemonContract
-import WikiDaemonGRPC
+@testable import WikiDaemonGRPC
 import WikiDaemonGRPCContract
 @testable import WikiFS
 import WikiFSCore
@@ -25,6 +25,39 @@ struct GRPCStoreDispatchTests {
         let payloads = Mutex<[Data]>([])
 
         func deliverEvent(_ payload: Data) { payloads.withLock { $0.append(payload) } }
+    }
+
+    @Test func markdownHeaderOriginsMapThroughHeadAndHistoryReplies() throws {
+        let origins: [DaemonSourceMarkdownOrigin] = [
+            .extraction, .user, .revert, .source, .transcript,
+        ]
+        let createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let cursor = DaemonReplyCursor(
+            pageToken: nil, nextAvailable: false, accumulatedEncodedByteCount: 0)
+        let contents = DaemonPayloadHandle(id: "payload", declaredByteCount: 0,
+                                           sha256Hex: String(repeating: "0", count: 64))
+
+        for origin in origins {
+            let header = DaemonSourceMarkdownVersionHeader(
+                id: "markdown-version", sourceID: "source", parentID: nil,
+                origin: origin, note: nil, createdAt: createdAt, activityID: nil,
+                sourceVersionID: nil, blobHash: nil, mimeType: "text/markdown",
+                technique: nil)
+            let expected: AppDaemonSourceMarkdownOrigin = switch origin {
+            case .extraction: .extraction
+            case .user: .user
+            case .revert: .revert
+            case .source: .source
+            case .transcript: .transcript
+            }
+            let head = GRPCStoreMapping.blobMap(DaemonProcessedMarkdownHeadReply(
+                version: header, content: nil, contentByteCount: 0))
+            let history = try GRPCStoreMapping.listProto(DaemonProcessedMarkdownHistoryReply(
+                versions: [header], contents: contents, contentByteCount: 0, cursor: cursor))
+
+            #expect(head.version.origin == expected)
+            #expect(history.versions.first?.origin == expected)
+        }
     }
 
     @Test func appFactoryDeliversAcrossWikiHandshakesAndRecovers() async throws {
