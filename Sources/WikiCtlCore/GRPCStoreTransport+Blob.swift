@@ -788,7 +788,7 @@ extension GRPCStoreTransport {
         case .revert: origin = .revert
         case .source: origin = .source
         case .transcript: origin = .transcript
-        // The current daemon omits origin even though the DTO requires it.
+        // Keep the fallback below as a loud check for an invalid or future wire value.
         default: throw AppDaemonFailure(code: .storeUnexpected, message: "Markdown version reply is missing its origin")
         }
         return .init(id: v.id, sourceID: v.sourceID, parentID: v.hasParentID ? v.parentID : nil,

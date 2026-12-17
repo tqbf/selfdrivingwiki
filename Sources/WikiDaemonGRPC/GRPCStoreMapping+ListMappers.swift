@@ -152,7 +152,7 @@ extension GRPCStoreMapping {
             code: .operationFailed,
             message: "extraction alternative mapping pending wire fields (step-3 parity)")
     }
-    private static func sourceMarkdownVersionHeader(_ value: DaemonSourceMarkdownVersionHeader) -> AppDaemonSourceMarkdownVersionHeader { .with { $0.id = value.id; $0.sourceID = value.sourceID; if let v = value.parentID { $0.parentID = v }; $0.mimeType = value.mimeType; if let v = value.note { $0.note = v }; $0.createdAt = .init(date: value.createdAt); if let v = value.activityID { $0.activityID = v }; if let v = value.sourceVersionID { $0.sourceVersionID = v }; if let v = value.blobHash { $0.blobHash = v }; if let v = value.technique { $0.technique = v } } }
+    private static func sourceMarkdownVersionHeader(_ value: DaemonSourceMarkdownVersionHeader) -> AppDaemonSourceMarkdownVersionHeader { .with { $0.id = value.id; $0.sourceID = value.sourceID; if let v = value.parentID { $0.parentID = v }; switch value.origin { case .extraction: $0.origin = .extraction; case .user: $0.origin = .user; case .revert: $0.origin = .revert; case .source: $0.origin = .source; case .transcript: $0.origin = .transcript }; $0.mimeType = value.mimeType; if let v = value.note { $0.note = v }; $0.createdAt = .init(date: value.createdAt); if let v = value.activityID { $0.activityID = v }; if let v = value.sourceVersionID { $0.sourceVersionID = v }; if let v = value.blobHash { $0.blobHash = v }; if let v = value.technique { $0.technique = v } } }
     private static func transcriptPage(_ value: DaemonChatTranscriptPage) throws -> AppDaemonChatTranscriptPage {
         // TODO(step-3-parity): the transcript item oneof (four item structs)
         // is not mapped yet. A non-empty page would silently lose durable
