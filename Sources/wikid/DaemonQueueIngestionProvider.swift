@@ -105,7 +105,7 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         var sources: [OperationRequest.StagedSource] = []
         var stagingOutcomes: [(id: SourceID, outcome: QueueIngestionReporting.StagingOutcome)] = []
         stagingOutcomes.reserveCapacity(sourceIDs.count)
-        let allSources = (DebugLog.trying("listSources", operation: { try store.listSources() })) ?? []
+        let allSources = try store.listSources()
         for sourceID in sourceIDs {
             guard let source = allSources.first(where: { $0.id == sourceID }),
                   let bytes = DebugLog.trying("sourceContent", operation: { try store.sourceContent(id: sourceID) })
@@ -285,7 +285,7 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
 
         DebugLog.ingest("DaemonQueueIngestionProvider.runLintPages: begin wikiID=\(wikiID.rawValue) pages=\(pageIDs.count)")
 
-        let allPages = (DebugLog.trying("listPages", operation: { try store.listPages(sortBy: .lastUpdated) })) ?? []
+        let allPages = try store.listPages(sortBy: .lastUpdated)
         let pages: [(id: PageID, title: String)] = pageIDs.compactMap { id in
             guard let s = allPages.first(where: { $0.id == id }) else { return nil }
             return (id: id, title: s.title)

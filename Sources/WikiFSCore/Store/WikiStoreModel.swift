@@ -334,7 +334,8 @@ public final class WikiStoreModel {
     }
 
     private func reloadChatsAsync() async {
-        await chats = DebugLog.trying("listChats", operation: { try await store.listChats() }) ?? []
+        guard let updatedChats = await DebugLog.trying("listChats", operation: { try await store.listChats() }) else { return }
+        chats = updatedChats
         messageVersion &+= 1
         for index in tabs.indices {
             guard case .chat = tabs[index].selection else { continue }
@@ -2970,8 +2971,10 @@ public final class WikiStoreModel {
         var duplicateNames: [String] = []
         for url in fileURLs {
             // Skip directories — only flat files are ingested.
-            let isDir = DebugLog.trying("resourceValues", operation: { try url.resourceValues(forKeys: [.isDirectoryKey]) })?.isDirectory ?? false
-            if isDir {
+            guard let values = DebugLog.trying("resourceValues", operation: {
+                try url.resourceValues(forKeys: [.isDirectoryKey])
+            }) else { continue }
+            if values.isDirectory == true {
                 DebugLog.store("WikiStoreModel.addFiles skipping directory: \(url.lastPathComponent)")
                 continue
             }
@@ -3834,6 +3837,7 @@ public final class WikiStoreModel {
     /// `SourceDetailView`'s inspector (the source-side mirror of
     /// `pageEditHistory`).
     public func sourceEditHistory(for id: SourceID) async -> [SourceOrigin] {
+        // On failure, omit the provenance history rows from the display.
         await DebugLog.trying("sourceEditHistory", operation: { try await store.sourceEditHistory(sourceID: id) }) ?? []
     }
 
@@ -3872,6 +3876,7 @@ public final class WikiStoreModel {
     /// the page has no versions. Drives the expandable "Edit history" list in
     /// `PageDetailView`.
     public func pageEditHistory(for id: PageID) async -> [PageOrigin] {
+        // On failure, omit the provenance history rows from the display.
         await DebugLog.trying("pageEditHistory", operation: { try await store.pageEditHistory(pageID: id) }) ?? []
     }
 
@@ -4364,6 +4369,7 @@ public final class WikiStoreModel {
     /// The producing agent name for each of a source's markdown versions
     /// (smv.id → agents.name), for the alternatives UI labels.
     public func processedMarkdownAgentNames(for sourceID: SourceID) async -> [SourceMarkdownVersionID: String] {
+        // On failure, omit optional agent names from the alternatives labels.
         await DebugLog.trying("processedMarkdownAgentNames", operation: { try await store.processedMarkdownAgentNames(sourceID: sourceID) }) ?? [:]
     }
 
@@ -4472,7 +4478,8 @@ public final class WikiStoreModel {
     }
 
     private func reloadSummariesAsync() async {
-        await summaries = DebugLog.trying("listPages", operation: { try await store.listPages(sortBy: pageSortOrder) }) ?? []
+        guard let updatedSummaries = await DebugLog.trying("listPages", operation: { try await store.listPages(sortBy: pageSortOrder) }) else { return }
+        summaries = updatedSummaries
         // Phase A.1: any page mutation invalidates the memoized render context.
         renderContextGeneration &+= 1
     }
@@ -4519,10 +4526,10 @@ public final class WikiStoreModel {
             // ops on every launch for 300+ page wikis.
             let reconcileKey = "link_reconcile_version"
             let currentReconcileVersion = "1"
-            let alreadyReconciled = await DebugLog.trying("getMetadata", operation: { try await store.getMetadata(reconcileKey) }) ?? ""
-            if alreadyReconciled != currentReconcileVersion {
-                let start = DispatchTime.now()
-                let count = await DebugLog.trying("reconcileAllLinks", operation: { try await LinkReconciler.reconcileAll(in: store) }) ?? 0
+            let alreadyReconciled = await DebugLog.trying("getMetadata", operation: { try await store.getMetadata(reconcileKey) ?? "" })
+            let start = DispatchTime.now()
+            if let alreadyReconciled, alreadyReconciled != currentReconcileVersion,
+               let count = await DebugLog.trying("reconcileAllLinks", operation: { try await LinkReconciler.reconcileAll(in: store) }) {
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
                 DebugLog.store("LinkReconciler: re-resolved links for \(count) page(s) in \(Int(ms))ms")
                 await DebugLog.trying("setMetadata", operation: { try await store.setMetadata(reconcileKey, value: currentReconcileVersion) })
@@ -4680,7 +4687,8 @@ public final class WikiStoreModel {
     }
 
     private func reloadBookmarkNodesAsync() async {
-        await bookmarkNodes = DebugLog.trying("listBookmarkNodes", operation: { try await store.listBookmarkNodes() }) ?? []
+        guard let updatedNodes = await DebugLog.trying("listBookmarkNodes", operation: { try await store.listBookmarkNodes() }) else { return }
+        bookmarkNodes = updatedNodes
     }
 
     // MARK: - Bookmark node mutations

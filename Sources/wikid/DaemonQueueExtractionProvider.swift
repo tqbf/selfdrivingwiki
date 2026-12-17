@@ -202,7 +202,7 @@ final class DaemonQueueExtractionProvider: QueueExtractionProvider, @unchecked S
         }) else {
             return nil
         }
-        let sources = (DebugLog.trying("listSources", operation: { try store.listSources() })) ?? []
+        guard let sources = DebugLog.trying("listSources", operation: { try store.listSources() }) else { return nil }
         let source = sources.first(where: { $0.id == sourceID })
         let claimedMIMEs = await activeFetcherClaimedMIMETypes()
         let readBytes = DebugLog.trying("sourceContent", operation: {
@@ -290,7 +290,7 @@ final class DaemonQueueExtractionProvider: QueueExtractionProvider, @unchecked S
             throw DaemonStoreUnavailableError(wikiID: wikiID)
         }
         // The summary row names the claim inputs (stored MIME + extension).
-        let sources = (DebugLog.trying("listSources", operation: { try store.listSources() })) ?? []
+        let sources = try store.listSources()
         guard let summary = sources.first(where: { $0.id == sourceID }) else {
             DebugLog.extraction("DaemonQueueExtractionProvider: no source row for format route \(sourceID.rawValue)")
             return nil
