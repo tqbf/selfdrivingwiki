@@ -474,9 +474,13 @@ extension RemoteWikiStore {
     }
 
     public func dedupProcessedMarkdown(sourceID: SourceID, dryRun: Bool) async throws -> ProcessedMarkdownDedupReport {
+        _ = try await ensureSession()
+        let stamp = try await mutationStamp()
         let result = try await sendStore(.dedupProcessedMarkdown, payload: JSONEncoder().encode(
-            DaemonDedupProcessedMarkdownRequest(sourceID: sourceID.rawValue, dryRun: dryRun)))
+            DaemonDedupProcessedMarkdownRequest(sourceID: sourceID.rawValue, dryRun: dryRun, stamp: stamp)),
+            stamp: stamp)
         let reply = try Self.decodeResult(DaemonDedupProcessedMarkdownReply.self, result, "dedupProcessedMarkdown")
+        try Self.requireCommittedOutcome(reply.outcome, "dedupProcessedMarkdown")
         guard let before = Int(exactly: reply.beforeVersionCount),
               let after = Int(exactly: reply.afterVersionCount),
               let collapsed = Int(exactly: reply.collapsedCount) else {

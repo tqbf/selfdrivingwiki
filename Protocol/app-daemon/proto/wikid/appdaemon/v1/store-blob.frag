@@ -565,6 +565,7 @@ message WorkspaceWritePageReply {
 message DedupProcessedMarkdownRequest {
   string source_id = 1;
   bool dry_run = 2;
+  MutationStamp stamp = 3;
 }
 
 message ProcessedMarkdownDedupRun {
@@ -578,6 +579,7 @@ message DedupProcessedMarkdownReply {
   uint64 collapsed_count = 3;
   string kept_head_version_id = 4;
   repeated ProcessedMarkdownDedupRun runs = 5;
+  MutationOutcome outcome = 6;
 }
 
 message StoreBlobRequest {

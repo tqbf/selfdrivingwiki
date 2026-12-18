@@ -12954,9 +12954,20 @@ public nonisolated struct AppDaemonDedupProcessedMarkdownRequest: Sendable {
 
   public var dryRun: Bool = false
 
+  public var stamp: AppDaemonMutationStamp {
+    get {_stamp ?? AppDaemonMutationStamp()}
+    set {_stamp = newValue}
+  }
+  /// Returns true if `stamp` has been explicitly set.
+  public var hasStamp: Bool {self._stamp != nil}
+  /// Clears the value of `stamp`. Subsequent reads from it will return its default value.
+  public mutating func clearStamp() {self._stamp = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _stamp: AppDaemonMutationStamp? = nil
 }
 
 public nonisolated struct AppDaemonProcessedMarkdownDedupRun: Sendable {
@@ -12988,9 +12999,20 @@ public nonisolated struct AppDaemonDedupProcessedMarkdownReply: Sendable {
 
   public var runs: [AppDaemonProcessedMarkdownDedupRun] = []
 
+  public var outcome: AppDaemonMutationOutcome {
+    get {_outcome ?? AppDaemonMutationOutcome()}
+    set {_outcome = newValue}
+  }
+  /// Returns true if `outcome` has been explicitly set.
+  public var hasOutcome: Bool {self._outcome != nil}
+  /// Clears the value of `outcome`. Subsequent reads from it will return its default value.
+  public mutating func clearOutcome() {self._outcome = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _outcome: AppDaemonMutationOutcome? = nil
 }
 
 public nonisolated struct AppDaemonStoreBlobRequest: Sendable {
@@ -36217,7 +36239,7 @@ nonisolated extension AppDaemonWorkspaceWritePageReply: SwiftProtobuf.Message, S
 
 nonisolated extension AppDaemonDedupProcessedMarkdownRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".DedupProcessedMarkdownRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}source_id\0\u{3}dry_run\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}source_id\0\u{3}dry_run\0\u{1}stamp\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -36227,24 +36249,33 @@ nonisolated extension AppDaemonDedupProcessedMarkdownRequest: SwiftProtobuf.Mess
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.sourceID) }()
       case 2: try { try decoder.decodeSingularBoolField(value: &self.dryRun) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._stamp) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.sourceID.isEmpty {
       try visitor.visitSingularStringField(value: self.sourceID, fieldNumber: 1)
     }
     if self.dryRun != false {
       try visitor.visitSingularBoolField(value: self.dryRun, fieldNumber: 2)
     }
+    try { if let v = self._stamp {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonDedupProcessedMarkdownRequest, rhs: AppDaemonDedupProcessedMarkdownRequest) -> Bool {
     if lhs.sourceID != rhs.sourceID {return false}
     if lhs.dryRun != rhs.dryRun {return false}
+    if lhs._stamp != rhs._stamp {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -36287,7 +36318,7 @@ nonisolated extension AppDaemonProcessedMarkdownDedupRun: SwiftProtobuf.Message,
 
 nonisolated extension AppDaemonDedupProcessedMarkdownReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".DedupProcessedMarkdownReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}before_version_count\0\u{3}after_version_count\0\u{3}collapsed_count\0\u{3}kept_head_version_id\0\u{1}runs\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}before_version_count\0\u{3}after_version_count\0\u{3}collapsed_count\0\u{3}kept_head_version_id\0\u{1}runs\0\u{1}outcome\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -36300,12 +36331,17 @@ nonisolated extension AppDaemonDedupProcessedMarkdownReply: SwiftProtobuf.Messag
       case 3: try { try decoder.decodeSingularUInt64Field(value: &self.collapsedCount) }()
       case 4: try { try decoder.decodeSingularStringField(value: &self.keptHeadVersionID) }()
       case 5: try { try decoder.decodeRepeatedMessageField(value: &self.runs) }()
+      case 6: try { try decoder.decodeSingularMessageField(value: &self._outcome) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if self.beforeVersionCount != 0 {
       try visitor.visitSingularUInt64Field(value: self.beforeVersionCount, fieldNumber: 1)
     }
@@ -36321,6 +36357,9 @@ nonisolated extension AppDaemonDedupProcessedMarkdownReply: SwiftProtobuf.Messag
     if !self.runs.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.runs, fieldNumber: 5)
     }
+    try { if let v = self._outcome {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -36330,6 +36369,7 @@ nonisolated extension AppDaemonDedupProcessedMarkdownReply: SwiftProtobuf.Messag
     if lhs.collapsedCount != rhs.collapsedCount {return false}
     if lhs.keptHeadVersionID != rhs.keptHeadVersionID {return false}
     if lhs.runs != rhs.runs {return false}
+    if lhs._outcome != rhs._outcome {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
