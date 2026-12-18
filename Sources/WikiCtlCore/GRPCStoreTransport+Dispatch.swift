@@ -37,7 +37,7 @@ extension GRPCStoreTransport {
         case .addSnapshotImage, .addSource, .appendChatMessages, .appendChatTranscriptItems,
              .appendContentVersion, .appendDerivedMarkdown, .appendFetchMarkdown,
              .appendHostSpeechTranscript, .appendInstalledPackageMarkdown, .appendPageVersion,
-             .appendProcessedMarkdown, .appendUserProcessedMarkdown, .attachAcquiredBytes,
+             .dedupProcessedMarkdown, .appendProcessedMarkdown, .appendUserProcessedMarkdown, .attachAcquiredBytes,
              .checkpointStreamingMessage, .claimNextPersistedChatTurn, .createPage,
              .enqueuePersistedChatTurn, .finishPersistedChatTurn, .getWikiIndex, .getWikiStrategy,
              .missingChatEmbeddingWork, .missingPageEmbeddingWork, .missingSourceEmbeddingWork,

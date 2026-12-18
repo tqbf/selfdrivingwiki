@@ -47,6 +47,7 @@ public enum SourceCommand {
         /// Replace the processed-markdown HEAD with compare-and-swap:
         /// `expectedHead` is the `head_version_id` the caller read (REQUIRED
         /// on the CLI — a blind rewrite is not offered). Exit 3 on conflict.
+        case dedupMarkdown(Selector, dryRun: Bool)
         case editMarkdown(Selector, content: BodySource, expectedHead: SourceMarkdownVersionID)
         case rename(Selector, to: String)
         case search(query: String, limit: Int)
@@ -99,6 +100,18 @@ public enum SourceCommand {
             return try await cat(selector, markdown: markdown, in: store)
         case .export(let selector, let out, let markdown):
             return try await export(selector, out: out, markdown: markdown, in: store, cwd: cwd)
+        case .dedupMarkdown(let selector, let dryRun):
+            let id = try await resolve(selector, in: store)
+            let report = try await store.dedupProcessedMarkdown(sourceID: id, dryRun: dryRun)
+            let heading = dryRun ? "Dry run" : "Processed Markdown"
+            var lines = ["\(heading): \(report.beforeVersionCount) → \(report.afterVersionCount) versions; \(report.collapsedCount) \(dryRun ? "would be removed" : "removed"); head \(report.keptHeadVersionID.rawValue)"]
+            if dryRun {
+                for run in report.runs {
+                    let dropped = run.droppedVersionIDs.map(\.rawValue).joined(separator: ", ")
+                    lines.append("Keep \(run.keptVersionID.rawValue); drop \(run.droppedVersionIDs.count): \(dropped)")
+                }
+            }
+            return Result(payload: .text(lines.joined(separator: "\n")), didCommit: !dryRun && report.collapsedCount > 0)
         case .editMarkdown(let selector, let contentSource, let expectedHead):
             let content = try resolveBodySource(contentSource)
             return try await editMarkdown(selector, content: content, expectedHead: expectedHead, in: store)

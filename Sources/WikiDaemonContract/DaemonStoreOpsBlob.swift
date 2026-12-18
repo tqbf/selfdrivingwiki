@@ -453,6 +453,43 @@ public struct DaemonAppendProcessedMarkdownReply: Codable, Equatable,
 /// `appendUserProcessedMarkdown`: `.user` version with compare-and-swap on
 /// the active head (a moved head is the typed
 /// `sourceMarkdownConflict` rejection before any row change).
+public struct DaemonDedupProcessedMarkdownRequest: Codable, Equatable, Sendable {
+    public let sourceID: String
+    public let dryRun: Bool
+
+    public init(sourceID: String, dryRun: Bool) {
+        self.sourceID = sourceID
+        self.dryRun = dryRun
+    }
+}
+
+public struct DaemonDedupProcessedMarkdownReply: Codable, Equatable, Sendable {
+    public struct Run: Codable, Equatable, Sendable {
+        public let keptVersionID: String
+        public let droppedVersionIDs: [String]
+
+        public init(keptVersionID: String, droppedVersionIDs: [String]) {
+            self.keptVersionID = keptVersionID
+            self.droppedVersionIDs = droppedVersionIDs
+        }
+    }
+
+    public let beforeVersionCount: UInt64
+    public let afterVersionCount: UInt64
+    public let collapsedCount: UInt64
+    public let keptHeadVersionID: String
+    public let runs: [Run]
+
+    public init(beforeVersionCount: UInt64, afterVersionCount: UInt64, collapsedCount: UInt64,
+                keptHeadVersionID: String, runs: [Run]) {
+        self.beforeVersionCount = beforeVersionCount
+        self.afterVersionCount = afterVersionCount
+        self.collapsedCount = collapsedCount
+        self.keptHeadVersionID = keptHeadVersionID
+        self.runs = runs
+    }
+}
+
 public struct DaemonAppendUserProcessedMarkdownRequest: Codable, Equatable,
     Sendable {
     public let sourceID: String

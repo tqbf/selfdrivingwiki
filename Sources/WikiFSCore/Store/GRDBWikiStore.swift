@@ -6838,6 +6838,87 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         }
     }
 
+    public func dedupProcessedMarkdown(sourceID: SourceID, dryRun: Bool) throws -> ProcessedMarkdownDedupReport {
+        if dryRun {
+            return try dbWriter.read { db in
+                try self.processedMarkdownDedupPlan(sourceID: sourceID, on: db)
+            }
+        }
+        return try mutate(event: { (report: ProcessedMarkdownDedupReport) in
+            guard report.collapsedCount > 0 else { return nil }
+            return self.localEvent(.source, id: sourceID.rawValue, change: .updated)
+        }) { db in
+            let report = try self.processedMarkdownDedupPlan(sourceID: sourceID, on: db)
+            guard report.collapsedCount > 0 else { return report }
+            let head = try self.processedMarkdownHead(sourceID: sourceID, on: db)?.id
+            if head != report.keptHeadVersionID {
+                try self.upsertMarkdownDerivedRef(sourceID: sourceID, versionID: report.keptHeadVersionID,
+                                                  now: Date().timeIntervalSince1970, on: db)
+            }
+            for run in report.runs {
+                for dropped in run.droppedVersionIDs {
+                    try db.execute(sql: "UPDATE source_markdown_versions SET parent_id = ? WHERE file_id = ? AND parent_id = ?;",
+                                   arguments: [run.keptVersionID.rawValue, sourceID.rawValue, dropped.rawValue])
+                    // Version-specific metadata and verifications cascade. Search and chunks
+                    // are source-scoped and the active Markdown bytes have not changed.
+                    try db.execute(sql: "DELETE FROM source_markdown_versions WHERE id = ?;",
+                                   arguments: [dropped.rawValue])
+                }
+            }
+            return report
+        }
+    }
+
+    private func processedMarkdownDedupPlan(sourceID: SourceID, on db: Database) throws -> ProcessedMarkdownDedupReport {
+        _ = try Self.getSourceSummary(id: sourceID, on: db)
+        let versions = try Row.fetchAll(db, sql: """
+            SELECT id, parent_id, origin, note, technique, blob_hash
+            FROM source_markdown_versions WHERE file_id = ? ORDER BY id;
+            """, arguments: [sourceID.rawValue]).map { row in
+            let id: String = row["id"]
+            let parent: String? = row["parent_id"]
+            let origin: String = row["origin"]
+            let note: String? = row["note"]
+            let technique: String? = row["technique"]
+            let hash: String? = row["blob_hash"]
+            let seedHash = origin == SourceMarkdownOrigin.source.rawValue && note == nil && technique == nil ? hash : nil
+            return (id: SourceMarkdownVersionID(rawValue: id), parent: parent.map(SourceMarkdownVersionID.init(rawValue:)), seedHash: seedHash)
+        }
+        guard let head = try processedMarkdownHead(sourceID: sourceID, on: db)?.id else {
+            throw WikiStoreError.noProcessedMarkdown(sourceID)
+        }
+        let byID = Dictionary(uniqueKeysWithValues: versions.map { ($0.id, $0) })
+        let children = Dictionary(grouping: versions.compactMap(\.parent), by: { $0 })
+        var replacements: [SourceMarkdownVersionID: SourceMarkdownVersionID] = [:]
+        for version in versions {
+            guard let parent = version.parent, let hash = version.seedHash,
+                  byID[parent]?.seedHash == hash, children[parent]?.count == 1 else { continue }
+            replacements[version.id] = parent
+        }
+        var dropsByKeeper: [SourceMarkdownVersionID: [SourceMarkdownVersionID]] = [:]
+        for version in versions where replacements[version.id] != nil {
+            var keeper = version.id
+            var visited: Set<SourceMarkdownVersionID> = [keeper]
+            while let parent = replacements[keeper] {
+                guard visited.insert(parent).inserted else {
+                    throw WikiStoreError.unexpected("Cycle in processed Markdown history")
+                }
+                keeper = parent
+            }
+            dropsByKeeper[keeper, default: []].append(version.id)
+        }
+        let runs = versions.compactMap { version in
+            dropsByKeeper[version.id].map {
+                ProcessedMarkdownDedupReport.Run(keptVersionID: version.id, droppedVersionIDs: $0)
+            }
+        }
+        let keptHead = runs.first { $0.droppedVersionIDs.contains(head) }?.keptVersionID ?? head
+        return ProcessedMarkdownDedupReport(beforeVersionCount: versions.count,
+                                            afterVersionCount: versions.count - replacements.count,
+                                            collapsedCount: replacements.count,
+                                            keptHeadVersionID: keptHead, runs: runs)
+    }
+
     public func processedMarkdownHistory(sourceID: SourceID) throws -> [SourceMarkdownVersion] {
         try dbWriter.read { db in
             let rows = try Row.fetchAll(

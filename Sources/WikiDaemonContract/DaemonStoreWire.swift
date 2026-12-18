@@ -201,6 +201,7 @@ public enum DaemonStoreOperation: String, Codable, Sendable, CaseIterable {
     case appendHostSpeechTranscript
     case appendInstalledPackageMarkdown
     case appendPageVersion
+    case dedupProcessedMarkdown
     case appendProcessedMarkdown
     case appendUserProcessedMarkdown
     case attachAcquiredBytes
@@ -323,7 +324,7 @@ public enum DaemonStoreOperation: String, Codable, Sendable, CaseIterable {
              .appendChatTranscriptItems, .appendContentVersion,
              .appendDerivedMarkdown, .appendFetchMarkdown,
              .appendHostSpeechTranscript, .appendInstalledPackageMarkdown,
-             .appendPageVersion, .appendProcessedMarkdown,
+             .appendPageVersion, .dedupProcessedMarkdown, .appendProcessedMarkdown,
              .appendUserProcessedMarkdown, .attachAcquiredBytes,
              .checkpointStreamingMessage, .claimNextPersistedChatTurn,
              .createPage, .enqueuePersistedChatTurn, .finishPersistedChatTurn,
@@ -370,10 +371,10 @@ public enum DaemonStoreOperation: String, Codable, Sendable, CaseIterable {
 public enum DaemonStoreOperationCounts {
     public static let small = 37
     public static let list = 25
-    public static let blob = 39
+    public static let blob = 40
     public static let eventProducer = 50
-    /// 37 + 25 + 39 + 50 — every `WikiStore` requirement classified rpc.
-    public static let manifestOperations = 151
+    /// Every `WikiStore` requirement classified rpc.
+    public static let manifestOperations = small + list + blob + eventProducer
     public static let stagedPayload = 4
     public static let mutationSemantics = 2
     /// Tombstone: the events slice (2c) consumed the `.reservedEvents`

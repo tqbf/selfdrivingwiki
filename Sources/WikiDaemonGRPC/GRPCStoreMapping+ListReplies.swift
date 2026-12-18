@@ -58,7 +58,7 @@ extension GRPCStoreMapping {
              .addSnapshotImage, .addSource, .appendChatMessages,
              .appendChatTranscriptItems, .appendContentVersion, .appendDerivedMarkdown,
              .appendFetchMarkdown, .appendHostSpeechTranscript, .appendInstalledPackageMarkdown,
-             .appendPageVersion, .appendProcessedMarkdown, .appendUserProcessedMarkdown,
+             .appendPageVersion, .dedupProcessedMarkdown, .appendProcessedMarkdown, .appendUserProcessedMarkdown,
              .attachAcquiredBytes, .checkpointStreamingMessage, .claimNextPersistedChatTurn,
              .createPage, .enqueuePersistedChatTurn, .finishPersistedChatTurn, .getPage, .getWikiIndex,
              .getWikiStrategy, .missingChatEmbeddingWork, .missingPageEmbeddingWork,

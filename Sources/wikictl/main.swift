@@ -108,6 +108,20 @@ func run() async -> Int32 {
         return await runDaemonChatStop(wikiSelector: invocation.wikiSelector, chatID: chatID)
     }
 
+    if case .source(let action) = invocation.command, case .dedupMarkdown = action {
+        do {
+            let socket = try DaemonScopedRunEnvironment.domainSocketClient(environment: ProcessInfo.processInfo.environment)
+            let wiki = try await DaemonWikiRegistryClient(socket: socket).resolveWiki(selector: invocation.wikiSelector)
+            let store = RemoteWikiStore(transport: DomainSocketStoreTransport(client: socket), wikiID: wiki.id)
+            let result = try await SourceCommand.run(action, in: store, cwd: FileManager.default.currentDirectoryPath)
+            if case .text(let text) = result.payload { print(text) }
+            return 0
+        } catch {
+            FileHandle.standardError.write(Data("wikictl: \(error)\n".utf8))
+            return 1
+        }
+    }
+
     // Job inspection is read-only end to end. Phase 3 of
     // plans/cli-domain-commands.md: it reads the daemon's durable per-wiki
     // queue read over the socket (`queueWikiItems`) — the queue database and
