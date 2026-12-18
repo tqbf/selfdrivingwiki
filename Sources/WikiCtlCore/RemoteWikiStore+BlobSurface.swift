@@ -473,6 +473,24 @@ extension RemoteWikiStore {
         return markdownVersionFromHeader(reply.version, content: content)
     }
 
+    public func dedupProcessedMarkdown(sourceID: SourceID, dryRun: Bool) async throws -> ProcessedMarkdownDedupReport {
+        let result = try await sendStore(.dedupProcessedMarkdown, payload: JSONEncoder().encode(
+            DaemonDedupProcessedMarkdownRequest(sourceID: sourceID.rawValue, dryRun: dryRun)))
+        let reply = try Self.decodeResult(DaemonDedupProcessedMarkdownReply.self, result, "dedupProcessedMarkdown")
+        guard let before = Int(exactly: reply.beforeVersionCount),
+              let after = Int(exactly: reply.afterVersionCount),
+              let collapsed = Int(exactly: reply.collapsedCount) else {
+            throw WikiStoreError.unexpected("Invalid processed Markdown deduplication counts")
+        }
+        return ProcessedMarkdownDedupReport(
+            beforeVersionCount: before, afterVersionCount: after, collapsedCount: collapsed,
+            keptHeadVersionID: SourceMarkdownVersionID(rawValue: reply.keptHeadVersionID),
+            runs: reply.runs.map { run in
+                .init(keptVersionID: SourceMarkdownVersionID(rawValue: run.keptVersionID),
+                      droppedVersionIDs: run.droppedVersionIDs.map(SourceMarkdownVersionID.init(rawValue:)))
+            })
+    }
+
     public func appendUserProcessedMarkdown(
         sourceID: SourceID,
         content: String,

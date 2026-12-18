@@ -40,7 +40,7 @@ struct RemoteStoreSurfaceExhaustivenessTests {
 
     /// Manifest RPC operations wired end to end: small 37 + list 25 +
     /// blob 39 + event-producer 50.
-    private static let pinnedWiredCount = 151
+    private static let pinnedWiredCount = 152
     /// `WikiStore` requirements deliberately absent from the remote surface
     /// (each rejects typed as `.unsupportedRemote`).
     private static let pinnedRemovedCount = 15

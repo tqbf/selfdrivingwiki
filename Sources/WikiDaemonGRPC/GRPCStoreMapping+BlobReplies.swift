@@ -35,6 +35,7 @@ extension GRPCStoreMapping {
         case .appendInstalledPackageMarkdown: return try .appendInstalledPackageMarkdown(blobMap(decode(DaemonAppendInstalledPackageMarkdownReply.self)))
         case .appendPageVersion: return try .appendPageVersion(blobMap(decode(DaemonAppendPageVersionReply.self)))
         case .appendProcessedMarkdown: return try .appendProcessedMarkdown(blobMap(decode(DaemonAppendProcessedMarkdownReply.self)))
+        case .dedupProcessedMarkdown: return try .dedupProcessedMarkdown(blobMap(decode(DaemonDedupProcessedMarkdownReply.self)))
         case .appendUserProcessedMarkdown: return try .appendUserProcessedMarkdown(blobMap(decode(DaemonAppendUserProcessedMarkdownReply.self)))
         case .attachAcquiredBytes: return try .attachAcquiredBytes(blobMap(decode(DaemonAttachAcquiredBytesReply.self)))
         case .checkpointStreamingMessage: return try .checkpointStreamingMessage(blobMap(decode(DaemonCheckpointStreamingMessageReply.self)))

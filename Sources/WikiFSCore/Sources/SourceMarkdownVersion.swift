@@ -24,6 +24,33 @@ public enum SourceMarkdownOrigin: String, Codable, Sendable, CaseIterable {
 ///
 /// `parentID` is nil for v1 (the seeding/extraction baseline) and points to
 /// the previous version for every subsequent edit/revert.
+public struct ProcessedMarkdownDedupReport: Equatable, Sendable {
+    public struct Run: Equatable, Sendable {
+        public let keptVersionID: SourceMarkdownVersionID
+        public let droppedVersionIDs: [SourceMarkdownVersionID]
+
+        public init(keptVersionID: SourceMarkdownVersionID, droppedVersionIDs: [SourceMarkdownVersionID]) {
+            self.keptVersionID = keptVersionID
+            self.droppedVersionIDs = droppedVersionIDs
+        }
+    }
+
+    public let beforeVersionCount: Int
+    public let afterVersionCount: Int
+    public let collapsedCount: Int
+    public let keptHeadVersionID: SourceMarkdownVersionID
+    public let runs: [Run]
+
+    public init(beforeVersionCount: Int, afterVersionCount: Int, collapsedCount: Int,
+                keptHeadVersionID: SourceMarkdownVersionID, runs: [Run]) {
+        self.beforeVersionCount = beforeVersionCount
+        self.afterVersionCount = afterVersionCount
+        self.collapsedCount = collapsedCount
+        self.keptHeadVersionID = keptHeadVersionID
+        self.runs = runs
+    }
+}
+
 public struct SourceMarkdownVersion: Identifiable, Hashable, Sendable {
     /// ULID — sorts chronologically, so MAX(id) for a given source is the head
     /// (absent a `source-derived` ref; see the default-active rule).

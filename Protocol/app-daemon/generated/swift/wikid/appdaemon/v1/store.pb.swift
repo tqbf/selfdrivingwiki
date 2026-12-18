@@ -12945,6 +12945,54 @@ public nonisolated struct AppDaemonWorkspaceWritePageReply: Sendable {
   fileprivate var _event: AppDaemonResourceChangeEvent? = nil
 }
 
+public nonisolated struct AppDaemonDedupProcessedMarkdownRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sourceID: String = String()
+
+  public var dryRun: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct AppDaemonProcessedMarkdownDedupRun: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var keptVersionID: String = String()
+
+  public var droppedVersionIds: [String] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct AppDaemonDedupProcessedMarkdownReply: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var beforeVersionCount: UInt64 = 0
+
+  public var afterVersionCount: UInt64 = 0
+
+  public var collapsedCount: UInt64 = 0
+
+  public var keptHeadVersionID: String = String()
+
+  public var runs: [AppDaemonProcessedMarkdownDedupRun] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 public nonisolated struct AppDaemonStoreBlobRequest: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -13257,6 +13305,14 @@ public nonisolated struct AppDaemonStoreBlobRequest: Sendable {
     set {operation = .workspaceWritePage(newValue)}
   }
 
+  public var dedupProcessedMarkdown: AppDaemonDedupProcessedMarkdownRequest {
+    get {
+      if case .dedupProcessedMarkdown(let v)? = operation {return v}
+      return AppDaemonDedupProcessedMarkdownRequest()
+    }
+    set {operation = .dedupProcessedMarkdown(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Operation: Equatable, Sendable {
@@ -13297,6 +13353,7 @@ public nonisolated struct AppDaemonStoreBlobRequest: Sendable {
     case updateWikiIndex(AppDaemonUpdateWikiIndexRequest)
     case workspacePageBody(AppDaemonWorkspacePageBodyRequest)
     case workspaceWritePage(AppDaemonWorkspaceWritePageRequest)
+    case dedupProcessedMarkdown(AppDaemonDedupProcessedMarkdownRequest)
 
   }
 
@@ -13617,6 +13674,14 @@ public nonisolated struct AppDaemonStoreBlobReply: Sendable {
     set {operation = .workspaceWritePage(newValue)}
   }
 
+  public var dedupProcessedMarkdown: AppDaemonDedupProcessedMarkdownReply {
+    get {
+      if case .dedupProcessedMarkdown(let v)? = operation {return v}
+      return AppDaemonDedupProcessedMarkdownReply()
+    }
+    set {operation = .dedupProcessedMarkdown(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Operation: Equatable, Sendable {
@@ -13657,6 +13722,7 @@ public nonisolated struct AppDaemonStoreBlobReply: Sendable {
     case updateWikiIndex(AppDaemonUpdateWikiIndexReply)
     case workspacePageBody(AppDaemonWorkspacePageBodyReply)
     case workspaceWritePage(AppDaemonWorkspaceWritePageReply)
+    case dedupProcessedMarkdown(AppDaemonDedupProcessedMarkdownReply)
 
   }
 
@@ -36149,9 +36215,129 @@ nonisolated extension AppDaemonWorkspaceWritePageReply: SwiftProtobuf.Message, S
   }
 }
 
+nonisolated extension AppDaemonDedupProcessedMarkdownRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DedupProcessedMarkdownRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}source_id\0\u{3}dry_run\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sourceID) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.dryRun) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.sourceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sourceID, fieldNumber: 1)
+    }
+    if self.dryRun != false {
+      try visitor.visitSingularBoolField(value: self.dryRun, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonDedupProcessedMarkdownRequest, rhs: AppDaemonDedupProcessedMarkdownRequest) -> Bool {
+    if lhs.sourceID != rhs.sourceID {return false}
+    if lhs.dryRun != rhs.dryRun {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonProcessedMarkdownDedupRun: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ProcessedMarkdownDedupRun"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}kept_version_id\0\u{3}dropped_version_ids\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.keptVersionID) }()
+      case 2: try { try decoder.decodeRepeatedStringField(value: &self.droppedVersionIds) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.keptVersionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.keptVersionID, fieldNumber: 1)
+    }
+    if !self.droppedVersionIds.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.droppedVersionIds, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonProcessedMarkdownDedupRun, rhs: AppDaemonProcessedMarkdownDedupRun) -> Bool {
+    if lhs.keptVersionID != rhs.keptVersionID {return false}
+    if lhs.droppedVersionIds != rhs.droppedVersionIds {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonDedupProcessedMarkdownReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DedupProcessedMarkdownReply"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}before_version_count\0\u{3}after_version_count\0\u{3}collapsed_count\0\u{3}kept_head_version_id\0\u{1}runs\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.beforeVersionCount) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.afterVersionCount) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.collapsedCount) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.keptHeadVersionID) }()
+      case 5: try { try decoder.decodeRepeatedMessageField(value: &self.runs) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.beforeVersionCount != 0 {
+      try visitor.visitSingularUInt64Field(value: self.beforeVersionCount, fieldNumber: 1)
+    }
+    if self.afterVersionCount != 0 {
+      try visitor.visitSingularUInt64Field(value: self.afterVersionCount, fieldNumber: 2)
+    }
+    if self.collapsedCount != 0 {
+      try visitor.visitSingularUInt64Field(value: self.collapsedCount, fieldNumber: 3)
+    }
+    if !self.keptHeadVersionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.keptHeadVersionID, fieldNumber: 4)
+    }
+    if !self.runs.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.runs, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonDedupProcessedMarkdownReply, rhs: AppDaemonDedupProcessedMarkdownReply) -> Bool {
+    if lhs.beforeVersionCount != rhs.beforeVersionCount {return false}
+    if lhs.afterVersionCount != rhs.afterVersionCount {return false}
+    if lhs.collapsedCount != rhs.collapsedCount {return false}
+    if lhs.keptHeadVersionID != rhs.keptHeadVersionID {return false}
+    if lhs.runs != rhs.runs {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension AppDaemonStoreBlobRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".StoreBlobRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}add_snapshot_image\0\u{3}add_source\0\u{3}append_chat_messages\0\u{3}append_chat_transcript_items\0\u{3}append_content_version\0\u{3}append_derived_markdown\0\u{3}append_fetch_markdown\0\u{3}append_host_speech_transcript\0\u{3}append_installed_package_markdown\0\u{3}append_page_version\0\u{3}append_processed_markdown\0\u{3}append_user_processed_markdown\0\u{3}attach_acquired_bytes\0\u{3}checkpoint_streaming_message\0\u{3}claim_next_persisted_chat_turn\0\u{3}create_page\0\u{3}enqueue_persisted_chat_turn\0\u{3}finish_persisted_chat_turn\0\u{4}\u{2}get_wiki_index\0\u{3}get_wiki_strategy\0\u{3}missing_chat_embedding_work\0\u{3}missing_page_embedding_work\0\u{3}missing_source_embedding_work\0\u{3}page_version_body\0\u{3}processed_markdown_head\0\u{3}processed_markdown_version\0\u{3}record_markdown_extraction\0\u{3}save_wiki_strategy\0\u{3}set_workspace_index_body\0\u{3}source_content\0\u{3}store_chat_chunks\0\u{3}store_page_chunks\0\u{3}store_source_chunks\0\u{3}update_page\0\u{3}update_wiki_index\0\u{4}\u{2}workspace_page_body\0\u{3}workspace_write_page\0\u{3}wiki_id\0\u{c}\u{13}\u{1}\u{c}%\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}add_snapshot_image\0\u{3}add_source\0\u{3}append_chat_messages\0\u{3}append_chat_transcript_items\0\u{3}append_content_version\0\u{3}append_derived_markdown\0\u{3}append_fetch_markdown\0\u{3}append_host_speech_transcript\0\u{3}append_installed_package_markdown\0\u{3}append_page_version\0\u{3}append_processed_markdown\0\u{3}append_user_processed_markdown\0\u{3}attach_acquired_bytes\0\u{3}checkpoint_streaming_message\0\u{3}claim_next_persisted_chat_turn\0\u{3}create_page\0\u{3}enqueue_persisted_chat_turn\0\u{3}finish_persisted_chat_turn\0\u{4}\u{2}get_wiki_index\0\u{3}get_wiki_strategy\0\u{3}missing_chat_embedding_work\0\u{3}missing_page_embedding_work\0\u{3}missing_source_embedding_work\0\u{3}page_version_body\0\u{3}processed_markdown_head\0\u{3}processed_markdown_version\0\u{3}record_markdown_extraction\0\u{3}save_wiki_strategy\0\u{3}set_workspace_index_body\0\u{3}source_content\0\u{3}store_chat_chunks\0\u{3}store_page_chunks\0\u{3}store_source_chunks\0\u{3}update_page\0\u{3}update_wiki_index\0\u{4}\u{2}workspace_page_body\0\u{3}workspace_write_page\0\u{3}wiki_id\0\u{3}dedup_processed_markdown\0\u{c}\u{13}\u{1}\u{c}%\u{1}")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -36641,6 +36827,19 @@ nonisolated extension AppDaemonStoreBlobRequest: SwiftProtobuf.Message, SwiftPro
         }
       }()
       case 40: try { try decoder.decodeSingularMessageField(value: &self._wikiID) }()
+      case 41: try {
+        var v: AppDaemonDedupProcessedMarkdownRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .dedupProcessedMarkdown(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .dedupProcessedMarkdown(v)
+        }
+      }()
       default: break
       }
     }
@@ -36800,10 +36999,13 @@ nonisolated extension AppDaemonStoreBlobRequest: SwiftProtobuf.Message, SwiftPro
       guard case .workspaceWritePage(let v)? = self.operation else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 39)
     }()
-    case nil: break
+    default: break
     }
     try { if let v = self._wikiID {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 40)
+    } }()
+    try { if case .dedupProcessedMarkdown(let v)? = self.operation {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 41)
     } }()
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -36818,7 +37020,7 @@ nonisolated extension AppDaemonStoreBlobRequest: SwiftProtobuf.Message, SwiftPro
 
 nonisolated extension AppDaemonStoreBlobReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".StoreBlobReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}add_snapshot_image\0\u{3}add_source\0\u{3}append_chat_messages\0\u{3}append_chat_transcript_items\0\u{3}append_content_version\0\u{3}append_derived_markdown\0\u{3}append_fetch_markdown\0\u{3}append_host_speech_transcript\0\u{3}append_installed_package_markdown\0\u{3}append_page_version\0\u{3}append_processed_markdown\0\u{3}append_user_processed_markdown\0\u{3}attach_acquired_bytes\0\u{3}checkpoint_streaming_message\0\u{3}claim_next_persisted_chat_turn\0\u{3}create_page\0\u{3}enqueue_persisted_chat_turn\0\u{3}finish_persisted_chat_turn\0\u{4}\u{2}get_wiki_index\0\u{3}get_wiki_strategy\0\u{3}missing_chat_embedding_work\0\u{3}missing_page_embedding_work\0\u{3}missing_source_embedding_work\0\u{3}page_version_body\0\u{3}processed_markdown_head\0\u{3}processed_markdown_version\0\u{3}record_markdown_extraction\0\u{3}save_wiki_strategy\0\u{3}set_workspace_index_body\0\u{3}source_content\0\u{3}store_chat_chunks\0\u{3}store_page_chunks\0\u{3}store_source_chunks\0\u{3}update_page\0\u{3}update_wiki_index\0\u{4}\u{2}workspace_page_body\0\u{3}workspace_write_page\0\u{3}wiki_id\0\u{c}\u{13}\u{1}\u{c}%\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}add_snapshot_image\0\u{3}add_source\0\u{3}append_chat_messages\0\u{3}append_chat_transcript_items\0\u{3}append_content_version\0\u{3}append_derived_markdown\0\u{3}append_fetch_markdown\0\u{3}append_host_speech_transcript\0\u{3}append_installed_package_markdown\0\u{3}append_page_version\0\u{3}append_processed_markdown\0\u{3}append_user_processed_markdown\0\u{3}attach_acquired_bytes\0\u{3}checkpoint_streaming_message\0\u{3}claim_next_persisted_chat_turn\0\u{3}create_page\0\u{3}enqueue_persisted_chat_turn\0\u{3}finish_persisted_chat_turn\0\u{4}\u{2}get_wiki_index\0\u{3}get_wiki_strategy\0\u{3}missing_chat_embedding_work\0\u{3}missing_page_embedding_work\0\u{3}missing_source_embedding_work\0\u{3}page_version_body\0\u{3}processed_markdown_head\0\u{3}processed_markdown_version\0\u{3}record_markdown_extraction\0\u{3}save_wiki_strategy\0\u{3}set_workspace_index_body\0\u{3}source_content\0\u{3}store_chat_chunks\0\u{3}store_page_chunks\0\u{3}store_source_chunks\0\u{3}update_page\0\u{3}update_wiki_index\0\u{4}\u{2}workspace_page_body\0\u{3}workspace_write_page\0\u{3}wiki_id\0\u{3}dedup_processed_markdown\0\u{c}\u{13}\u{1}\u{c}%\u{1}")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -37308,6 +37510,19 @@ nonisolated extension AppDaemonStoreBlobReply: SwiftProtobuf.Message, SwiftProto
         }
       }()
       case 40: try { try decoder.decodeSingularMessageField(value: &self._wikiID) }()
+      case 41: try {
+        var v: AppDaemonDedupProcessedMarkdownReply?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .dedupProcessedMarkdown(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .dedupProcessedMarkdown(v)
+        }
+      }()
       default: break
       }
     }
@@ -37467,10 +37682,13 @@ nonisolated extension AppDaemonStoreBlobReply: SwiftProtobuf.Message, SwiftProto
       guard case .workspaceWritePage(let v)? = self.operation else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 39)
     }()
-    case nil: break
+    default: break
     }
     try { if let v = self._wikiID {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 40)
+    } }()
+    try { if case .dedupProcessedMarkdown(let v)? = self.operation {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 41)
     } }()
     try unknownFields.traverse(visitor: &visitor)
   }

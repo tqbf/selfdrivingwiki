@@ -658,6 +658,7 @@ public protocol WikiStore: AnyObject, Sendable {
     func hasProcessedMarkdown(sourceID: SourceID) async throws -> Bool
 
     /// All versions for a source, newest first (HEAD → v1). Empty if none.
+    func dedupProcessedMarkdown(sourceID: SourceID, dryRun: Bool) async throws -> ProcessedMarkdownDedupReport
     func processedMarkdownHistory(sourceID: SourceID) async throws -> [SourceMarkdownVersion]
 
     /// Read a single resolved-markdown version by its smv id (Phase 6). Returns

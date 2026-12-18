@@ -327,6 +327,8 @@ enum DaemonStoreOpsLedger {
             return (
                 DaemonAppendProcessedMarkdownRequest.self,
                 DaemonAppendProcessedMarkdownReply.self)
+        case .dedupProcessedMarkdown:
+            return (DaemonDedupProcessedMarkdownRequest.self, DaemonDedupProcessedMarkdownReply.self)
         case .appendUserProcessedMarkdown:
             return (
                 DaemonAppendUserProcessedMarkdownRequest.self,

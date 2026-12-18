@@ -81,6 +81,15 @@ enum ScriptedWikiCtl {
             // happens on the PARSED command, before dispatch.
             let command = ArgumentParser.applyEnv(invocation.command, env: env)
             switch command {
+            case .source(let action) where {
+                if case .dedupMarkdown = action { return true }
+                return false
+            }():
+                let result = try await SourceCommand.run(action, in: store, cwd: FileManager.default.currentDirectoryPath)
+                if case .text(let text) = result.payload {
+                    return ScriptedCLIOutcome(exitCode: ScriptedCLIOutcome.Code.success, stdout: text, stderr: "")
+                }
+                throw SourceCommand.Failure.message("Expected text output from source dedup-markdown")
             case .page(let action):
                 let result = try await PageCommand.run(action, in: store)
                 return committed(result)

@@ -396,6 +396,10 @@ public enum CLIReference {
                         CLIOption("--markdown", summary: "export the processed-markdown sibling instead"),
                     ]),
                 CLILeaf(
+                    "dedup-markdown", summary: "collapse consecutive identical Markdown seed versions",
+                    commandLine: "dedup-markdown (--id X | --name N) [--dry-run]",
+                    options: [CLIOption("--dry-run", summary: "report the planned removals without writing")]),
+                .init(
                     "edit-markdown", summary: "replace the processed-markdown HEAD (CAS-protected)",
                     commandLine: "edit-markdown (--id X | --name N) (--content <md> | --file <path|->) --expect-head <version-id>",
                     options: [

@@ -27,6 +27,7 @@ extension GRPCStoreMapping {
         case .appendInstalledPackageMarkdown(let r): r.hasStamp ? r.stamp : nil
         case .appendPageVersion(let r): r.hasStamp ? r.stamp : nil
         case .appendProcessedMarkdown(let r): r.hasStamp ? r.stamp : nil
+        case .dedupProcessedMarkdown: nil
         case .appendUserProcessedMarkdown(let r): r.hasStamp ? r.stamp : nil
         case .attachAcquiredBytes(let r): r.hasStamp ? r.stamp : nil
         case .checkpointStreamingMessage(let r): r.hasStamp ? r.stamp : nil
@@ -135,6 +136,8 @@ extension GRPCStoreMapping {
             return try encode(.appendProcessedMarkdown, DaemonAppendProcessedMarkdownRequest(
                 sourceID: r.sourceID.value, content: handle(r.content), origin: blobOrigin(r.origin),
                 note: r.hasNote ? r.note : nil, technique: r.hasTechnique ? r.technique : nil))
+        case .dedupProcessedMarkdown(let r):
+            return try encode(.dedupProcessedMarkdown, DaemonDedupProcessedMarkdownRequest(sourceID: r.sourceID, dryRun: r.dryRun))
         case .appendUserProcessedMarkdown(let r):
             return try encode(.appendUserProcessedMarkdown, DaemonAppendUserProcessedMarkdownRequest(
                 sourceID: r.sourceID.value, content: handle(r.content), expectedHead: r.expectedHead.value))

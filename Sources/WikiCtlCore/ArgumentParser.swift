@@ -563,6 +563,9 @@ public enum ArgumentParser {
             let selector = try options.requireSourceSelector()
             return .source(.export(selector, out: options.value("--out"), markdown: options.flag("--markdown")))
 
+        case "dedup-markdown":
+            return .source(.dedupMarkdown(try options.requireSourceSelector(), dryRun: options.flag("--dry-run")))
+
         case "edit-markdown":
             // `--content` is inline; `--file` defers to BodySource resolution
             // (read at execution time, not parse time — the parser stays pure).

@@ -27,6 +27,19 @@ struct GRPCStoreDispatchTests {
         func deliverEvent(_ payload: Data) { payloads.withLock { $0.append(payload) } }
     }
 
+    @Test func dedupReplyMapsEveryField() {
+        let reply = GRPCStoreMapping.blobMap(DaemonDedupProcessedMarkdownReply(
+            beforeVersionCount: 5, afterVersionCount: 3, collapsedCount: 2,
+            keptHeadVersionID: "head", runs: [.init(keptVersionID: "first", droppedVersionIDs: ["second", "third"])]))
+        #expect(reply.beforeVersionCount == 5)
+        #expect(reply.afterVersionCount == 3)
+        #expect(reply.collapsedCount == 2)
+        #expect(reply.keptHeadVersionID == "head")
+        #expect(reply.runs.count == 1)
+        #expect(reply.runs.first?.keptVersionID == "first")
+        #expect(reply.runs.first?.droppedVersionIds == ["second", "third"])
+    }
+
     @Test func markdownHeaderOriginsMapThroughHeadAndHistoryReplies() throws {
         let origins: [DaemonSourceMarkdownOrigin] = [
             .extraction, .user, .revert, .source, .transcript,

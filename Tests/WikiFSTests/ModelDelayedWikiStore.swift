@@ -605,6 +605,10 @@ final class ModelDelayedWikiStore: WikiStore, @unchecked Sendable {
         return try await innerAsStore.hasProcessedMarkdown(sourceID: sourceID)
     }
 
+    func dedupProcessedMarkdown(sourceID: SourceID, dryRun: Bool) async throws -> ProcessedMarkdownDedupReport {
+        try await innerAsStore.dedupProcessedMarkdown(sourceID: sourceID, dryRun: dryRun)
+    }
+
     func processedMarkdownHistory(sourceID: SourceID) async throws -> [SourceMarkdownVersion] {
         return try await innerAsStore.processedMarkdownHistory(sourceID: sourceID)
     }

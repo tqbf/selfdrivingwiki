@@ -75,6 +75,18 @@ extension GRPCStoreMapping {
     static func blobMap(_ v: DaemonAppendInstalledPackageMarkdownReply) -> AppDaemonAppendInstalledPackageMarkdownReply { .with { $0.version = blobMarkdown(v.version); $0.outcome = blobOutcome(v.outcome); if let e = v.event { $0.event = blobEvent(e) } } }
     static func blobMap(_ v: DaemonAppendPageVersionReply) -> AppDaemonAppendPageVersionReply { .with { $0.versionID = .with { $0.value = v.versionID }; $0.outcome = blobOutcome(v.outcome); if let e = v.event { $0.event = blobEvent(e) } } }
     static func blobMap(_ v: DaemonAppendProcessedMarkdownReply) -> AppDaemonAppendProcessedMarkdownReply { .with { $0.version = blobMarkdown(v.version); $0.outcome = blobOutcome(v.outcome); if let e = v.event { $0.event = blobEvent(e) } } }
+    static func blobMap(_ v: DaemonDedupProcessedMarkdownReply) -> AppDaemonDedupProcessedMarkdownReply {
+        .with {
+            $0.beforeVersionCount = v.beforeVersionCount
+            $0.afterVersionCount = v.afterVersionCount
+            $0.collapsedCount = v.collapsedCount
+            $0.keptHeadVersionID = v.keptHeadVersionID
+            $0.runs = v.runs.map { run in
+                .with { $0.keptVersionID = run.keptVersionID; $0.droppedVersionIds = run.droppedVersionIDs }
+            }
+        }
+    }
+
     static func blobMap(_ v: DaemonAppendUserProcessedMarkdownReply) -> AppDaemonAppendUserProcessedMarkdownReply { .with { $0.version = blobMarkdown(v.version); $0.outcome = blobOutcome(v.outcome); if let e = v.event { $0.event = blobEvent(e) } } }
     static func blobMap(_ v: DaemonAttachAcquiredBytesReply) -> AppDaemonAttachAcquiredBytesReply { .with { $0.version = blobSourceVersion(v.version); $0.outcome = blobOutcome(v.outcome); if let e = v.event { $0.event = blobEvent(e) } } }
     static func blobMap(_ v: DaemonCheckpointStreamingMessageReply) -> AppDaemonCheckpointStreamingMessageReply { .with { $0.outcome = blobOutcome(v.outcome); if let e = v.event { $0.event = blobEvent(e) } } }

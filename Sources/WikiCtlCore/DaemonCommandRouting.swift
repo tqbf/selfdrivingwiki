@@ -305,6 +305,8 @@ public enum DaemonCommandRoute {
                     wikiID: wikiID, path: path, name: name,
                     contentBase64: bytes.base64EncodedString()))
             }
+        case .dedupMarkdown:
+            return nil // Uses the daemon store transport directly.
         case .editMarkdown(let selector, let contentSource, let expectedHead):
             // Phase 4 CAS write. The content crosses RESOLVED and the
             // expectation RIDES the request; the store evaluates it inside the

@@ -561,6 +561,25 @@ message WorkspaceWritePageReply {
 // ARM LEDGER (StoreBlob): arm 38 = workspacePageBody → WorkspacePageBodyRequest/WorkspacePageBodyReply
 // ARM LEDGER (StoreBlob): arm 39 = workspaceWritePage → WorkspaceWritePageRequest/WorkspaceWritePageReply
 
+// ARM LEDGER (StoreBlob): arm 40 = dedupProcessedMarkdown → DedupProcessedMarkdownRequest/DedupProcessedMarkdownReply
+message DedupProcessedMarkdownRequest {
+  string source_id = 1;
+  bool dry_run = 2;
+}
+
+message ProcessedMarkdownDedupRun {
+  string kept_version_id = 1;
+  repeated string dropped_version_ids = 2;
+}
+
+message DedupProcessedMarkdownReply {
+  uint64 before_version_count = 1;
+  uint64 after_version_count = 2;
+  uint64 collapsed_count = 3;
+  string kept_head_version_id = 4;
+  repeated ProcessedMarkdownDedupRun runs = 5;
+}
+
 message StoreBlobRequest {
   reserved 19, 37;
   oneof operation {
@@ -601,6 +620,7 @@ message StoreBlobRequest {
     UpdateWikiIndexRequest update_wiki_index = 36;
     WorkspacePageBodyRequest workspace_page_body = 38;
     WorkspaceWritePageRequest workspace_write_page = 39;
+    DedupProcessedMarkdownRequest dedup_processed_markdown = 40;
   }
 }
 
@@ -644,5 +664,6 @@ message StoreBlobReply {
     UpdateWikiIndexReply update_wiki_index = 36;
     WorkspacePageBodyReply workspace_page_body = 38;
     WorkspaceWritePageReply workspace_write_page = 39;
+    DedupProcessedMarkdownReply dedup_processed_markdown = 40;
   }
 }

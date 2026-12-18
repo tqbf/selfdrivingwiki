@@ -50,6 +50,8 @@ extension GRPCStoreTransport {
         case .appendProcessedMarkdown(var request):
             request.stamp = stamp
             return .appendProcessedMarkdown(request)
+        case .dedupProcessedMarkdown:
+            return arm
         case .appendUserProcessedMarkdown(var request):
             request.stamp = stamp
             return .appendUserProcessedMarkdown(request)
@@ -247,6 +249,16 @@ extension GRPCStoreTransport {
                 if let v = d.technique { $0.technique = v }
             })), r.hasVersion else { throw blobFailure }
             return try encode(DaemonAppendProcessedMarkdownReply(version: storeMarkdownHeader(r.version), outcome: blobOutcome(r.outcome), event: blobEvent(r.hasEvent ? r.event : nil)))
+        case .dedupProcessedMarkdown:
+            let request = try decode(DaemonDedupProcessedMarkdownRequest.self)
+            guard case .dedupProcessedMarkdown(let reply) = try await call(.dedupProcessedMarkdown(.with {
+                $0.sourceID = request.sourceID
+                $0.dryRun = request.dryRun
+            })) else { throw blobFailure }
+            return try encode(DaemonDedupProcessedMarkdownReply(
+                beforeVersionCount: reply.beforeVersionCount, afterVersionCount: reply.afterVersionCount,
+                collapsedCount: reply.collapsedCount, keptHeadVersionID: reply.keptHeadVersionID,
+                runs: reply.runs.map { .init(keptVersionID: $0.keptVersionID, droppedVersionIDs: $0.droppedVersionIds) }))
         case .appendUserProcessedMarkdown:
             let d = try decode(DaemonAppendUserProcessedMarkdownRequest.self)
             let content = try blobReference(d.content)
