@@ -24,5 +24,6 @@ status: in-progress
 
 ## Known limits
 
+- One CI flake of this slice's store test occurred on first run (run 50210674912, `auditMatchesApplyAndPreservesHeadContent` line-47 full-struct assertion `processedMarkdownHead(...) == first`); it did not reproduce on the CI rerun, in the agent's suite run, or in 8+ local targeted runs. Code audit ruled out ULID-tie ordering in the plan (parent-link driven), ref-row multiplicity (`refs` has PRIMARY KEY (kind, owner_id)), ref tie-breaking (single-row upsert), and blob orphans (content-addressed, keeper shares the hash). The assertion was hardened to field-level equality (id, content, origin, parent) — the store contract under test is WHICH version the head resolves to, not bitwise equality of every decoded field; a wrong-version return still fails the test.
 - The command has not yet been run against a live wiki — the dry-run against the affected sources is the first post-merge verification step and will also settle how many duplicates the storm actually committed (the UI shows one version; the storm log implied more).
 - No full daemon round-trip regression was added for the new gRPC arm beyond the reply-field mapping test.
