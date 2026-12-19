@@ -3,253 +3,511 @@ import Foundation
 import WikiDaemonContract
 import WikiFSCore
 
-// Phase 5.2 (plans/daemon-only-access.md): the DAEMON-side search-upgrade
-// backfill. The embedding work the app used to run in `WikiStoreModel
-// .upgradeSearchIndex` (local MiniLM embed + chunk writes) now runs here,
-// against the daemon's prepared store, with progress delivered as
-// `wikid.search-upgrade-event.v1` envelopes on the event firehose.
-//
-// Discipline carried over from the app's deleted implementation:
-// - The embedder (MLX/Metal) is pure off-store compute; the chunk writes go
-//   through the store's method-atomic mutators (`storePageChunks` et al.),
-//   each of which emits its own change events. No inference runs inside a
-//   store transaction — the scan, the embed, and the write are separate
-//   await steps.
-// - One run per wiki at a time (single-flight). A re-trigger while a run is
-//   in flight reports the current run (`started`, current total) and starts
-//   nothing.
-// - The work runs on a detached task so the `upgradeSearchIndex` RPC reply
-//   (`started` + total) is immediate; progress arrives on the firehose and
-//   the terminal `complete`/`failed` event ends the run. Cancellation of the
-//   daemon's per-wiki services (wiki close/delete/evict) cancels the task;
-//   an embed loop iteration observes cancellation before each write.
-//
-// Tests never require the MLX model: `EmbeddingService.installTestEmbedder`
-// (the existing DEBUG seam) installs a fixed-vector embedder in the fixture
-// daemon's process, so the scan → embed → store loop runs model-less. A real
-// model run is an optional smoke check (documented in the plan), not a gate.
-// Sendable invariant: all mutable state (`runs`) is NSLock-guarded; the
-// `deliver` closure is handed in per call and used from the detached run
-// task only. The strong-dictionary + lock discipline mirrors
-// `DaemonStoreEventCoordinator` (see its header).
+// pattern: Imperative Shell
+
+/// Coordinates activation upgrades and readiness recovery on one serial
+/// inference queue. The lock protects admissions and job bookkeeping.
 // swiftlint:disable:next unchecked_sendable
 final class DaemonSearchUpgradeRunner: @unchecked Sendable {
+    private static let sourceBatch = 32
+    private static let retirementPoll: Duration = .milliseconds(25)
 
+    /// A successful check admits a write. Retirement closes admission and
+    /// the job drain waits for writes already admitted. All state is guarded
+    /// by `lock`, which is what makes the unchecked conformance safe.
+    // swiftlint:disable:next unchecked_sendable
+    private final class Fence: @unchecked Sendable {
+        private let lock = NSLock()
+        private var retired = false
+
+        var isRetired: Bool { lock.withLock { retired } }
+
+        func retire() {
+            lock.withLock { retired = true }
+        }
+
+        func publish<Result>(_ body: () throws -> Result) rethrows -> Result? {
+            guard !isRetired else { return nil }
+            return try body()
+        }
+    }
+
+    private actor StartReply {
+        private var reply: DaemonSearchUpgradeStartReply?
+        private var waiters: [CheckedContinuation<DaemonSearchUpgradeStartReply, Never>] = []
+
+        func value() async -> DaemonSearchUpgradeStartReply {
+            if let reply { return reply }
+            return await withCheckedContinuation { waiters.append($0) }
+        }
+
+        func send(_ reply: DaemonSearchUpgradeStartReply) {
+            self.reply = reply
+            for waiter in waiters { waiter.resume(returning: reply) }
+            waiters.removeAll()
+        }
+    }
+
+    private struct Admission: Sendable {
+        let store: GRDBWikiStore
+        let fence = Fence()
+        var activation: StartReply?
+        var recoveryRunning = false
+        var recoveryCursor: SourceID?
+        var recoveryModelID: String?
+        var readinessComplete = false
+    }
+
+    private struct Job: Sendable {
+        let wikiID: WikiID
+        let task: Task<Void, Never>
+    }
+
+    private let executor = DispatchQueue(label: "wikid.embedding-inference", qos: .utility)
     private let lock = NSLock()
-    /// Per-wiki in-flight run tasks (single-flight admission + cancellation).
-    private var runs: [String: Task<Void, Never>] = [:]
+    private let retirementDeadline: Duration
+    private let recoveryInterval: Duration
+    private let currentModel: @Sendable () -> SourceEmbeddingModel?
+    private var admissions: [WikiID: Admission] = [:]
+    private var jobs: [UUID: Job] = [:]
+    private var retiredStores: [WikiID: [ObjectIdentifier: GRDBWikiStore]] = [:]
+    private var readiness: Task<Void, Never>?
+    private var configure: (@Sendable () async -> Void)?
+    private var configuration: Task<Void, Never>?
+    private var stopped = false
+
+    init(
+        retirementDeadline: Duration = .seconds(2),
+        recoveryInterval: Duration = .seconds(30),
+        currentModel: @escaping @Sendable () -> SourceEmbeddingModel? = { SourceEmbeddingModel.current() }
+    ) {
+        self.retirementDeadline = retirementDeadline
+        self.recoveryInterval = recoveryInterval
+        self.currentModel = currentModel
+    }
 
     deinit {
-        for task in runs.values { task.cancel() }
+        readiness?.cancel()
+        configuration?.cancel()
+        for job in jobs.values { job.task.cancel() }
     }
 
-    /// Handle one `upgradeSearchIndex` start request: configure the
-    /// embedder, scan the missing work, and start the run when there is any.
-    /// Returns the typed reply the executor encodes.
-    ///
-    /// `deliver` receives every progress/terminal event for the wiki (the
-    /// daemon fans it out to live sinks). It is called from the runner's
-    /// detached task — keep it non-blocking (an XPC fire-and-forget send).
+    func register(
+        wikiID: WikiID,
+        store: GRDBWikiStore,
+        configure: @escaping @Sendable () async -> Void
+    ) {
+        lock.withLock {
+            guard !stopped, admissions[wikiID] == nil else { return }
+            admissions[wikiID] = Admission(store: store)
+            self.configure = configure
+            if let model = currentModel() {
+                scheduleRecoveryLocked(wikiID: wikiID, model: model)
+            }
+            if readiness == nil {
+                readiness = Task.detached(priority: .utility) { [weak self, recoveryInterval] in
+                    while !Task.isCancelled {
+                        guard await self?.reconcileReadyWikis() != nil else { return }
+                        do {
+                            try await Task.sleep(for: recoveryInterval)
+                        } catch {
+                            return
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func start(
         wikiID: WikiID,
-        store: any WikiStore,
+        store: GRDBWikiStore,
         deliver: @escaping @Sendable (DaemonSearchUpgradeEvent) -> Void
     ) async -> DaemonSearchUpgradeStartReply {
-        let key = wikiID.rawValue
-        // Single-flight: an in-flight run answers `started` with a fresh scan
-        // total (the caller's sheet re-syncs from the next progress event;
-        // the run itself is not duplicated).
-        if inFlightLocked(key) {
-            // The re-trigger's total is informational (the caller's sheet
-            // re-syncs from the next progress event); a failed rescan just
-            // reports 0 — the failure is logged, never swallowed.
-            let total: Int
-            do {
-                total = try await missingWorkTotal(store)
-            } catch {
-                DebugLog.store("wikid search-upgrade: re-trigger rescan failed: \(error)")
-                total = 0
-            }
-            return DaemonSearchUpgradeStartReply(outcome: .started, total: total)
-        }
+        let response = lock.withLock { () -> StartReply? in
+            guard var admission = admissions[wikiID], admission.store === store else { return nil }
+            if let activation = admission.activation { return activation }
 
-        // Embedder availability: the daemon loads MiniLM through the
-        // WikiFSMLX bootstrap installed at daemon start. Without a bundled
-        // model (plain test executables) this answers `.embedderUnavailable`
-        // — no sheet, no events.
-        await EmbeddingService.configure()
-        guard EmbeddingService.isAvailable else {
+            let activation = StartReply()
+            admission.activation = activation
+            admissions[wikiID] = admission
+            let token = UUID()
+            let fence = admission.fence
+            let task = Task.detached(priority: .utility) { [self] in
+                await runActivation(
+                    wikiID: wikiID, store: store, fence: fence,
+                    reply: activation, deliver: deliver)
+            }
+            trackJobLocked(task, wikiID: wikiID, token: token) { [weak self] in
+                if self?.admissions[wikiID]?.fence === fence {
+                    self?.admissions[wikiID]?.activation = nil
+                }
+            }
+            return activation
+        }
+        guard let response else {
             return DaemonSearchUpgradeStartReply(outcome: .embedderUnavailable, total: 0)
         }
+        return await response.value()
+    }
 
-        let work: Work
-        do {
-            work = try await collectWork(store)
-        } catch {
-            DebugLog.store("wikid search-upgrade: missing-work scan failed: \(error)")
-            return DaemonSearchUpgradeStartReply(outcome: .embedderUnavailable, total: 0)
-        }
-        let workTotal = work.pages.count + work.sources.count + work.chats.count
-        guard workTotal > 0 else {
-            return DaemonSearchUpgradeStartReply(outcome: .notNeeded, total: 0)
-        }
-
-        // Publish the run with a re-check under the same lock: two
-        // concurrent starts cannot both admit (the loser sees the winner's
-        // admission and answers `started`).
-        let run = Task.detached(priority: .utility) { [weak self] () -> Void in
-            await self?.runWork(work, wikiID: wikiID, store: store, deliver: deliver)
-        }
-        let admitted = admitLocked(key: key, task: run)
-        guard admitted else {
-            run.cancel()
-            // Same informational-rescan rule as the in-flight branch above.
-            let total: Int
-            do {
-                total = try await missingWorkTotal(store)
-            } catch {
-                DebugLog.store("wikid search-upgrade: post-admission-loss rescan failed: \(error)")
-                total = 0
+    func retire(wikiID: WikiID) {
+        lock.withLock {
+            if let admission = admissions.removeValue(forKey: wikiID) {
+                retireLocked(admission, wikiID: wikiID)
             }
-            return DaemonSearchUpgradeStartReply(outcome: .started, total: total)
+            for job in jobs.values where job.wikiID == wikiID { job.task.cancel() }
         }
-        return DaemonSearchUpgradeStartReply(outcome: .started, total: workTotal)
     }
 
-    /// Cancel any in-flight run for `wikiID` (wiki close/delete/evict).
-    func cancel(wikiID: WikiID) {
-        lock.lock()
-        let task = runs.removeValue(forKey: wikiID.rawValue)
-        lock.unlock()
-        task?.cancel()
+    private func retireLocked(_ admission: Admission, wikiID: WikiID) {
+        admission.fence.retire()
+        let store = admission.store
+        store.retireSourceEmbeddingJobs()
+        guard store.hasActiveSourceEmbeddingJobs else { return }
+        let identity = ObjectIdentifier(store)
+        retiredStores[wikiID, default: [:]][identity] = store
+        Task.detached(priority: .utility) { [weak self, weak store] in
+            while store?.hasActiveSourceEmbeddingJobs == true {
+                do {
+                    try await Task.sleep(for: Self.retirementPoll)
+                } catch {
+                    return
+                }
+            }
+            guard let self else { return }
+            lock.withLock {
+                retiredStores[wikiID]?.removeValue(forKey: identity)
+                if retiredStores[wikiID]?.isEmpty == true { retiredStores[wikiID] = nil }
+            }
+        }
     }
 
-    /// Test/lifecycle seam: whether a run is currently admitted.
     func isRunning(wikiID: WikiID) -> Bool {
-        inFlightLocked(wikiID.rawValue)
+        lock.withLock { admissions[wikiID]?.activation != nil }
     }
 
-    // MARK: - Work
-
-    /// One run's scanned work. The task closures carry it as ONE Sendable
-    /// value (mutable locals cannot cross a `@Sendable` boundary).
-    private typealias Work = (
-        pages: [(id: PageID, text: String)],
-        sources: [(id: SourceID, text: String)],
-        chats: [(id: ChatID, text: String)]
-    )
-
-    private func inFlightLocked(_ key: String) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return runs[key] != nil
+    func hasJobs(wikiID: WikiID) -> Bool {
+        lock.withLock {
+            retiredStores[wikiID] != nil || jobs.values.contains { $0.wikiID == wikiID }
+        }
     }
 
-    /// Publish `task` for `key`; answers false when a run was already
-    /// admitted (the lock makes check-and-set atomic).
-    private func admitLocked(key: String, task: Task<Void, Never>) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard runs[key] == nil else { return false }
-        runs[key] = task
+    func waitForRetirement(wikiID: WikiID) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: retirementDeadline)
+        while hasJobs(wikiID: wikiID) {
+            guard clock.now < deadline else { return false }
+            do {
+                try await clock.sleep(until: min(deadline, clock.now.advanced(by: Self.retirementPoll)))
+            } catch {
+                return false
+            }
+        }
         return true
     }
 
-    /// The missing-work scan (pages → sources → chats), mirroring the app's
-    /// deleted scan order.
-    private func collectWork(
-        _ store: any WikiStore
-    ) async throws -> Work {
-        let pages = try await store.missingPageEmbeddingWork()
-        let sources = try await store.missingSourceEmbeddingWork()
-        let chats = try await store.missingChatEmbeddingWork()
-        return (pages, sources, chats)
-    }
-
-    private func missingWorkTotal(_ store: any WikiStore) async throws -> Int {
-        let work = try await collectWork(store)
-        return work.pages.count + work.sources.count + work.chats.count
-    }
-
-    /// The embed loop: chunk + embed each document off the store, write the
-    /// Float32 blobs through the store's chunk mutators, and deliver one
-    /// progress event per finished item plus the terminal event.
-    private func runWork(
-        _ work: (
-            pages: [(id: PageID, text: String)],
-            sources: [(id: SourceID, text: String)],
-            chats: [(id: ChatID, text: String)]
-        ),
-        wikiID: WikiID,
-        store: any WikiStore,
-        deliver: @escaping @Sendable (DaemonSearchUpgradeEvent) -> Void
-    ) async {
-        let total = work.pages.count + work.sources.count + work.chats.count
-        var done = 0
-
-        func emit(_ phase: DaemonSearchUpgradeEvent.Phase) {
-            deliver(DaemonSearchUpgradeEvent(
-                wikiID: wikiID.rawValue, phase: phase, done: done,
-                total: total, state: .running))
+    func drain(wikiID: WikiID) async -> Bool {
+        while hasJobs(wikiID: wikiID) {
+            let tasks = lock.withLock { jobs.values.filter { $0.wikiID == wikiID }.map(\.task) }
+            for task in tasks { await task.value }
+            do {
+                try await Task.sleep(for: Self.retirementPoll)
+            } catch {
+                return false
+            }
         }
+        return true
+    }
 
-        func embedLoop<ID: Hashable & Sendable>(
-            _ items: [(id: ID, text: String)],
-            phase: DaemonSearchUpgradeEvent.Phase,
-            storeChunks: (ID, [Data]) async throws -> Void
-        ) async {
-            for (id, text) in items {
-                if Task.isCancelled { return }
-                let blobs = await Task.detached(priority: .utility) {
-                    EmbeddingService.chunkedEmbeddings(for: text)
-                }.value
-                if !blobs.isEmpty {
-                    do {
-                        try await storeChunks(id, blobs)
-                    } catch {
-                        DebugLog.store("wikid search-upgrade: chunk write failed: \(error)")
+    func shutdown() {
+        lock.withLock {
+            stopped = true
+            readiness?.cancel()
+            configuration?.cancel()
+            for (wikiID, admission) in admissions { retireLocked(admission, wikiID: wikiID) }
+            admissions.removeAll()
+            for job in jobs.values { job.task.cancel() }
+        }
+    }
+
+    private func readyModel() async -> SourceEmbeddingModel? {
+        if let model = currentModel() { return model }
+        let task = lock.withLock { () -> Task<Void, Never>? in
+            if let configuration { return configuration }
+            guard !stopped, let configure else { return nil }
+            let task = Task.detached(priority: .utility) { [weak self] in
+                await configure()
+                guard let self else { return }
+                lock.withLock { configuration = nil }
+            }
+            configuration = task
+            return task
+        }
+        await task?.value
+        return currentModel()
+    }
+
+    private func reconcileReadyWikis() async {
+        guard let model = await readyModel(), !Task.isCancelled else { return }
+        reconcileWithModel(model)
+    }
+
+    private func scheduleRecoveryLocked(wikiID: WikiID, model: SourceEmbeddingModel) {
+        guard var admission = admissions[wikiID], !admission.recoveryRunning else { return }
+        admission.recoveryRunning = true
+        if admission.recoveryModelID != model.identifier {
+            admission.recoveryModelID = model.identifier
+            admission.recoveryCursor = nil
+            admission.readinessComplete = false
+        }
+        admissions[wikiID] = admission
+
+        let token = UUID()
+        let fence = admission.fence
+        let store = admission.store
+        let cursor = admission.recoveryCursor
+        let kind: SourceEmbeddingWorkKind = admission.readinessComplete ? .recovery : .readiness
+        let task = Task.detached(priority: .utility) { [self] in
+            let result = await recoverSources(
+                wikiID: wikiID, store: store, model: model, fence: fence, kind: kind, cursor: cursor)
+            lock.withLock {
+                guard admissions[wikiID]?.fence === fence else { return }
+                admissions[wikiID]?.recoveryRunning = false
+                switch result {
+                case .next(let nextCursor):
+                    admissions[wikiID]?.recoveryCursor = nextCursor
+                    if nextCursor == nil { admissions[wikiID]?.readinessComplete = true }
+                case .retry:
+                    break
+                case .modelMismatch:
+                    admissions[wikiID]?.recoveryCursor = nil
+                    if let current = currentModel(), current.identifier != model.identifier {
+                        scheduleRecoveryLocked(wikiID: wikiID, model: current)
                     }
                 }
+            }
+        }
+        trackJobLocked(task, wikiID: wikiID, token: token)
+    }
+
+    private func trackJobLocked(
+        _ task: Task<Void, Never>, wikiID: WikiID, token: UUID,
+        onExitLocked: @escaping @Sendable () -> Void = {}
+    ) {
+        jobs[token] = Job(wikiID: wikiID, task: task)
+        Task.detached(priority: .utility) { [weak self] in
+            await task.value
+            guard let self else { return }
+            lock.withLock {
+                onExitLocked()
+                jobs[token] = nil
+            }
+        }
+    }
+
+    private enum RecoveryResult {
+        case next(SourceID?)
+        case retry
+        case modelMismatch
+    }
+
+    private func recoverSources(
+        wikiID: WikiID,
+        store: GRDBWikiStore,
+        model: SourceEmbeddingModel,
+        fence: Fence,
+        kind: SourceEmbeddingWorkKind,
+        cursor: SourceID?
+    ) async -> RecoveryResult {
+        do {
+            guard currentModel()?.identifier == model.identifier else { return .modelMismatch }
+            guard !Task.isCancelled,
+                  try fence.publish({ try store.reconcileEmbeddingModel(model.identifier) }) != nil
+            else { return .next(nil) }
+            let sourceIDs = try store.sourceEmbeddingWork(
+                model: model, kind: kind, limit: Self.sourceBatch, after: cursor)
+            if !sourceIDs.isEmpty {
+                DebugLog.store("wikid source embedding recovery \(wikiID.rawValue): visiting \(sourceIDs.count) pending sources")
+            }
+            for id in sourceIDs {
+                guard !Task.isCancelled else { return .next(nil) }
+                if await embedSource(id, model: model, store: store, fence: fence) == .modelMismatch {
+                    return .modelMismatch
+                }
+            }
+            return .next(sourceIDs.count == Self.sourceBatch ? sourceIDs.last : nil)
+        } catch {
+            DebugLog.store("wikid source embedding recovery \(wikiID.rawValue) failed: \(error)")
+            return .retry
+        }
+    }
+
+    private struct Work: Sendable {
+        let pages: [(id: PageID, text: String)]
+        let sources: [SourceID]
+        let chats: [(id: ChatID, text: String)]
+        var total: Int { pages.count + sources.count + chats.count }
+    }
+
+    private func collectWork(store: GRDBWikiStore, model: SourceEmbeddingModel, fence: Fence) throws -> Work {
+        guard currentModel()?.identifier == model.identifier,
+              try fence.publish({ try store.reconcileEmbeddingModel(model.identifier) }) != nil else {
+            throw CancellationError()
+        }
+        var sources: [SourceID] = []
+        while !Task.isCancelled {
+            let batch = try store.sourceEmbeddingWork(
+                model: model, kind: .upgrade, limit: Self.sourceBatch, after: sources.last)
+            sources.append(contentsOf: batch)
+            if batch.count < Self.sourceBatch { break }
+        }
+        try Task.checkCancellation()
+        return Work(
+            pages: store.missingPageEmbeddingWork(),
+            sources: sources,
+            chats: store.missingChatEmbeddingWork())
+    }
+
+    private func runActivation(
+        wikiID: WikiID,
+        store: GRDBWikiStore,
+        fence: Fence,
+        reply: StartReply,
+        deliver: @escaping @Sendable (DaemonSearchUpgradeEvent) -> Void
+    ) async {
+        guard let model = await readyModel(), !Task.isCancelled else {
+            await reply.send(DaemonSearchUpgradeStartReply(outcome: .embedderUnavailable, total: 0))
+            return
+        }
+        let work: Work
+        do {
+            work = try collectWork(store: store, model: model, fence: fence)
+        } catch {
+            DebugLog.store("wikid search upgrade scan failed: \(error)")
+            await reply.send(DaemonSearchUpgradeStartReply(outcome: .embedderUnavailable, total: 0))
+            return
+        }
+        guard work.total > 0 else {
+            reconcileWithModel(model)
+            await reply.send(DaemonSearchUpgradeStartReply(outcome: .notNeeded, total: 0))
+            return
+        }
+
+        await reply.send(DaemonSearchUpgradeStartReply(outcome: .started, total: work.total))
+        var done = 0
+        func emit(_ phase: DaemonSearchUpgradeEvent.Phase, state: DaemonSearchUpgradeEvent.State = .running) {
+            deliver(DaemonSearchUpgradeEvent(
+                wikiID: wikiID.rawValue, phase: phase, done: done, total: work.total, state: state))
+        }
+
+        func embedLoop<ID: Sendable>(
+            _ items: [(id: ID, text: String)],
+            phase: DaemonSearchUpgradeEvent.Phase,
+            storeChunks: @escaping @Sendable (ID, [Data]) throws -> Void
+        ) async {
+            guard !Task.isCancelled else { return }
+            emit(phase)
+            for (id, text) in items {
+                guard !Task.isCancelled else { return }
+                await offload {
+                    guard !fence.isRetired,
+                          let chunks = model.embedChunks(for: text, shouldCancel: { fence.isRetired }),
+                          !chunks.isEmpty, self.currentModel()?.identifier == model.identifier else { return }
+                    do {
+                        _ = try fence.publish { try storeChunks(id, chunks) }
+                    } catch {
+                        DebugLog.store("wikid search upgrade chunk write failed: \(error)")
+                    }
+                }
+                guard !Task.isCancelled else { return }
                 done += 1
                 emit(phase)
-                await Task.yield()
             }
         }
 
-        emit(.pages)
         await embedLoop(work.pages, phase: .pages) { id, chunks in
-            try await store.storePageChunks(id: id, chunks: chunks)
+            try store.storePageChunks(id: id, chunks: chunks)
         }
-        if Task.isCancelled { finish(wikiID, done: done, total: total, cancelled: true, deliver: deliver); return }
-        emit(.sources)
-        await embedLoop(work.sources, phase: .sources) { id, chunks in
-            try await store.storeSourceChunks(id: id, chunks: chunks)
+        var modelMismatch = false
+        if !Task.isCancelled {
+            emit(.sources)
+            for id in work.sources {
+                guard !Task.isCancelled else { break }
+                let outcome = await embedSource(id, model: model, store: store, fence: fence, upgrade: true)
+                if outcome == .modelMismatch {
+                    modelMismatch = true
+                    break
+                }
+                guard !Task.isCancelled else { break }
+                done += 1
+                emit(.sources)
+            }
         }
-        if Task.isCancelled { finish(wikiID, done: done, total: total, cancelled: true, deliver: deliver); return }
-        emit(.chats)
-        await embedLoop(work.chats, phase: .chats) { id, chunks in
-            try await store.storeChatChunks(id: id, chunks: chunks)
+        if !modelMismatch {
+            await embedLoop(work.chats, phase: .chats) { id, chunks in
+                try store.storeChatChunks(id: id, chunks: chunks)
+            }
         }
 
-        finish(wikiID, done: done, total: total, cancelled: Task.isCancelled, deliver: deliver)
+        emit(.chats, state: Task.isCancelled || modelMismatch ? .failed : .complete)
+        if !Task.isCancelled, let currentModel = currentModel() {
+            reconcileWithModel(currentModel)
+        }
     }
 
-    /// Release the admission slot and deliver the terminal event. The
-    /// terminal event carries the run's FINAL counters (so the client's
-    /// sheet resolves on real numbers, not zeros). A cancelled run delivers
-    /// `failed` (the client's sheet resolves either way — it must never
-    /// hang waiting for a `complete` that never comes).
-    private func finish(
-        _ wikiID: WikiID,
-        done: Int,
-        total: Int,
-        cancelled: Bool,
-        deliver: @escaping @Sendable (DaemonSearchUpgradeEvent) -> Void
-    ) {
-        lock.lock()
-        runs.removeValue(forKey: wikiID.rawValue)
-        lock.unlock()
-        deliver(DaemonSearchUpgradeEvent(
-            wikiID: wikiID.rawValue, phase: .chats, done: done, total: total,
-            state: cancelled ? .failed : .complete))
+    private func reconcileWithModel(_ model: SourceEmbeddingModel) {
+        lock.withLock {
+            for wikiID in Array(admissions.keys) {
+                scheduleRecoveryLocked(wikiID: wikiID, model: model)
+            }
+        }
+    }
+
+    private func embedSource(
+        _ id: SourceID,
+        model: SourceEmbeddingModel,
+        store: GRDBWikiStore,
+        fence: Fence,
+        upgrade: Bool = false
+    ) async -> SourceEmbeddingPublication? {
+        let outcome: SourceEmbeddingPublication? = await offload {
+            guard self.currentModel()?.identifier == model.identifier else { return .modelMismatch }
+            do {
+                let result = try store.reembedSourceIfNeeded(
+                    sourceID: id, model: model,
+                    shouldCancel: { fence.isRetired },
+                    withPublication: { publish in
+                        guard self.currentModel()?.identifier == model.identifier else { return .modelMismatch }
+                        return try fence.publish(publish)
+                    })
+                if upgrade && result == .superseded {
+                    _ = try fence.publish {
+                        try store.markSourceUpgradeVisited(sourceID: id, model: model)
+                    }
+                }
+                return result
+            } catch {
+                DebugLog.store("wikid source embedding for \(id.rawValue) failed: \(error)")
+                return nil
+            }
+        }
+        if outcome == .modelMismatch, let current = await readyModel(), !Task.isCancelled {
+            do {
+                _ = try fence.publish { try store.reconcileEmbeddingModel(current.identifier) }
+            } catch {
+                DebugLog.store("wikid: embedding model reconciliation failed: \(error)")
+            }
+        }
+        return outcome
+    }
+
+    private func offload<Result: Sendable>(
+        _ operation: @escaping @Sendable () -> Result
+    ) async -> Result {
+        await withCheckedContinuation { continuation in
+            executor.async { continuation.resume(returning: operation()) }
+        }
     }
 }
 #endif

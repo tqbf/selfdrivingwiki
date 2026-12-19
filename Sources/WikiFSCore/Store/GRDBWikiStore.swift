@@ -158,7 +158,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     /// `PRAGMA user_version` up to 37, and this store must recognize them as
     /// already-migratable so the ladder is a no-op on re-open (the proven
     /// `if version < N`)
-    private static let currentSchemaVersion = 58
+    private static let currentSchemaVersion = 59
     /// The current schema version (mirrors the former
     /// `SQLiteWikiStore.currentSchemaVersion`). Public so tests can assert the
     /// migration ladder landed at the expected `user_version`.
@@ -214,6 +214,21 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     /// Guards against double-close (`close()` then `deinit`).
     private let closeLock = NSLock()
     private var closed = false
+
+    private let sourceEmbeddingLock = NSLock()
+    private var activeSourceEmbeddings: Set<SourceID> = []
+    private var sourceEmbeddingRetired = false
+    private var embeddingModelProvider: @Sendable () -> SourceEmbeddingModel? = {
+        // Only bundled model hosts should do automatic inline inference.
+        // A process-wide search test stub must not enable it for other stores.
+        guard EmbeddingService.selectedEmbedderIdentifier() != nil else { return nil }
+        return SourceEmbeddingModel.current()
+    }
+
+    var sourceEmbeddingModelProvider: @Sendable () -> SourceEmbeddingModel? {
+        get { sourceEmbeddingLock.withLock { embeddingModelProvider } }
+        set { sourceEmbeddingLock.withLock { embeddingModelProvider = newValue } }
+    }
 
     /// Per-wiki resource-change bus. Set once during wiki open (main actor);
     /// `nil` in `wikictl` (emit is a silent no-op). Read inside `mutate()`
@@ -1700,6 +1715,17 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                 return .commit
             }
             version = 58
+        }
+
+        // v58→v59: track source embedding certificates and pending work.
+        // Existing chunks remain available without a certificate.
+        if version < 59 {
+            try db.inTransaction(.immediate) {
+                try Self.createSourceEmbeddingStateTableV59(in: db)
+                try db.execute(sql: "PRAGMA user_version = 59;")
+                return .commit
+            }
+            version = 59
         }
 
         // Catch-all fallback: any DB older than `currentSchemaVersion` whose
@@ -3624,6 +3650,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             PRIMARY KEY (source_id, chunk_idx)
         ) WITHOUT ROWID;
         """)
+        try Self.createSourceEmbeddingStateTableV59(in: db)
 
         // v13 search sidecar (kept as an ordinary table post-#634; Tantivy
         // is the sole BM25 leg, no FTS5 virtual table on top).
@@ -3958,6 +3985,25 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     /// (`ai`/`au`/`ad`) of `table`.
     static func changeRevisionTriggerName(table: String, operation: String) -> String {
         "change_revision_\(table)_\(operation)"
+    }
+
+    /// The Markdown version ID is diagnostic and may survive version deduplication.
+    /// A non-null chunk count marks a certificate, including a valid empty set.
+    private static func createSourceEmbeddingStateTableV59(in db: Database) throws {
+        try db.execute(sql: """
+        CREATE TABLE IF NOT EXISTS source_embedding_state (
+            source_id TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+            markdown_version_id TEXT,
+            markdown_kind TEXT,
+            blob_hash TEXT,
+            title_bytes BLOB,
+            embedder TEXT,
+            chunk_revision INTEGER,
+            chunk_count INTEGER,
+            pending INTEGER NOT NULL DEFAULT 1,
+            cutover INTEGER NOT NULL DEFAULT 0
+        ) WITHOUT ROWID;
+        """)
     }
 
     /// v57 DDL, shared by the migration step and `createFreshSchema` so a
@@ -6363,6 +6409,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             try db.execute(sql: """
             UPDATE sources SET display_name = ?, updated_at = ?, version = version + 1 WHERE id = ?;
             """, arguments: [newDisplayName, Date().timeIntervalSince1970, id.rawValue])
+            try Self.updateSourceEmbeddingHint(id, on: db)
             return true
         }
         // No-op rename: skip the re-embed/FTS work (mirrors the original's
@@ -6372,9 +6419,9 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         // using the current processed-markdown HEAD body so embedding reflects
         // both the new name and the content.
         if let headBody = DebugLog.trying("reindexSource", operation: { try processedMarkdownHead(sourceID: id)?.content ?? "" }) {
-            reembedSource(sourceID: id, body: headBody)
             upsertSourceSearchPostCommit(sourceID: id, body: headBody)
         }
+        reembedSource(sourceID: id)
     }
 
     /// Post-commit FTS upsert for `source_search` (opens its own write so it
@@ -6394,14 +6441,17 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
 
 
     public func setSourceDisplayName(id: SourceID, displayName: String) throws {
-        try mutate(event: { _ in
+        let titleChanged = try mutate(event: { _ in
             self.localEvent(.source, id: id.rawValue, change: .updated)
         }) { db in
+            let previous = try Self.sourceEmbeddingTitle(id, on: db)
             try db.execute(sql: """
             UPDATE sources SET display_name = ?, updated_at = ?, version = version + 1
             WHERE id = ?;
             """, arguments: [displayName, Date().timeIntervalSince1970, id.rawValue])
+            return try Self.recordSourceEmbeddingTitleChange(id, previous: previous, on: db)
         }
+        if titleChanged { reembedSource(sourceID: id) }
     }
 
     /// Marks the source Ingested by stamping `ingested_at`. The FIRST
@@ -6603,9 +6653,10 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         } else {
             producerJSON = nil
         }
-        return try mutate(event: { _ in
+        let (version, titleChanged) = try mutate(event: { _ in
             self.localEvent(.source, id: sourceID.rawValue, change: .updated)
         }) { db in
+            let previousTitle = try Self.sourceEmbeddingTitle(sourceID, on: db)
             guard bytes.count <= Self.ingestByteCap else {
                 throw WikiStoreError.unexpected(
                     "source \(bytes.count) bytes exceeds cap \(Self.ingestByteCap)")
@@ -6696,7 +6747,8 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                             producerJSON.map { String(decoding: $0, as: UTF8.self) },
                             nowTS, sourceID.rawValue])
 
-            return SourceVersion(
+            let titleChanged = try Self.recordSourceEmbeddingTitleChange(sourceID, previous: previousTitle, on: db)
+            let version = SourceVersion(
                 id: versionID ?? SourceVersionID(rawValue: ULID.generate()),
                 sourceID: sourceID, parentID: parent?.id,
                 blobHash: contentHash,
@@ -6704,7 +6756,10 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                 activityID: parent?.activityID,
                 externalIdentity: nil, fetchedAt: now
             )
+            return (version, titleChanged)
         }
+        if titleChanged { reembedSource(sourceID: sourceID) }
+        return version
     }
 
     public func setAcquisitionProvenance(
@@ -6714,9 +6769,10 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         displayName: String?
     ) throws {
         let sanitizedDisplayName = displayName.map { WikiNameRules.sanitized($0) }
-        try mutate(event: { _ in
+        let titleChanged = try mutate(event: { _ in
             self.localEvent(.source, id: sourceID.rawValue, change: .updated)
         }) { db in
+            let previousTitle = try Self.sourceEmbeddingTitle(sourceID, on: db)
             try db.execute(sql: """
             UPDATE sources SET
                 external_item_key = COALESCE(?, external_item_key),
@@ -6726,7 +6782,9 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             WHERE id = ?;
             """, arguments: [externalItemKey, externalItemTitle, sanitizedDisplayName,
                             Date().timeIntervalSince1970, sourceID.rawValue])
+            return try Self.recordSourceEmbeddingTitleChange(sourceID, previous: previousTitle, on: db)
         }
+        if titleChanged { reembedSource(sourceID: sourceID) }
     }
 
     /// Marks one fetch source `complete` — the acquisition pipeline is done
@@ -7318,7 +7376,8 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             self.localEvent(.source, id: sourceID.rawValue, change: .updated)
         }) { db in
             let id = SourceMarkdownVersionID(rawValue: ULID.generate())
-            let parentID = try self.processedMarkdownHead(sourceID: sourceID, on: db)?.id
+            let previousHead = try self.processedMarkdownHead(sourceID: sourceID, on: db)
+            let parentID = previousHead?.id
             let now = Date()
             // CAS the body: hash → INSERT OR IGNORE blob.
             let blobHash = try self.storeMarkdownBlob(content, on: db)
@@ -7336,6 +7395,8 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
 
             // FTS refresh inline (pure SQL) so keyword search finds the new content.
             self.upsertSourceSearch(sourceID: sourceID, body: content, on: db)
+            try Self.recordSourceMarkdownEmbeddingChange(
+                sourceID, previousHash: previousHead?.blobHash, newHash: blobHash, on: db)
 
             return SourceMarkdownVersion(
                 id: id, sourceID: sourceID, parentID: parentID,
@@ -7343,8 +7404,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                 blobHash: blobHash, mimeType: MimeType.markdown, technique: technique
             )
         }
-        // Post-commit: re-embed from the just-written content + name.
-        reembedSource(sourceID: sourceID, body: content)
+        reembedSource(sourceID: sourceID)
         return version
     }
 
@@ -7390,6 +7450,8 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
 
             // FTS refresh inline (pure SQL) so keyword search finds the new content.
             self.upsertSourceSearch(sourceID: sourceID, body: content, on: db)
+            try Self.recordSourceMarkdownEmbeddingChange(
+                sourceID, previousHash: currentHead.blobHash, newHash: blobHash, on: db)
 
             return SourceMarkdownVersion(
                 id: id, sourceID: sourceID, parentID: currentHead.id,
@@ -7397,8 +7459,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                 blobHash: blobHash, mimeType: MimeType.markdown, technique: nil
             )
         }
-        // Post-commit: re-embed from the just-written content + name.
-        reembedSource(sourceID: sourceID, body: content)
+        reembedSource(sourceID: sourceID)
         return version
     }
 
@@ -7467,7 +7528,8 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             }
 
             let id = SourceMarkdownVersionID(rawValue: ULID.generate())
-            let parentID = try self.processedMarkdownHead(sourceID: sourceID, on: db)?.id
+            let previousHead = try self.processedMarkdownHead(sourceID: sourceID, on: db)
+            let parentID = previousHead?.id
             let now = Date()
             let nowTS = now.timeIntervalSince1970
             let activityID: String?
@@ -7530,13 +7592,15 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                 ])
             }
 
+            try Self.recordSourceMarkdownEmbeddingChange(
+                sourceID, previousHash: previousHead?.blobHash, newHash: blobHash, on: db)
             return SourceMarkdownVersion(
                 id: id, sourceID: sourceID, parentID: parentID, content: content,
                 origin: origin, note: note, createdAt: now, activityID: activityID,
                 sourceVersionID: sourceVersionID, blobHash: blobHash,
                 mimeType: MimeType.markdown, technique: Self.technique(for: producer))
         }
-        reembedSource(sourceID: sourceID, body: content)
+        reembedSource(sourceID: sourceID)
         return version
     }
 
@@ -7629,11 +7693,15 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                 // the append-copy path (rare; only pre-v21 rows that escaped backfill).
                 // Cannot call public appendProcessedMarkdown here (reentrant), so
                 // inline the append + return; the caller's post-commit embed still runs.
-                return try self.appendProcessedMarkdownInline(
+                let version = try self.appendProcessedMarkdownInline(
                     sourceID: sourceID, content: targetVersion.content,
                     origin: .revert, note: "revert to \(versionID.rawValue)",
                     technique: nil, parentID: try self.processedMarkdownHead(sourceID: sourceID, on: db)?.id,
                     db: db)
+                try self.upsertMarkdownDerivedRef(
+                    sourceID: sourceID, versionID: version.id, now: version.createdAt.timeIntervalSince1970, on: db)
+                try Self.updateSourceEmbeddingHint(sourceID, on: db)
+                return version
             }
 
             // Append a new row reusing the target's blob_hash (INSERT OR IGNORE on
@@ -7656,6 +7724,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
 
             // FTS refresh inline (pure SQL).
             self.upsertSourceSearch(sourceID: sourceID, body: targetVersion.content, on: db)
+            try Self.updateSourceEmbeddingHint(sourceID, on: db)
 
             return SourceMarkdownVersion(
                 id: id, sourceID: sourceID, parentID: parentID,
@@ -7666,8 +7735,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                 blobHash: targetBlobHash, mimeType: targetVersion.mimeType
             )
         }
-        // Post-commit: refresh embed + FTS for the now-active body.
-        reembedSource(sourceID: sourceID, body: result.content)
+        reembedSource(sourceID: sourceID)
         return result
     }
 
@@ -7721,12 +7789,13 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             try self.upsertMarkdownDerivedRef(
                 sourceID: sourceID, versionID: versionID,
                 now: Date().timeIntervalSince1970, on: db)
+            try Self.updateSourceEmbeddingHint(sourceID, on: db)
         }
         // Post-commit: refresh the search indexes for the newly-active body.
         if let head = DebugLog.trying("setActiveMarkdown", operation: { try processedMarkdownHead(sourceID: sourceID) }) {
-            reembedSource(sourceID: sourceID, body: head.content)
             upsertSourceSearchPostCommit(sourceID: sourceID, body: head.content)
         }
+        reembedSource(sourceID: sourceID)
     }
 
 
@@ -9807,7 +9876,11 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     }
 
     public func searchSimilar(query: String, limit: Int, bm25Leg: [WikiPageSummary]?) throws -> [WikiPageSummary] {
-        try dbWriter.read { db in
+        // MiniLM's shared lock held for about 170 ms per chunk in the append
+        // incident. A query can still wait on that lock outside the database.
+        let embedderAvailable = EmbeddingService.isAvailable
+        let queryBlob = embedderAvailable ? EmbeddingService.embeddingBlob(for: query) : nil
+        return try dbWriter.read { db in
             let pool = max(limit * 2, limit)
             // --- BM25 leg (Tantivy) ---
             // `bm25Leg` is the sole lexical path after #634 (FTS5 dropped). A
@@ -9823,8 +9896,6 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             // L2-normalized vectors (issue #628 — vendored C scalar retired).
             // Stored vectors are unit-norm (`Embedder` contract), so dot == cosine.
             // Gated on the embedder being loaded (else there's no query vector).
-            let embedderAvailable = EmbeddingService.isAvailable
-            let queryBlob = embedderAvailable ? EmbeddingService.embeddingBlob(for: query) : nil
             if let queryBlob, let queryVec = VectorCosine.decode(queryBlob) {
                 DebugLog.store("search[pages]: query=\(query) \(ftsRows.isEmpty ? "no-BM25" : "Tantivy-BM25"), cosine=true")
                 // Single query: carry the summary columns + chunk embedding per row.
@@ -9871,14 +9942,23 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
 
     public func storeSourceChunks(id: SourceID, chunks: [Data]) throws {
         try mutate(event: { _ in nil }) { db in
-            try db.execute(sql: "DELETE FROM source_chunks WHERE source_id = ?;",
-                           arguments: [id.rawValue])
-            for (idx, embedding) in chunks.enumerated() {
-                try db.execute(sql: """
+            try Self.replaceSourceChunks(id: id, chunks: chunks, on: db)
+            // The legacy wire operation carries no input identity.
+            try db.execute(sql: """
+                UPDATE source_embedding_state
+                SET chunk_count = NULL, pending = 1
+                WHERE source_id = ?;
+                """, arguments: [id.rawValue])
+        }
+    }
+
+    private static func replaceSourceChunks(id: SourceID, chunks: [Data], on db: Database) throws {
+        try db.execute(sql: "DELETE FROM source_chunks WHERE source_id = ?;", arguments: [id.rawValue])
+        for (index, embedding) in chunks.enumerated() {
+            try db.execute(sql: """
                 INSERT INTO source_chunks (source_id, chunk_idx, embedding)
                 VALUES (?, ?, ?);
-                """, arguments: [id.rawValue, idx, embedding])
-            }
+                """, arguments: [id.rawValue, index, embedding])
         }
     }
 
@@ -9894,8 +9974,12 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                 SELECT s.id, COALESCE(s.display_name, s.filename) AS title,
                        \(Self.smvHeadBodySQL) AS body
                 FROM sources s
+                \(Self.sourceEmbeddingHeadJoin)
                 LEFT JOIN source_chunks sc ON sc.source_id = s.id
-                WHERE sc.source_id IS NULL
+                LEFT JOIN source_embedding_state se ON se.source_id = s.id
+                WHERE sc.source_id IS NULL AND NOT (
+                    se.chunk_count IS 0 AND \(Self.sourceEmbeddingMatchesSQL(model: Self.storedEmbeddingModelSQL))
+                )
                 ORDER BY s.id;
                 """)
                 return rows.map { row in
@@ -9912,7 +9996,9 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     }
 
     public func searchSimilarSources(query: String, limit: Int, bm25Leg: [SourceSummary]?) throws -> [SourceSummary] {
-        try dbWriter.read { db in
+        let embedderAvailable = EmbeddingService.isAvailable
+        let queryBlob = embedderAvailable ? EmbeddingService.embeddingBlob(for: query) : nil
+        return try dbWriter.read { db in
             let pool = max(limit * 2, limit)
             // --- BM25 leg (Tantivy) ---
             // Sole lexical leg post-#634. nil/empty → no BM25 results, only the
@@ -9923,8 +10009,6 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             // --- Semantic (cosine) pass + RRF ---
             // Swift-side dot product (issue #628) over L2-normalized chunk
             // embeddings. Same shape as `searchSimilar` (pages).
-            let embedderAvailable = EmbeddingService.isAvailable
-            let queryBlob = embedderAvailable ? EmbeddingService.embeddingBlob(for: query) : nil
             if let queryBlob, let queryVec = VectorCosine.decode(queryBlob) {
                 DebugLog.store("search[sources]: query=\(query) \(ftsRows.isEmpty ? "no-BM25" : "Tantivy-BM25"), cosine=true")
                 // Single query: carry the 12 summary columns + chunk embedding per
@@ -11724,11 +11808,12 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     }
 
     public func searchSimilarChats(query: String, limit: Int, bm25Leg: [ChatSummary]?) throws -> [ChatSummary] {
-        try dbWriter.read { db in
-            // Guard: if the chats schema is not yet migrated (read-only File
-            // Provider connection, #931), return BM25-only results — the
-            // cosine leg queries c.acp_session_id and would throw.
-            let schemaReady = chatsSchemaIsReady(in: db)
+        // A read-only File Provider connection can see the older schema
+        // (#931). Release the schema-check read before asking MiniLM to embed.
+        let schemaReady = try dbWriter.read { db in chatsSchemaIsReady(in: db) }
+        let embedderAvailable = EmbeddingService.isAvailable
+        let queryBlob = schemaReady && embedderAvailable ? EmbeddingService.embeddingBlob(for: query) : nil
+        return try dbWriter.read { db in
             let pool = max(limit * 2, limit)
             // --- BM25 leg (Tantivy) ---
             // Sole lexical leg post-#634. nil/empty → no BM25 results, only the
@@ -11738,8 +11823,6 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             // --- Semantic (cosine) pass + RRF ---
             // Swift-side dot product (issue #628) over L2-normalized chunk
             // embeddings. Same shape as `searchSimilar` (pages).
-            let embedderAvailable = EmbeddingService.isAvailable
-            let queryBlob = schemaReady && embedderAvailable ? EmbeddingService.embeddingBlob(for: query) : nil
             if let queryBlob, let queryVec = VectorCosine.decode(queryBlob) {
                 DebugLog.store("search[chats]: query=\(query) \(ftsRows.isEmpty ? "no-BM25" : "Tantivy-BM25"), cosine=true")
                 let rows = try Row.fetchAll(db, sql: """
@@ -12892,46 +12975,301 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     /// probe).
 
 
-    /// Test seam: when non-nil, invoked IN PLACE of the real embedding work
-    /// (name read + chunked embeddings + chunk store). Lets `StoreEmissionTests`
-    /// / `SourceEmbeddingSearchTests` count embedding schedules for the CAS
-    /// write seams without loading an embedder. Not set in production code.
+    // MARK: - Source embedding certificates
+
+    /// Test-only recorder for the existing CAS scheduling contract.
     var reembedInterceptor: (@Sendable (SourceID, String) -> Void)?
 
-    /// Best-effort re-embed of `sourceID` from `body`. Runs POST-commit (never
-    /// inside `mutate`): reads the source name on its own, runs MLX chunked
-    /// embeddings out-of-transaction, then writes via the existing public
-    /// `storeSourceChunks` (its own transaction). Gated on the embedder being
-    /// loaded (the model must be available to embed). Mirrors
-    /// `SQLiteWikiStore.reembedSource` minus the lock-holding.
-    private func reembedSource(sourceID: SourceID, body: String) {
-        if let reembedInterceptor {
-            reembedInterceptor(sourceID, body)
-            return
+    private static let sourceEmbeddingHeadJoin = """
+        LEFT JOIN source_markdown_versions smv ON smv.id = COALESCE(
+            (SELECT r.version_id FROM refs r
+             JOIN source_markdown_versions active ON active.id = r.version_id AND active.file_id = s.id
+             WHERE r.kind = 'source-derived' AND r.owner_id = s.id),
+            (SELECT MAX(previous.id) FROM source_markdown_versions previous WHERE previous.file_id = s.id))
+        """
+
+    private static let sourceEmbeddingTitleSQL = "COALESCE(s.display_name, s.filename)"
+    private static let sourceEmbeddingKindSQL = """
+        CASE
+            WHEN smv.id IS NULL THEN '\(SourceEmbeddingMarkdownIdentity.Kind.absent.rawValue)'
+            WHEN smv.blob_hash IS NULL THEN '\(SourceEmbeddingMarkdownIdentity.Kind.legacy.rawValue)'
+            ELSE '\(SourceEmbeddingMarkdownIdentity.Kind.blob.rawValue)'
+        END
+        """
+
+    /// A matching certificate is authoritative even if a writer left a wake hint.
+    /// Both the recovery scan and commit-time gate use the same comparison.
+    private static func sourceEmbeddingMatchesSQL(model: String) -> String {
+        """
+        COALESCE(
+            se.markdown_kind = (\(sourceEmbeddingKindSQL))
+            AND se.blob_hash IS smv.blob_hash
+            AND (smv.blob_hash IS NOT NULL OR se.markdown_version_id IS smv.id)
+            AND se.title_bytes = CAST(\(sourceEmbeddingTitleSQL) AS BLOB)
+            AND se.embedder = \(model)
+            AND se.chunk_revision = \(SourceEmbeddingIdentity.currentChunkRevision)
+            AND se.chunk_count = (SELECT COUNT(*) FROM source_chunks sc WHERE sc.source_id = s.id),
+            0
+        )
+        """
+    }
+
+    private static let storedEmbeddingModelSQL = "(SELECT embedder FROM embedding_meta WHERE id = 1)"
+
+    /// Update the hint in the content transaction, retaining the previous
+    /// certificate. A → B → A can reuse A if B never replaced its chunks.
+    private static func updateSourceEmbeddingHint(
+        _ sourceID: SourceID, repeatedBody: Bool = false, on db: Database
+    ) throws {
+        try db.execute(sql: """
+            INSERT INTO source_embedding_state (source_id, pending)
+            SELECT s.id, NOT \(sourceEmbeddingMatchesSQL(model: storedEmbeddingModelSQL))
+            FROM sources s
+            \(sourceEmbeddingHeadJoin)
+            LEFT JOIN source_embedding_state se ON se.source_id = s.id
+            WHERE s.id = ?
+            ON CONFLICT(source_id) DO UPDATE SET pending = excluded.pending
+            WHERE NOT ? OR source_embedding_state.pending != excluded.pending;
+            """, arguments: [sourceID.rawValue, repeatedBody])
+    }
+
+    private static func recordSourceMarkdownEmbeddingChange(
+        _ sourceID: SourceID, previousHash: String?, newHash: String, on db: Database
+    ) throws {
+        // Equal adjacent hashes can avoid repeating the hint write. Only the
+        // certificate comparison can suppress inference.
+        try updateSourceEmbeddingHint(sourceID, repeatedBody: previousHash == newHash, on: db)
+    }
+
+    private static func sourceEmbeddingTitle(_ sourceID: SourceID, on db: Database) throws -> Data? {
+        try Data.fetchOne(db, sql: """
+            SELECT CAST(\(sourceEmbeddingTitleSQL) AS BLOB) FROM sources s WHERE s.id = ?;
+            """, arguments: [sourceID.rawValue])
+    }
+
+    private static func recordSourceEmbeddingTitleChange(
+        _ sourceID: SourceID, previous: Data?, on db: Database
+    ) throws -> Bool {
+        guard let current = try sourceEmbeddingTitle(sourceID, on: db), current != previous else {
+            return false
         }
-        guard let title = DebugLog.trying("reembedSource", operation: {
-            try dbWriter.read { db in
-                try String.fetchOne(
-                    db,
-                    sql: "SELECT COALESCE(display_name, filename) FROM sources WHERE id = ?;",
-                    arguments: [sourceID.rawValue]
-                )
+        try updateSourceEmbeddingHint(sourceID, on: db)
+        return true
+    }
+
+    public func sourceEmbeddingWork(
+        model: SourceEmbeddingModel, kind: SourceEmbeddingWorkKind, limit: Int, after: SourceID? = nil
+    ) throws -> [SourceID] {
+        guard limit > 0 else { return [] }
+        let classification = switch kind {
+        case .upgrade:
+            """
+            (se.cutover = 1 OR (se.source_id IS NULL AND NOT EXISTS (
+                SELECT 1 FROM source_chunks sc WHERE sc.source_id = s.id
+            )))
+            """
+        case .recovery:
+            "se.cutover = 0"
+        case .readiness:
+            "se.source_id IS NOT NULL"
+        }
+        return try dbWriter.read { db in
+            try String.fetchAll(db, sql: """
+                SELECT s.id
+                FROM sources s
+                \(Self.sourceEmbeddingHeadJoin)
+                LEFT JOIN source_embedding_state se ON se.source_id = s.id
+                WHERE s.id > ? AND \(classification)
+                  AND NOT \(Self.sourceEmbeddingMatchesSQL(model: "?"))
+                ORDER BY s.id
+                LIMIT ?;
+                """, arguments: [after?.rawValue ?? "", model.identifier, limit])
+                .map(SourceID.init(rawValue:))
+        }
+    }
+
+    /// A superseded upgrade item counts as visited. Its current input remains
+    /// eligible for the ordinary recovery pass while the model still matches.
+    public func markSourceUpgradeVisited(sourceID: SourceID, model: SourceEmbeddingModel) throws {
+        try mutate(event: { _ in nil }) { db in
+            try db.execute(sql: """
+                INSERT INTO source_embedding_state (source_id, pending)
+                SELECT id, 1 FROM sources
+                WHERE id = ? AND \(Self.storedEmbeddingModelSQL) = ?
+                ON CONFLICT(source_id) DO UPDATE SET cutover = 0;
+                """, arguments: [sourceID.rawValue, model.identifier])
+        }
+    }
+
+    private func sourceEmbeddingRow(
+        sourceID: SourceID, model: String, on db: Database
+    ) throws -> Row? {
+        try Row.fetchOne(db, sql: """
+            SELECT smv.id AS markdown_id, smv.blob_hash,
+                   \(Self.sourceEmbeddingTitleSQL) AS title,
+                   CAST(\(Self.sourceEmbeddingTitleSQL) AS BLOB) AS title_bytes,
+                   \(Self.sourceEmbeddingMatchesSQL(model: "?")) AS is_current
+            FROM sources s
+            \(Self.sourceEmbeddingHeadJoin)
+            LEFT JOIN source_embedding_state se ON se.source_id = s.id
+            WHERE s.id = ?;
+            """, arguments: [model, sourceID.rawValue])
+    }
+
+    private static func sourceEmbeddingIdentity(row: Row, model: String) -> SourceEmbeddingIdentity {
+        let rawVersionID: String? = row["markdown_id"]
+        let blobHash: String? = row["blob_hash"]
+        let markdown: SourceEmbeddingMarkdownIdentity
+        if let blobHash {
+            markdown = .blob(blobHash)
+        } else if let rawVersionID {
+            markdown = .legacy(SourceMarkdownVersionID(rawValue: rawVersionID))
+        } else {
+            markdown = .absent
+        }
+        return SourceEmbeddingIdentity(
+            markdown: markdown, titleBytes: row["title_bytes"], embedder: model,
+            chunkRevision: SourceEmbeddingIdentity.currentChunkRevision)
+    }
+
+    public func sourceEmbeddingSnapshot(
+        sourceID: SourceID, model: SourceEmbeddingModel
+    ) throws -> SourceEmbeddingSnapshot? {
+        try dbWriter.read { db in
+            guard let row = try sourceEmbeddingRow(
+                sourceID: sourceID, model: model.identifier, on: db
+            ), !(row["is_current"] as Bool) else { return nil }
+            let identity = Self.sourceEmbeddingIdentity(row: row, model: model.identifier)
+            let body: String
+            if case .blob(let hash) = identity.markdown {
+                guard let resolved = try String.fetchOne(db, sql: """
+                    SELECT CAST(content AS TEXT) FROM blobs WHERE hash = ?;
+                    """, arguments: [hash]) else {
+                    throw WikiStoreError.unexpected("Unresolved Markdown blob for source \(sourceID.rawValue)")
+                }
+                body = resolved
+            } else {
+                // Matches processedMarkdownHead for absent and hashless legacy bodies.
+                body = ""
             }
-        }) else { return }
-        // Embedder-gated (issue #628): no C scalar to probe anymore; the
-        // embedder must be loaded to produce chunk vectors.
-        guard EmbeddingService.isAvailable else { return }
-        let text = body.isEmpty ? title : "\(title)\n\n\(body)"
-        let chunks = EmbeddingService.chunkedEmbeddings(for: text)
-        guard !chunks.isEmpty else {
-            DebugLog.store("GRDBWikiStore.reembedSource[\(sourceID.rawValue)] no chunks bodyLen=\(body.count)")
-            return
+            let rawVersionID: String? = row["markdown_id"]
+            return SourceEmbeddingSnapshot(
+                sourceID: sourceID, activeVersionID: rawVersionID.map(SourceMarkdownVersionID.init(rawValue:)),
+                body: body, title: row["title"], identity: identity)
         }
-        DebugLog.store("GRDBWikiStore.reembedSource[\(sourceID.rawValue)] bodyLen=\(body.count) chunks=\(chunks.count)")
+    }
+
+    public func publishSourceEmbedding(
+        _ snapshot: SourceEmbeddingSnapshot, chunks: [Data]
+    ) throws -> SourceEmbeddingPublication {
+        try mutate(event: { _ in nil }) { db in
+            let identity = snapshot.identity
+            guard let row = try sourceEmbeddingRow(
+                sourceID: snapshot.sourceID, model: identity.embedder, on: db
+            ) else { return .deleted }
+            guard try String.fetchOne(db, sql: "SELECT \(Self.storedEmbeddingModelSQL);") == identity.embedder else {
+                return .modelMismatch
+            }
+            guard Self.sourceEmbeddingIdentity(row: row, model: identity.embedder) == identity else {
+                return .superseded
+            }
+            if row["is_current"] as Bool { return .alreadyCurrent }
+
+            try Self.replaceSourceChunks(id: snapshot.sourceID, chunks: chunks, on: db)
+            try db.execute(sql: """
+                INSERT INTO source_embedding_state
+                  (source_id, markdown_version_id, markdown_kind, blob_hash, title_bytes,
+                   embedder, chunk_revision, chunk_count, pending, cutover)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
+                ON CONFLICT(source_id) DO UPDATE SET
+                  markdown_version_id = excluded.markdown_version_id,
+                  markdown_kind = excluded.markdown_kind,
+                  blob_hash = excluded.blob_hash,
+                  title_bytes = excluded.title_bytes,
+                  embedder = excluded.embedder,
+                  chunk_revision = excluded.chunk_revision,
+                  chunk_count = excluded.chunk_count,
+                  pending = 0,
+                  cutover = 0;
+                """, arguments: [
+                    snapshot.sourceID.rawValue, snapshot.activeVersionID?.rawValue, identity.markdown.kind.rawValue,
+                    identity.markdown.blobHash, identity.titleBytes, identity.embedder, identity.chunkRevision, chunks.count,
+                ])
+            return .published
+        }
+    }
+
+    public func reembedSourceIfNeeded(
+        sourceID: SourceID,
+        model: SourceEmbeddingModel,
+        shouldCancel: @escaping @Sendable () -> Bool = { false },
+        withPublication: @Sendable (@Sendable () throws -> SourceEmbeddingPublication) throws -> SourceEmbeddingPublication? = { try $0() }
+    ) throws -> SourceEmbeddingPublication? {
+        try runSourceEmbedding(
+            sourceID: sourceID, model: model, reconcile: false,
+            shouldCancel: shouldCancel, withPublication: withPublication)
+    }
+
+    /// Retire this store incarnation's in-memory job admission before its
+    /// owner drains outstanding publication and removes database artifacts.
+    public func retireSourceEmbeddingJobs() {
+        sourceEmbeddingLock.withLock { sourceEmbeddingRetired = true }
+    }
+
+    public var hasActiveSourceEmbeddingJobs: Bool {
+        sourceEmbeddingLock.withLock { !activeSourceEmbeddings.isEmpty }
+    }
+
+    private func runSourceEmbedding(
+        sourceID: SourceID,
+        model: SourceEmbeddingModel,
+        reconcile: Bool,
+        shouldCancel: @escaping @Sendable () -> Bool,
+        withPublication: @Sendable (@Sendable () throws -> SourceEmbeddingPublication) throws -> SourceEmbeddingPublication?
+    ) throws -> SourceEmbeddingPublication? {
+        // Never wait for another source job while serving an append. Its result
+        // will either match the new input or leave the committed work eligible.
+        let admitted = sourceEmbeddingLock.withLock {
+            !sourceEmbeddingRetired && activeSourceEmbeddings.insert(sourceID).inserted
+        }
+        guard admitted else { return nil }
+        defer { sourceEmbeddingLock.withLock { _ = activeSourceEmbeddings.remove(sourceID) } }
+        let cancelled: @Sendable () -> Bool = { [self] in
+            shouldCancel() || sourceEmbeddingLock.withLock { sourceEmbeddingRetired }
+        }
+        guard !cancelled() else { return nil }
+        if reconcile {
+            guard !dbWriter.unsafeReentrantWrite({ $0.isInsideTransaction }) else {
+                DebugLog.store("Source embedding deferred until outer commit for \(sourceID.rawValue)")
+                return nil
+            }
+            guard sourceEmbeddingModelProvider()?.identifier == model.identifier else { return .modelMismatch }
+            try reconcileEmbeddingModel(model.identifier)
+        }
+        guard let snapshot = try sourceEmbeddingSnapshot(sourceID: sourceID, model: model) else {
+            return .alreadyCurrent
+        }
+        guard let chunks = model.embedChunks(for: snapshot.text, shouldCancel: cancelled), !cancelled() else { return nil }
+        return try withPublication { try self.publishSourceEmbedding(snapshot, chunks: chunks) }
+    }
+
+    /// Phase 1 callers run this after their outermost commit. The model uses
+    /// the current committed snapshot, which may already be a newer version.
+    private func reembedSource(sourceID: SourceID) {
         do {
-            try storeSourceChunks(id: sourceID, chunks: chunks)
+            if let reembedInterceptor {
+                reembedInterceptor(sourceID, try processedMarkdownHead(sourceID: sourceID)?.content ?? "")
+                return
+            }
+            guard let model = sourceEmbeddingModelProvider() else { return }
+            let result = try runSourceEmbedding(
+                sourceID: sourceID, model: model, reconcile: true,
+                shouldCancel: { false }, withPublication: { try $0() })
+            if result == .modelMismatch {
+                DebugLog.store("Source embedding model changed before publication for \(sourceID.rawValue)")
+            }
         } catch {
-            DebugLog.store("GRDBWikiStore.reembedSource[\(sourceID.rawValue)] storeSourceChunks failed: \(error)")
+            DebugLog.store("Source embedding for \(sourceID.rawValue) failed: \(error)")
         }
     }
 
@@ -13944,24 +14282,43 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             && !EmbeddingService.isAvailable { return }
         guard let activeIdentifier = activeIdentifierOverride ?? EmbeddingService.selectedEmbedderIdentifier() else { return }
         do {
-            try dbWriter.writeWithoutTransaction { db in
-                let stored = DebugLog.trying("dropChunksOnEmbedderSwitch", operation: { try String.fetchOne(
-                    db,
-                    sql: "SELECT embedder FROM embedding_meta WHERE id = 1;"
-                ) }) ?? ""
-                guard stored != activeIdentifier else { return }
-                try db.execute(sql: "DELETE FROM page_chunks;")
-                try db.execute(sql: "DELETE FROM source_chunks;")
-                try db.execute(sql: "DELETE FROM chat_chunks;")
-                try db.execute(
-                    sql: "INSERT OR REPLACE INTO embedding_meta(id, embedder) VALUES (1, ?);",
-                    arguments: [activeIdentifier]
-                )
-                DebugLog.store("ensureEmbedderConsistency: \(stored.isEmpty ? "(empty)" : stored) -> \(activeIdentifier), chunks wiped")
-            }
+            try reconcileEmbeddingModel(activeIdentifier)
         } catch {
             DebugLog.store("ensureEmbedderConsistency: failed — \(error)")
         }
+    }
+
+    /// Derived index maintenance emits no resource event. Readers see the old
+    /// model and index or the new model and invalidated index in one snapshot.
+    @discardableResult
+    public func reconcileEmbeddingModel(_ identifier: String) throws -> Bool {
+        let changed = try mutate(event: { _ in nil }) { db in
+            let stored = try String.fetchOne(db, sql: "SELECT \(Self.storedEmbeddingModelSQL);")
+            guard stored != identifier else { return false }
+            // Only sources losing an index count toward the activation sheet.
+            // Ordinary tracked appends with no prior index remain recovery work.
+            try db.execute(sql: """
+                INSERT INTO source_embedding_state (source_id, pending, cutover)
+                SELECT s.id, 1, 1 FROM sources s
+                WHERE EXISTS(SELECT 1 FROM source_chunks sc WHERE sc.source_id = s.id)
+                ON CONFLICT(source_id) DO UPDATE SET cutover = 1;
+                """)
+            try db.execute(sql: """
+                UPDATE source_embedding_state
+                SET markdown_version_id = NULL, markdown_kind = NULL, blob_hash = NULL,
+                    title_bytes = NULL, embedder = NULL, chunk_revision = NULL,
+                    chunk_count = NULL, pending = 1;
+                """)
+            try db.execute(sql: "DELETE FROM page_chunks;")
+            try db.execute(sql: "DELETE FROM source_chunks;")
+            try db.execute(sql: "DELETE FROM chat_chunks;")
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO embedding_meta(id, embedder) VALUES (1, ?);
+                """, arguments: [identifier])
+            return true
+        }
+        if changed { DebugLog.store("Embedding index cut over to \(identifier)") }
+        return changed
     }
 
     // MARK: - Launch search-index self-heal

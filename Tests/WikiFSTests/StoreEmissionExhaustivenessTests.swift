@@ -21,8 +21,14 @@ struct StoreEmissionExhaustivenessTests {
             "public func restorePage(",
             "public func revertPage(",
             "public func appendDerivedMarkdown(",
+            "public func appendProcessedMarkdown(",
             "public func dedupProcessedMarkdown(",
             "public func appendUserProcessedMarkdown(",
+            "public func storeSourceChunks(",
+            "public func publishSourceEmbedding(",
+            "public func markSourceUpgradeVisited(",
+            "public func reconcileEmbeddingModel(",
+            "public func reembedSourceIfNeeded(",
         ] {
             guard let start = source.range(of: signature)?.lowerBound else {
                 Issue.record("missing classified public mutator \(signature)")
@@ -39,6 +45,9 @@ struct StoreEmissionExhaustivenessTests {
             // contract.
             let routesThroughMutate = implementation.contains("mutate(")
                 || implementation.contains("appendDerivedMarkdownInternal(")
+                || (signature == "public func reembedSourceIfNeeded("
+                    && implementation.contains("runSourceEmbedding(")
+                    && source.contains("try self.publishSourceEmbedding(snapshot, chunks: chunks)"))
             #expect(routesThroughMutate, "\(signature) must use mutate")
         }
     }

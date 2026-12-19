@@ -1,6 +1,9 @@
 #if os(macOS)
+import Dispatch
 import Foundation
+import Synchronization
 import Testing
+import WikiDaemonContract
 @testable import WikiFSCore
 @testable import wikid
 
@@ -79,6 +82,88 @@ struct WikiDaemonTests {
             descriptor, listPages: { [] }, createHome: { homeID })
 
         #expect(result.homePageID == homeID)
+    }
+
+    @Test func readinessRecoversAnAppendWithoutAnotherStoreOpen() async throws {
+        let store = try GRDBWikiStore()
+        store.sourceEmbeddingModelProvider = { nil }
+        let source = try store.addSource(filename: "pending.txt", data: Data("raw".utf8))
+        let model = SourceEmbeddingModel(identifier: "daemon-readiness-fixture") { _ in Data([1, 2, 3, 4]) }
+        let available = Mutex(false)
+        let wikiID = WikiID(rawValue: ULID.generate())
+        let runner = DaemonSearchUpgradeRunner(recoveryInterval: .milliseconds(10)) {
+            available.withLock { $0 ? model : nil }
+        }
+        defer { runner.shutdown() }
+
+        try store.reconcileEmbeddingModel("retired-daemon-readiness-fixture")
+        try store.storeSourceChunks(id: source.id, chunks: [Data([4, 3, 2, 1])])
+        runner.register(wikiID: wikiID, store: store, configure: {})
+        _ = try store.appendProcessedMarkdown(sourceID: source.id, content: "Committed before readiness", origin: .source, note: nil)
+        #expect(try store.sourceEmbeddingWork(model: model, kind: .upgrade, limit: 10).isEmpty)
+        #expect(try store.sourceEmbeddingWork(model: model, kind: .readiness, limit: 10) == [source.id])
+
+        available.withLock { $0 = true }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        while clock.now < deadline,
+              try !store.sourceEmbeddingWork(model: model, kind: .readiness, limit: 10).isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(try store.sourceEmbeddingWork(model: model, kind: .readiness, limit: 10).isEmpty)
+    }
+
+    @Test func wikiDeletionDefersArtifactsUntilOffloadedInferenceExits() async throws {
+        let directory = tempDirectory()
+        let entered = Mutex(false)
+        let release = DispatchSemaphore(value: 0)
+        let model = SourceEmbeddingModel(identifier: "daemon-retirement-fixture") { _ in
+            entered.withLock { $0 = true }
+            _ = release.wait(timeout: .now() + .seconds(10))
+            return Data([1, 2, 3, 4])
+        }
+        let daemon = WikiDaemon(
+            containerDirectory: directory,
+            testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0) },
+            testEmbeddingModel: { model })
+        let runner = daemon.searchUpgradeRunner
+        let outcomes = Mutex<[DaemonSearchUpgradeEvent.State]>([])
+        defer {
+            release.signal()
+            runner.shutdown()
+        }
+
+        let data = try #require(daemon.testFixtureCreateWiki(name: "Deleting wiki"))
+        let wikiID = try JSONDecoder().decode(WikiDescriptor.self, from: data).id
+        let databaseURL = directory.appendingPathComponent("\(wikiID.rawValue).sqlite")
+        let store = try daemon.resolvePreparedStore(wikiID: wikiID)
+        _ = try store.createPage(title: "Page requiring an embedding", body: "Page body")
+        let started = await runner.start(wikiID: wikiID, store: store) { event in
+            outcomes.withLock { $0.append(event.state) }
+        }
+        #expect(started.outcome == .started)
+        let clock = ContinuousClock()
+        let inferenceDeadline = clock.now.advanced(by: .seconds(5))
+        while clock.now < inferenceDeadline, !entered.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(entered.withLock { $0 })
+
+        #expect(await daemon.deleteWikiOverSocket(id: wikiID))
+        #expect(FileManager.default.fileExists(atPath: databaseURL.path))
+        let retriggered = await runner.start(wikiID: wikiID, store: store) { _ in }
+        #expect(retriggered.outcome == .embedderUnavailable)
+        #expect(runner.hasJobs(wikiID: wikiID))
+
+        release.signal()
+        let deletionDeadline = clock.now.advanced(by: .seconds(5))
+        while clock.now < deletionDeadline, FileManager.default.fileExists(atPath: databaseURL.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(FileManager.default.fileExists(atPath: databaseURL.path) == false)
+        #expect(runner.hasJobs(wikiID: wikiID) == false)
+        #expect(outcomes.withLock { $0.last } == .failed)
+        await daemon.shutdown()
     }
 
     // MARK: - Registry: listWikis

@@ -110,11 +110,19 @@ public enum EmbeddingService {
     /// One Float32 BLOB for a short string (a search query). Returns `nil` when the
     /// embedder is unavailable.
     public static func embeddingBlob(for text: String) -> Data? {
-        let t0 = DispatchTime.now()
-        guard let embedder = lock.withLock({ _embedder }) else {
+        guard let embedder = loadedEmbedder() else {
             DebugLog.store("embed.blob nil (no embedder) len=\(text.count)")
             return nil
         }
+        return embeddingBlob(for: text, using: embedder)
+    }
+
+    package static func loadedEmbedder() -> (any Embedder)? {
+        lock.withLock { _embedder }
+    }
+
+    package static func embeddingBlob(for text: String, using embedder: any Embedder) -> Data? {
+        let t0 = DispatchTime.now()
         let signpostState = DebugLog.signposter.beginInterval("embed.infer")
         let floats = embedder.vector(for: text)
         DebugLog.signposter.endInterval("embed.infer", signpostState)

@@ -52,23 +52,11 @@ final class DaemonStoreCommandExecutor: @unchecked Sendable {
         self.daemon = daemon
         self.ledger = DaemonStoreMutationLedger()
         self.staging = DaemonPayloadStagingStore()
-        self.upgradeRunner = DaemonSearchUpgradeRunner()
     }
-
-    /// The daemon-side search-upgrade backfill (P5.2). One per executor —
-    /// the executor's lifetime is the daemon's (see the weak daemon note).
-    private let upgradeRunner: DaemonSearchUpgradeRunner
 
     /// Test/next-slice access to the staged-payload table (the oversized-item
     /// promotion helper and the blob slice consume it).
     var payloadStaging: DaemonPayloadStagingStore { staging }
-
-    /// Cancel the wiki's in-flight search-upgrade run (wiki eviction/close
-    /// path). A cancelled run delivers its terminal `failed` event, so a
-    /// client's sheet state always resolves.
-    func cancelSearchUpgrade(wikiID: WikiID) {
-        upgradeRunner.cancel(wikiID: wikiID)
-    }
 
     // MARK: - Family entry
 
@@ -502,8 +490,10 @@ final class DaemonStoreCommandExecutor: @unchecked Sendable {
                 _ = try Self.decodePayload(DaemonSearchUpgradeStartRequest.self, storeRequest)
             }
             let wikiID = WikiID(rawValue: storeRequest.wikiID)
-            let store = try await daemon.domainCommandStore(wikiID: wikiID)
-            let reply = await upgradeRunner.start(
+            guard let store = try await daemon.domainCommandStore(wikiID: wikiID) as? GRDBWikiStore else {
+                throw DaemonStoreResolutionError.unavailable(wikiID)
+            }
+            let reply = await daemon.searchUpgradeRunner.start(
                 wikiID: wikiID, store: store
             ) { [weak daemon] event in
                 daemon?.deliverSearchUpgradeEvent(event)

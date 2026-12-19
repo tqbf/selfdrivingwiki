@@ -306,10 +306,9 @@ agents, NOT Polytoken):
   emit a `ResourceChangeEvent`, or be explicitly annotated no-emit with a reason
   (derived embeddings, search index, migrations)** — otherwise the File Provider
   silently goes stale (and a future kind-specific subscriber misses the change).
-  `StoreEmissionExhaustivenessTests` enforces this (parses every `public func`,
-  asserts the EMIT/READ/NO-EMIT partition is complete and every EMIT member calls
-  `mutate(`). Adding a new public mutator? Route it through `mutate()` or the
-  guard fails. See `plans/event-bus.md`.
+  `StoreEmissionExhaustivenessTests` checks listed mutator signatures for
+  `mutate(` or an approved delegation. Add new public mutators to that list.
+  Behavioral tests check emission and derived writes. See `plans/event-bus.md`.
 
 * **Never write SwiftUI state synchronously from an `NSViewRepresentable`'s
   `makeNSView`/`updateNSView`, or from anything reachable from them.** Both run
@@ -450,7 +449,7 @@ sqlite3 "$C/<ulid>.sqlite" ".tables"     # pages, chats, chat_messages, …
 
 Schema lives in `Sources/WikiFSCore/Store/GRDBWikiStore.swift`
 (`createFreshSchema` / `createChatTablesV23` / the version ladder in
-`migrate(from:)`, currently at v58). Persistent chats are THREE tables:
+`migrate(from:)`, currently at v59). Persistent chats are THREE tables:
 `chat_transcript_items` is the durable transcript the app reads;
 `chat_messages` is the flat compatibility projection (export, search index,
 summarizer source); `chats` holds the per-chat row (title, config, ordering).

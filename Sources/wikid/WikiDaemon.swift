@@ -196,6 +196,7 @@ final class WikiDaemon: @unchecked Sendable {
     /// long as the daemon); the executor holds the daemon WEAKLY, so there is
     /// no retain cycle and ownership stays test-friendly.
     private var storeExecutorStorage: DaemonStoreCommandExecutor?
+    let searchUpgradeRunner: DaemonSearchUpgradeRunner
 
     /// The executor for the structured store family (`family: .store`), the
     /// daemon-side half of plans/daemon-only-access.md Phase 2b. One instance
@@ -294,6 +295,7 @@ final class WikiDaemon: @unchecked Sendable {
     private var preparedServices: [WikiID: AppServices] = [:]
     private var preparationEpochs: [WikiID: UInt64] = [:]
     #endif
+    private var deletingWikiIDs: Set<WikiID> = []
     private var openStores: [WikiID: GRDBWikiStore] = [:]
     private var shutdownTask: Task<Void, Never>?
     #if canImport(WikiFSEngine)
@@ -492,12 +494,14 @@ final class WikiDaemon: @unchecked Sendable {
         testFixtureMakeStore: @escaping (URL) throws -> WikiStore,
         extractionAssembly: ExtractionCompositionOwner.AssemblyFactory? = nil,
         testExtractorCatalog: (any ExtractorPackageCatalogReading)? = nil,
-        testWorkloadInvocationHook: (@Sendable (String, WikiID, SourceID) -> Void)? = nil
+        testWorkloadInvocationHook: (@Sendable (String, WikiID, SourceID) -> Void)? = nil,
+        testEmbeddingModel: @escaping @Sendable () -> SourceEmbeddingModel? = { nil }
     ) {
         let claimedEpoch = Self.epochCounter.claimNext()
         self.daemonEpoch = claimedEpoch
         #if os(macOS)
         self.storeEvents = DaemonStoreEventCoordinator(epoch: claimedEpoch)
+        self.searchUpgradeRunner = DaemonSearchUpgradeRunner(currentModel: testEmbeddingModel)
         #endif
         self.containerDirectory = containerDirectory
         self.registryPersistence = nil
@@ -571,6 +575,7 @@ final class WikiDaemon: @unchecked Sendable {
         self.daemonEpoch = claimedEpoch
         #if os(macOS)
         self.storeEvents = DaemonStoreEventCoordinator(epoch: claimedEpoch)
+        self.searchUpgradeRunner = DaemonSearchUpgradeRunner()
         #endif
         self.containerDirectory = containerDirectory
         self.registryPersistence = registryPersistence
@@ -603,11 +608,13 @@ final class WikiDaemon: @unchecked Sendable {
                 _ = try await self.prepareAndResolveWikiServices(wikiID: wikiID)
             },
             removeProfile: { [weak self] wikiID in
-                await self?.removeWikiProfile(wikiID)
+                guard let self else { return }
+                _ = self.queue.sync { self.beginWikiDeletionLocked(wikiID) }
+                await self.removeWikiProfile(wikiID)
             },
             deleteArtifacts: { [weak self] wikiID in
                 guard let self else { return }
-                try self.deleteDatabaseArtifacts(wikiID: wikiID)
+                self.finishWikiDeletionWhenDrained(wikiID: wikiID)
             })
     }
 
@@ -666,7 +673,8 @@ final class WikiDaemon: @unchecked Sendable {
         admissionEpoch: UInt64
     ) throws -> AppServices? {
         try queue.sync { () -> AppServices? in
-            guard preparationEpochs[wikiID, default: 0] == admissionEpoch else {
+            guard !deletingWikiIDs.contains(wikiID),
+                  preparationEpochs[wikiID, default: 0] == admissionEpoch else {
                 throw DaemonStoreResolutionError.unavailable(wikiID)
             }
             // Admission re-check: the coherence gate above ran BEFORE the
@@ -838,14 +846,13 @@ final class WikiDaemon: @unchecked Sendable {
     /// the bump fails at publish or at the install fence and never installs a
     /// chat host, so no zombie host can outlive a deletion.
     private func evictDeletedWiki(_ wikiID: WikiID) async {
-        // Cancel any in-flight search-upgrade backfill FIRST (it holds the
-        // store and writes chunk rows — the eviction below closes the store
-        // and deletes the database artifacts).
-        storeCommandExecutor().cancelSearchUpgrade(wikiID: wikiID)
-        let chatHost = queue.sync { () -> DaemonChatHost? in
+        let eviction = queue.sync { () -> (Bool, DaemonChatHost?) in
+            guard beginWikiDeletionLocked(wikiID) else { return (false, nil) }
             preparationEpochs[wikiID, default: 0] &+= 1
-            return chatHosts.removeValue(forKey: wikiID)
+            return (true, chatHosts.removeValue(forKey: wikiID))
         }
+        guard eviction.0 else { return }
+        let chatHost = eviction.1
         await chatHost?.shutdown()
         let searchRuntime: DaemonSearchRuntime? = queue.sync { () -> DaemonSearchRuntime? in
             preparationEpochs[wikiID, default: 0] &+= 1
@@ -862,7 +869,7 @@ final class WikiDaemon: @unchecked Sendable {
         await searchRuntime?.shutdown()
         await profileOwner?.removeWiki(wikiID)
         do {
-            try deleteDatabaseArtifacts(wikiID: wikiID)
+            try await finishWikiDeletion(wikiID: wikiID)
         } catch {
             DebugLog.store("wikid: artifact cleanup for deleted wiki \(wikiID.rawValue) failed: \(error)")
         }
@@ -877,7 +884,9 @@ final class WikiDaemon: @unchecked Sendable {
     /// already-admitted services serving through an unreadable registry
     /// (corruption must not disturb live wikis).
     private func reconcileForOperation(_ wikiID: WikiID) async throws {
-        let outcome = queue.sync { reconcileRegistry(wikiID) }
+        let outcome = queue.sync {
+            deletingWikiIDs.contains(wikiID) ? RegistryCoherence.missing : reconcileRegistry(wikiID)
+        }
         switch outcome {
         case .present, .adopted:
             return
@@ -920,6 +929,9 @@ final class WikiDaemon: @unchecked Sendable {
         // admission waits on the barrier. The child profile is released only
         // after the retirement fully settles.
         let retirement: Task<Void, Never> = queue.sync { () -> Task<Void, Never> in
+            #if os(macOS)
+            searchUpgradeRunner.retire(wikiID: wikiID)
+            #endif
             preparedServices.removeValue(forKey: wikiID)
             openStores.removeValue(forKey: wikiID)
             #if os(macOS)
@@ -990,6 +1002,9 @@ final class WikiDaemon: @unchecked Sendable {
             let task = Task { [weak self] in
                 guard let self else { return }
                 self.stopHeartbeat()
+                #if os(macOS)
+                self.searchUpgradeRunner.shutdown()
+                #endif
                 #if canImport(WikiFSEngine)
                 await self.creationCoordinator?.beginShutdown()
                 await self.creationTaskRegistry.cancelAndWait()
@@ -1272,12 +1287,18 @@ final class WikiDaemon: @unchecked Sendable {
             DebugLog.store("wikid: production delete requested without a profile owner")
             return false
         }
+        guard let registryPersistence else { return false }
         await creationCoordinator.awaitCreationSettlement(wikiID: wikiID)
+        guard queue.sync(execute: { beginWikiDeletionLocked(wikiID) }) else { return false }
         await removeWikiProfile(wikiID)
         do {
-            guard let registryPersistence else { return false }
-            try removePersistedDescriptor(wikiID, persistence: registryPersistence)
-            try deleteDatabaseArtifacts(wikiID: wikiID)
+            do {
+                try removePersistedDescriptor(wikiID, persistence: registryPersistence)
+            } catch {
+                clearDeletionFence(wikiID)
+                throw error
+            }
+            try await finishWikiDeletion(wikiID: wikiID)
             // Registry event (Phase 3 slice 2) — outside any queue.sync block.
             deliverRegistryEvent(.deleted, wikiID: wikiID, displayName: nil)
             return true
@@ -1288,35 +1309,24 @@ final class WikiDaemon: @unchecked Sendable {
     }
     #endif
 
-    func testFixtureDeleteWiki(id wikiID: WikiID) -> Bool {
-        // Same mutation/event split as testFixtureCreateWiki: the event goes
-        // out AFTER the queue.sync block (no nested queue.sync deadlock).
-        let deleted: Bool = queue.sync { () -> Bool in
-            // Close the held store if open
-            openStores.removeValue(forKey: wikiID)
+    private func removeFixtureWiki(id wikiID: WikiID) -> Bool {
+        queue.sync {
+            guard beginWikiDeletionLocked(wikiID) else { return false }
             #if os(macOS)
-            // Deletion detach: stop delivery and drop the per-wiki event
-            // state (Phase 2c).
             storeEvents.forgetWikiDelivery(wikiID)
             #endif
-
-            // Remove from registry
+            openStores.removeValue(forKey: wikiID)
             registry.remove(id: wikiID)
             DebugLog.trying("registry.save", operation: { try registry.save(to: containerDirectory) })
-
-            // Delete DB files (main + WAL sidecars)
-            let dbURL = databaseURL(forWikiID: wikiID)
-            let fm = FileManager.default
-            for suffix in ["", "-wal", "-shm"] {
-                let path = dbURL.path + suffix
-                DebugLog.trying("removeItem", operation: { try fm.removeItem(atPath: path) })
-            }
             return true
         }
-        if deleted {
-            deliverRegistryEvent(.deleted, wikiID: wikiID, displayName: nil)
-        }
-        return deleted
+    }
+
+    func testFixtureDeleteWiki(id wikiID: WikiID) -> Bool {
+        guard removeFixtureWiki(id: wikiID) else { return false }
+        finishWikiDeletionWhenDrained(wikiID: wikiID)
+        deliverRegistryEvent(.deleted, wikiID: wikiID, displayName: nil)
+        return true
     }
 
     func renameWiki(id wikiID: WikiID, name: String) -> Bool {
@@ -1382,7 +1392,15 @@ final class WikiDaemon: @unchecked Sendable {
         if profileOwner != nil {
             return await deleteWiki(id: wikiID)
         }
-        return testFixtureDeleteWiki(id: wikiID)
+        guard removeFixtureWiki(id: wikiID) else { return false }
+        do {
+            try await finishWikiDeletion(wikiID: wikiID)
+        } catch {
+            DebugLog.store("wikid: fixture wiki deletion failed: \(error)")
+            return false
+        }
+        deliverRegistryEvent(.deleted, wikiID: wikiID, displayName: nil)
+        return true
     }
     #else
     func createWikiOverSocket(name: String) -> Data? {
@@ -1450,6 +1468,7 @@ final class WikiDaemon: @unchecked Sendable {
             if preparedServices[wikiID] == nil {
                 openStores.removeValue(forKey: wikiID)
                 #if os(macOS)
+                searchUpgradeRunner.retire(wikiID: wikiID)
                 // Close-only detach: stop delivery but KEEP the per-wiki
                 // counters/ring — a re-prepared wiki continues this epoch's
                 // sequence (Phase 2c).
@@ -1615,6 +1634,9 @@ final class WikiDaemon: @unchecked Sendable {
 
     private func prepareInjectedStore(wikiID: WikiID) throws {
         try queue.sync {
+            guard !deletingWikiIDs.contains(wikiID) else {
+                throw DaemonStoreResolutionError.unavailable(wikiID)
+            }
             if openStores[wikiID] != nil { return }
             guard registry.descriptor(id: wikiID) != nil else {
                 throw DaemonStoreResolutionError.unavailable(wikiID)
@@ -1708,6 +1730,53 @@ final class WikiDaemon: @unchecked Sendable {
         }
     }
     #endif
+
+    /// Call on the daemon queue before releasing references to the store.
+    private func beginWikiDeletionLocked(_ wikiID: WikiID) -> Bool {
+        guard deletingWikiIDs.insert(wikiID).inserted else { return false }
+        #if os(macOS)
+        searchUpgradeRunner.retire(wikiID: wikiID)
+        #endif
+        return true
+    }
+
+    private func clearDeletionFence(_ wikiID: WikiID) {
+        queue.sync { _ = deletingWikiIDs.remove(wikiID) }
+    }
+
+    private func finishWikiDeletion(wikiID: WikiID) async throws {
+        #if os(macOS)
+        guard await searchUpgradeRunner.waitForRetirement(wikiID: wikiID) else {
+            DebugLog.store("wikid: deferring artifact cleanup for \(wikiID.rawValue) while embedding work drains")
+            finishWikiDeletionWhenDrained(wikiID: wikiID)
+            return
+        }
+        #endif
+        defer { clearDeletionFence(wikiID) }
+        try deleteDatabaseArtifacts(wikiID: wikiID)
+    }
+
+    private func finishWikiDeletionWhenDrained(wikiID: WikiID) {
+        #if os(macOS)
+        if searchUpgradeRunner.hasJobs(wikiID: wikiID) {
+            Task.detached(priority: .utility) { [self] in
+                guard await searchUpgradeRunner.drain(wikiID: wikiID) else { return }
+                removeDeletedWikiArtifacts(wikiID)
+            }
+            return
+        }
+        #endif
+        removeDeletedWikiArtifacts(wikiID)
+    }
+
+    private func removeDeletedWikiArtifacts(_ wikiID: WikiID) {
+        defer { clearDeletionFence(wikiID) }
+        do {
+            try deleteDatabaseArtifacts(wikiID: wikiID)
+        } catch {
+            DebugLog.store("wikid: artifact cleanup for deleted wiki \(wikiID.rawValue) failed: \(error)")
+        }
+    }
 
     private func deleteDatabaseArtifacts(wikiID: WikiID) throws {
         let databaseURL = databaseURL(forWikiID: wikiID)
@@ -1806,8 +1875,31 @@ final class WikiDaemon: @unchecked Sendable {
             store.eventBus != nil,
             "Daemon store must have a WikiEventBus attached — DarwinNotifier will never fire without it")
         openStores[wikiID] = store
+        #if os(macOS)
+        searchUpgradeRunner.register(wikiID: wikiID, store: store) { [weak self] in
+            await self?.configureSearchEmbeddings()
+        }
+        #endif
         return store
     }
+
+    #if os(macOS)
+    private func configureSearchEmbeddings() async {
+        #if canImport(WikiFSEngine)
+        if profileOwner != nil {
+            do {
+                if let provider = try await processServices()?.embeddings {
+                    await provider.configure()
+                }
+            } catch {
+                DebugLog.store("wikid: embedding provider unavailable: \(error)")
+            }
+            return
+        }
+        #endif
+        await EmbeddingService.configure()
+    }
+    #endif
 
     // MARK: - Search (daemon-owned per-wiki search runtime)
 
