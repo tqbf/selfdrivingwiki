@@ -456,10 +456,12 @@ public struct DaemonAppendProcessedMarkdownReply: Codable, Equatable,
 public struct DaemonDedupProcessedMarkdownRequest: Codable, Equatable, Sendable {
     public let sourceID: String
     public let dryRun: Bool
+    public let stamp: DaemonMutationStamp
 
-    public init(sourceID: String, dryRun: Bool) {
+    public init(sourceID: String, dryRun: Bool, stamp: DaemonMutationStamp) {
         self.sourceID = sourceID
         self.dryRun = dryRun
+        self.stamp = stamp
     }
 }
 
@@ -479,14 +481,16 @@ public struct DaemonDedupProcessedMarkdownReply: Codable, Equatable, Sendable {
     public let collapsedCount: UInt64
     public let keptHeadVersionID: String
     public let runs: [Run]
+    public let outcome: DaemonMutationOutcome
 
     public init(beforeVersionCount: UInt64, afterVersionCount: UInt64, collapsedCount: UInt64,
-                keptHeadVersionID: String, runs: [Run]) {
+                keptHeadVersionID: String, runs: [Run], outcome: DaemonMutationOutcome) {
         self.beforeVersionCount = beforeVersionCount
         self.afterVersionCount = afterVersionCount
         self.collapsedCount = collapsedCount
         self.keptHeadVersionID = keptHeadVersionID
         self.runs = runs
+        self.outcome = outcome
     }
 }
 

@@ -1990,11 +1990,13 @@ final class DaemonStoreCommandExecutor: @unchecked Sendable {
                 event: events.first.map(Self.mirrorEvent)))
         case .dedupProcessedMarkdown:
             let req = try Self.decodePayload(DaemonDedupProcessedMarkdownRequest.self, request)
+            let stamp = try Self.requireStamp(request, operation.rawValue)
             let report = try await store.dedupProcessedMarkdown(sourceID: SourceID(rawValue: req.sourceID), dryRun: req.dryRun)
             return try Self.encodeResult(DaemonDedupProcessedMarkdownReply(
                 beforeVersionCount: UInt64(report.beforeVersionCount), afterVersionCount: UInt64(report.afterVersionCount),
                 collapsedCount: UInt64(report.collapsedCount), keptHeadVersionID: report.keptHeadVersionID.rawValue,
-                runs: report.runs.map { .init(keptVersionID: $0.keptVersionID.rawValue, droppedVersionIDs: $0.droppedVersionIDs.map(\.rawValue)) }))
+                runs: report.runs.map { .init(keptVersionID: $0.keptVersionID.rawValue, droppedVersionIDs: $0.droppedVersionIDs.map(\.rawValue)) },
+                outcome: DaemonMutationOutcome(stamp: stamp, status: .committed)))
         case .appendUserProcessedMarkdown:
             let req = try Self.decodePayload(DaemonAppendUserProcessedMarkdownRequest.self, request)
             let stamp = try Self.requireStamp(request, operation.rawValue)

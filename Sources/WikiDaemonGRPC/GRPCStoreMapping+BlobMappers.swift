@@ -84,6 +84,7 @@ extension GRPCStoreMapping {
             $0.runs = v.runs.map { run in
                 .with { $0.keptVersionID = run.keptVersionID; $0.droppedVersionIds = run.droppedVersionIDs }
             }
+            $0.outcome = blobOutcome(v.outcome)
         }
     }
 

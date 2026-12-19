@@ -28,9 +28,11 @@ struct GRPCStoreDispatchTests {
     }
 
     @Test func dedupReplyMapsEveryField() {
+        let stamp = DaemonMutationStamp(requestID: "01JGFJJ4ZJ5C3KM2K7JQWD4Z3A", expectedEpoch: 9)
         let reply = GRPCStoreMapping.blobMap(DaemonDedupProcessedMarkdownReply(
             beforeVersionCount: 5, afterVersionCount: 3, collapsedCount: 2,
-            keptHeadVersionID: "head", runs: [.init(keptVersionID: "first", droppedVersionIDs: ["second", "third"])]))
+            keptHeadVersionID: "head", runs: [.init(keptVersionID: "first", droppedVersionIDs: ["second", "third"])],
+            outcome: DaemonMutationOutcome(stamp: stamp, status: .committed)))
         #expect(reply.beforeVersionCount == 5)
         #expect(reply.afterVersionCount == 3)
         #expect(reply.collapsedCount == 2)
@@ -38,6 +40,35 @@ struct GRPCStoreDispatchTests {
         #expect(reply.runs.count == 1)
         #expect(reply.runs.first?.keptVersionID == "first")
         #expect(reply.runs.first?.droppedVersionIds == ["second", "third"])
+        #expect(String(decoding: reply.outcome.stamp.requestID, as: UTF8.self) == stamp.requestID)
+        #expect(reply.outcome.stamp.expectedEpoch == stamp.expectedEpoch)
+        #expect(reply.outcome.status == .committed)
+    }
+
+    @Test func dedupProcessedMarkdownRequiresAdmissionStamp() async throws {
+        let directory = try makeDirectory()
+        defer { remove(directory) }
+        let daemon = WikiDaemon(containerDirectory: directory)
+        let wiki = try createWiki(daemon)
+        let store = try await daemon.domainCommandStore(wikiID: wiki)
+        let source = try await store.addSource(filename: "seed.md", data: Data("seed".utf8))
+        let payload = try JSONEncoder().encode(DaemonDedupProcessedMarkdownRequest(
+            sourceID: source.id.rawValue, dryRun: true,
+            stamp: DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)))
+
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+            let unstamped = try await send(.dedupProcessedMarkdown, payload: payload, wiki: wiki, transport: transport)
+            expectUnexpected(unstamped, containing: "requires an admission stamp")
+
+            let stamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
+            let stamped = try await send(.dedupProcessedMarkdown, payload: payload, wiki: wiki,
+                                         transport: transport, stamp: stamp)
+            let reply = try JSONDecoder().decode(
+                DaemonDedupProcessedMarkdownReply.self, from: #require(stamped.result))
+            #expect(reply.outcome.stamp == stamp)
+            #expect(reply.outcome.status == .committed)
+            #expect(stamped.error == nil)
+        }
     }
 
     @Test func markdownHeaderOriginsMapThroughHeadAndHistoryReplies() throws {
