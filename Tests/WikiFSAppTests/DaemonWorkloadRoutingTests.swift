@@ -136,7 +136,7 @@ struct DaemonWorkloadRoutingTests {
         let docxResult = DocxExtractionResult(markdown: docxMarkdown, warnings: [])
         let daemon = WikiDaemon(
             containerDirectory: dir,
-            testFixtureMakeStore: { url in try GRDBWikiStore(databaseURL: url) },
+            testFixtureMakeStore: { url, policy in try GRDBWikiStore(databaseURL: url, sourceEmbeddingPolicy: policy) },
             extractionAssembly: {
                 FixtureExtractionRuntime(services: FixtureFormatServices(docxResult: docxResult))
             },
@@ -392,7 +392,7 @@ struct DaemonWorkloadRoutingTests {
         // snapshot (the restart recovery).
         let daemonB = WikiDaemon(
             containerDirectory: daemonDir,
-            testFixtureMakeStore: { url in try GRDBWikiStore(databaseURL: url) },
+            testFixtureMakeStore: { url, policy in try GRDBWikiStore(databaseURL: url, sourceEmbeddingPolicy: policy) },
             extractionAssembly: {
                 FixtureExtractionRuntime(services: FixtureFormatServices(
                     docxResult: DocxExtractionResult(markdown: "# restart", warnings: [])))

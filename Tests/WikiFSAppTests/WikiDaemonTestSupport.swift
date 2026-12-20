@@ -24,7 +24,7 @@ extension WikiDaemon {
     convenience init(containerDirectory: URL) {
         self.init(
             containerDirectory: containerDirectory,
-            testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0) })
+            testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0, sourceEmbeddingPolicy: $1) })
     }
 
     /// Fixture daemon with an injected extractor catalog (Phase 4): the
@@ -37,7 +37,7 @@ extension WikiDaemon {
     ) {
         self.init(
             containerDirectory: containerDirectory,
-            testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0) },
+            testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0, sourceEmbeddingPolicy: $1) },
             testExtractorCatalog: testExtractorCatalog)
     }
 

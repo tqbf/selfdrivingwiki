@@ -106,20 +106,18 @@ public enum StorePlugin {
         }
     }
 
-    /// Injected storage-open factories for the open-seam harness and the
-    /// app's remote-store injection (plans/daemon-only-access.md Phase 0
-    /// harness, Phase 3 cutover). `nil` legs keep the production
-    /// constructor (the `StoreBackend` factory) — available in `.local`
-    /// mode only. Recording legs let `ClientLocalOpenBoundaryTests` count
-    /// client-side opens; the daemon and CLI compositions never inject
-    /// them. (P5: the read-only-pool leg is REMOVED — the pool no longer
-    /// exists in app composition; the read-pool freedom-guard row is `none`.)
+    /// Injected storage-open factories for the app, daemon, and test harness.
+    /// A nil factory uses the backend constructor with the local profile's
+    /// source embedding policy.
     public struct StoreOpenFactories: Sendable {
         public let makeStore: (@Sendable (StoreOpenContext) throws -> any WikiStore)?
+        fileprivate let localSourceEmbeddingPolicy: SourceEmbeddingExecutionPolicy
 
         public init(
+            localSourceEmbeddingPolicy: SourceEmbeddingExecutionPolicy = .synchronous,
             makeStore: (@Sendable (StoreOpenContext) throws -> any WikiStore)? = nil
         ) {
+            self.localSourceEmbeddingPolicy = localSourceEmbeddingPolicy
             self.makeStore = makeStore
         }
 
@@ -146,6 +144,8 @@ public enum StorePlugin {
         }
 
         public static let production = StoreOpenFactories()
+
+        static let daemonManaged = StoreOpenFactories(localSourceEmbeddingPolicy: .daemonManaged)
     }
 
     static func makeDefinition(
@@ -177,11 +177,10 @@ public enum StorePlugin {
             //   daemon-backed store (the app's RemoteWikiStore). No local
             //   GRDBWikiStore is opened — the daemon owns the file. This is
             //   the shipping composition.
-            // - factory present + `.local`: the recording/harness factory
-            //   opens (and records) the local store — the open-seam
-            //   harness's P0/P2 behavior, unchanged.
-            // - factory absent + `.local`: the production local open,
-            //   unchanged (daemon, CLI, and the DEBUG app override).
+            // - factory present + `.local`: the recording harness opens
+            //   and records the writable store.
+            // - factory absent + `.local`: the backend opens the store with
+            //   the daemon or standalone policy before constructor seeding.
             // - factory absent + `.remote`: FAIL EXPLICITLY. Falling back
             //   to a local open here would silently revive a second writer.
             let store: any WikiStore
@@ -190,7 +189,9 @@ public enum StorePlugin {
                     databaseURL: databaseURL,
                     wikiID: config.wikiID))
             } else if mode == .local {
-                store = try StoreBackend.current.makeStore(databaseURL: databaseURL)
+                store = try StoreBackend.current.makeStore(
+                    databaseURL: databaseURL,
+                    sourceEmbeddingPolicy: openFactories.localSourceEmbeddingPolicy)
             } else {
                 throw StoreModeError.remoteModeRefusesLocalStoreOpen(
                     wikiID: config.wikiID)

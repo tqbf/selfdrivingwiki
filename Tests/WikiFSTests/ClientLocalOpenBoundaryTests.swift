@@ -419,7 +419,7 @@ extension WikiDaemon {
     fileprivate convenience init(containerDirectory: URL) {
         self.init(
             containerDirectory: containerDirectory,
-            testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0) })
+            testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0, sourceEmbeddingPolicy: $1) })
     }
 }
 

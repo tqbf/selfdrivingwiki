@@ -2,6 +2,12 @@ import Foundation
 
 // pattern: Imperative Shell
 
+/// Determines who runs inference after a source mutation commits.
+public enum SourceEmbeddingExecutionPolicy: Sendable {
+    case synchronous
+    case daemonManaged
+}
+
 /// One loaded model and its callable embedding operation. Capture both for the
 /// entire job so a replacement model cannot supply half of a certificate.
 public struct SourceEmbeddingModel: Sendable {

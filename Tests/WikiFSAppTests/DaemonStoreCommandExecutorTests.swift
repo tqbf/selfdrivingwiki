@@ -1570,13 +1570,17 @@ struct DaemonStoreCommandExecutorTests {
             _ = try staging.resolve(id: "no-such-handle", connectionID: nil)
         }
 
-        // Resolution does not consume: the owner can resolve again, and the
-        // executor's consume() still materializes the bytes exactly once.
+        // Resolving a handle leaves its bytes available for one materialization.
+        // After consumption the owner can still resolve metadata for a retry.
         _ = try staging.resolve(id: handle.id, connectionID: "conn-a")
         let bytes = try staging.consume(matching: handle)
         #expect(bytes == Data("staged-bytes".utf8))
+        #expect(try staging.resolve(id: handle.id, connectionID: "conn-a") == handle)
         #expect(throws: DaemonStoreError.self) {
-            _ = try staging.resolve(id: handle.id, connectionID: "conn-a")
+            _ = try staging.consume(matching: handle)
+        }
+        #expect(throws: DaemonStoreError.self) {
+            _ = try staging.resolve(id: handle.id, connectionID: "conn-b")
         }
     }
 }

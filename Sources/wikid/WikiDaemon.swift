@@ -86,7 +86,7 @@ final class WikiDaemon: @unchecked Sendable {
     /// every other daemon-side operation reads.
     let containerDirectory: URL
     private let registryPersistence: DaemonRegistryPersistence?
-    private let testFixtureMakeStore: ((URL) throws -> WikiStore)?
+    private let testFixtureMakeStore: ((URL, SourceEmbeddingExecutionPolicy) throws -> WikiStore)?
     /// Test seam for the Phase 4 extractor family: the package catalog the
     /// `extractor sync/fetch` handler reads. Production resolves the daemon's
     /// durable machine catalog (+ its reviewed overlay); a fixture daemon
@@ -491,7 +491,7 @@ final class WikiDaemon: @unchecked Sendable {
     /// Explicit synchronous test and Linux compatibility boundary.
     init(
         containerDirectory: URL,
-        testFixtureMakeStore: @escaping (URL) throws -> WikiStore,
+        testFixtureMakeStore: @escaping (URL, SourceEmbeddingExecutionPolicy) throws -> WikiStore,
         extractionAssembly: ExtractionCompositionOwner.AssemblyFactory? = nil,
         testExtractorCatalog: (any ExtractorPackageCatalogReading)? = nil,
         testWorkloadInvocationHook: (@Sendable (String, WikiID, SourceID) -> Void)? = nil,
@@ -1244,7 +1244,7 @@ final class WikiDaemon: @unchecked Sendable {
             let dbURL = databaseURL(forWikiID: descriptor.id)
             do {
                 guard let testFixtureMakeStore else { return (nil, nil) }
-                let store = try testFixtureMakeStore(dbURL) as? GRDBWikiStore
+                let store = try testFixtureMakeStore(dbURL, .daemonManaged) as? GRDBWikiStore
                 if let store {
                     wireEventBus(on: store, wikiID: descriptor.id)
                     cacheStore(store, wikiID: descriptor.id)
@@ -1642,7 +1642,7 @@ final class WikiDaemon: @unchecked Sendable {
                 throw DaemonStoreResolutionError.unavailable(wikiID)
             }
             guard let testFixtureMakeStore,
-                  let store = try testFixtureMakeStore(databaseURL(forWikiID: wikiID)) as? GRDBWikiStore else {
+                  let store = try testFixtureMakeStore(databaseURL(forWikiID: wikiID), .daemonManaged) as? GRDBWikiStore else {
                 throw DaemonStoreResolutionError.unavailable(wikiID)
             }
             wireEventBus(on: store, wikiID: wikiID)

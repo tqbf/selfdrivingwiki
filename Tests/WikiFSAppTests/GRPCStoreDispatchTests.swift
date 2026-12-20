@@ -75,40 +75,61 @@ struct GRPCStoreDispatchTests {
         }
     }
 
-    @Test func appendProcessedMarkdownAcknowledgesCommitWhileBackfillOwnsInference() async throws {
+    @Test(arguments: [DaemonSourceMarkdownOrigin.extraction, .transcript, .source, .user, .revert])
+    func appendProcessedMarkdownAcknowledgesChangedInputWhileSchedulerOwnsInference(
+        origin: DaemonSourceMarkdownOrigin
+    ) async throws {
         let directory = try makeDirectory()
         defer { remove(directory) }
-        let daemon = WikiDaemon(containerDirectory: directory)
-        let wiki = try createWiki(daemon)
-        _ = try await daemon.domainCommandStore(wikiID: wiki)
-        let store = try daemon.resolvePreparedStore(wikiID: wiki)
-        store.sourceEmbeddingModelProvider = { nil }
-        let source = try store.addSource(filename: "backfill.txt", data: Data("source bytes".utf8))
-        let body = "# Already being embedded"
-        let original = try store.appendProcessedMarkdown(
-            sourceID: source.id, content: body, origin: .source, note: nil)
-        try store.storeSourceChunks(id: source.id, chunks: [Data([0, 0, 0, 0])])
-
+        let body = "# Changed input awaiting inference"
         let started = AsyncStream.makeStream(of: Void.self)
-        let finished = AsyncStream.makeStream(of: Result<SourceEmbeddingPublication?, any Error>.self)
         let release = DispatchSemaphore(value: 0)
         let calls = Mutex(0)
         let gateExpired = Mutex(false)
-        let model = SourceEmbeddingModel(identifier: "grpc-backfill-fixture") { _ in
-            let firstCall = calls.withLock { count in
-                count += 1
-                return count == 1
-            }
-            if firstCall {
-                started.continuation.yield(())
-                let expired = release.wait(timeout: .now() + .seconds(10)) == .timedOut
-                gateExpired.withLock { $0 = expired }
+        let model = SourceEmbeddingModel(identifier: "grpc-scheduler-fixture") { input in
+            if input.contains(body) {
+                let firstCall = calls.withLock { count in
+                    count += 1
+                    return count == 1
+                }
+                if firstCall {
+                    started.continuation.yield(())
+                    let expired = release.wait(timeout: .now() + .seconds(10)) == .timedOut
+                    gateExpired.withLock { $0 = expired }
+                }
             }
             return Data([0, 0, 128, 63])
         }
-        try store.reconcileEmbeddingModel(model.identifier)
-        #expect(try store.sourceEmbeddingWork(model: model, kind: .upgrade, limit: 10) == [source.id])
-        store.sourceEmbeddingModelProvider = { model }
+        let daemon = WikiDaemon(
+            containerDirectory: directory,
+            testFixtureMakeStore: { url, policy in
+                try GRDBWikiStore(databaseURL: url, sourceEmbeddingPolicy: policy)
+            },
+            testEmbeddingModel: { model })
+        defer {
+            release.signal()
+            started.continuation.finish()
+            daemon.searchUpgradeRunner.shutdown()
+        }
+        let wiki = try createWiki(daemon)
+        _ = try await daemon.domainCommandStore(wikiID: wiki)
+        let store = try daemon.resolvePreparedStore(wikiID: wiki)
+        let inlineLookups = Mutex(0)
+        store.sourceEmbeddingModelProvider = {
+            inlineLookups.withLock { $0 += 1 }
+            return SourceEmbeddingModel(identifier: model.identifier) { _ in Data([0, 0, 128, 63]) }
+        }
+        let source = try store.addSource(filename: "reembed.txt", data: Data("source bytes".utf8))
+        let original = try store.appendProcessedMarkdown(
+            sourceID: source.id, content: "# Original input", origin: .source, note: nil)
+        let page = try await store.createPage(title: "Unrelated page")
+        let bus = try #require(store.eventBus)
+        let events = AsyncStream.makeStream(of: ResourceChangeEvent.self)
+        let subscription = bus.subscribe(nil) { event in events.continuation.yield(event) }
+        defer {
+            bus.unsubscribe(subscription)
+            events.continuation.finish()
+        }
 
         try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
             let remote = RemoteWikiStore(transport: transport, wikiID: wiki)
@@ -118,53 +139,82 @@ struct GRPCStoreDispatchTests {
             }
             let stamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
             let payload = try JSONEncoder().encode(DaemonAppendProcessedMarkdownRequest(
-                sourceID: source.id.rawValue, content: bytes, origin: .transcript, note: nil, technique: nil))
+                sourceID: source.id.rawValue, content: bytes, origin: origin, note: nil, technique: nil))
+            async let append = send(.appendProcessedMarkdown, payload: payload, wiki: wiki,
+                                    transport: transport, stamp: stamp)
+            _ = try await awaitFixtureValue(started.stream)
+            let wireReply = try await append
+            let appended = try JSONDecoder().decode(
+                DaemonAppendProcessedMarkdownReply.self, from: #require(wireReply.result))
+            #expect(appended.outcome.stamp == stamp)
+            #expect(appended.outcome.status == .committed)
+            #expect(appended.version.origin == origin)
+            #expect(appended.version.id != original.id.rawValue)
+            #expect(appended.version.parentID == original.id.rawValue)
+            #expect(appended.event?.id == source.id.rawValue)
+            #expect(appended.event?.kind == ResourceKind.source.rawValue)
+            #expect(appended.event?.change == ChangeKind.updated.rawValue)
 
-            DispatchQueue(label: "test.grpc-source-backfill").async {
-                let result = Result {
-                    try store.reembedSourceIfNeeded(sourceID: source.id, model: model)
-                }
-                finished.continuation.yield(result)
-                finished.continuation.finish()
-            }
-            defer { started.continuation.finish() }
-
-            do {
-                _ = try await awaitFixtureValue(started.stream)
-                let wireReply = try await send(.appendProcessedMarkdown, payload: payload, wiki: wiki,
-                                               transport: transport, stamp: stamp)
-                let appended = try JSONDecoder().decode(
-                    DaemonAppendProcessedMarkdownReply.self, from: #require(wireReply.result))
-                #expect(appended.outcome.stamp == stamp)
-                #expect(appended.outcome.status == .committed)
-                #expect(appended.version.origin == .transcript)
-                #expect(appended.version.id != original.id.rawValue)
-                #expect(appended.version.parentID == original.id.rawValue)
-                #expect(appended.event?.id == source.id.rawValue)
-                #expect(appended.event?.kind == ResourceKind.source.rawValue)
-                #expect(appended.event?.change == ChangeKind.updated.rawValue)
-
-                let head = try await remote.processedMarkdownHead(sourceID: source.id)
-                #expect(head?.id.rawValue == appended.version.id)
-                #expect(head?.content == body)
-                #expect(calls.withLock { $0 } == 1)
-                #expect(gateExpired.withLock { $0 } == false)
-                #expect(store.hasActiveSourceEmbeddingJobs)
-            } catch {
-                release.signal()
-                _ = try await awaitFixtureValue(finished.stream)
-                throw error
-            }
+            let head = try await remote.processedMarkdownHead(sourceID: source.id)
+            #expect(head?.id.rawValue == appended.version.id)
+            #expect(head?.content == body)
+            #expect(try await remote.getPage(id: page.id).id == page.id)
+            #expect(calls.withLock { $0 } == 1)
+            #expect(inlineLookups.withLock { $0 } == 0)
 
             release.signal()
-            let outcome = try await awaitFixtureValue(finished.stream).get()
-            #expect(outcome == .published)
-            #expect(try store.sourceEmbeddingWork(model: model, kind: .upgrade, limit: 10).isEmpty)
+            try await drain(daemon.searchUpgradeRunner.sourceScheduler)
+            #expect(gateExpired.withLock { $0 } == false)
+            #expect(try store.sourceEmbeddingWork(model: model, kind: .readiness, limit: 10).isEmpty)
+            bus.emit(ResourceChangeEvent(wikiID: wiki, kind: .page, id: page.id.rawValue, change: .updated))
+            let first = try await awaitFixtureValue(events.stream)
+            let second = try await awaitFixtureValue(events.stream)
+            let observed = [first, second].sorted { $0.seq < $1.seq }
+            let sourceEvent = try #require(observed.first)
+            let marker = try #require(observed.last)
+            #expect(sourceEvent.id == source.id.rawValue)
+            #expect(sourceEvent.kind == .source)
+            #expect(sourceEvent.change == .updated)
+            #expect(sourceEvent.seq == appended.event?.seq)
+            #expect(marker.id == page.id.rawValue)
+            #expect(marker.seq == sourceEvent.seq + 1)
+        }
+    }
 
-            // The stamped legacy route can replace vectors, but cannot certify them.
+    @Test func legacyChunkWriteRemainsEligibleForSchedulerRecovery() async throws {
+        let directory = try makeDirectory()
+        defer { remove(directory) }
+        let daemon = WikiDaemon(containerDirectory: directory)
+        defer { daemon.searchUpgradeRunner.shutdown() }
+        let wiki = try createWiki(daemon)
+        _ = try await daemon.domainCommandStore(wikiID: wiki)
+        let store = try daemon.resolvePreparedStore(wikiID: wiki)
+        let source = try store.addSource(filename: "legacy.txt", data: Data("source bytes".utf8))
+        _ = try store.appendProcessedMarkdown(
+            sourceID: source.id, content: "Certified body", origin: .source, note: nil)
+        let certifiedVector = Data([0, 0, 128, 63])
+        let model = SourceEmbeddingModel(identifier: "grpc-legacy-fixture") { _ in certifiedVector }
+        try store.reconcileEmbeddingModel(model.identifier)
+        let snapshot = try #require(try store.sourceEmbeddingSnapshot(sourceID: source.id, model: model))
+        #expect(try store.publishSourceEmbedding(snapshot, chunks: [certifiedVector]) == .published)
+
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+            let remote = RemoteWikiStore(transport: transport, wikiID: wiki)
             try await remote.storeSourceChunks(id: source.id, chunks: [Data([0, 0, 0, 0])])
             #expect(try store.sourceEmbeddingWork(model: model, kind: .upgrade, limit: 10).isEmpty)
             #expect(try store.sourceEmbeddingWork(model: model, kind: .recovery, limit: 10) == [source.id])
+        }
+    }
+
+    private func drain(_ scheduler: SourceEmbeddingScheduler) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { await scheduler.waitUntilIdle() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(5))
+                throw Timeout()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
         }
     }
 

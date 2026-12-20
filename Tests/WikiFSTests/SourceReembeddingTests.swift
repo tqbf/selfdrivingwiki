@@ -11,6 +11,60 @@ import Testing
 
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct SourceReembeddingTests {
+    @Test func daemonManagedOpenCommitsNativeSeedWithoutCallingTheModel() throws {
+        let fixture = try Fixture()
+        let model = ModelProbe()
+        try fixture.store.reconcileEmbeddingModel(model.adapter.identifier)
+        let modelRequests = Mutex(0)
+        let daemonStore = try GRDBWikiStore(
+            databaseURL: fixture.databaseURL,
+            schemaV48MigrationHooks: .productionDefault,
+            schemaForeignKeyChecker: .productionDefault(),
+            sourceEmbeddingPolicy: .daemonManaged,
+            sourceEmbeddingModelProvider: {
+                modelRequests.withLock { $0 += 1 }
+                return model.adapter
+            })
+        let head = try #require(try daemonStore.processedMarkdownHead(sourceID: fixture.sourceID))
+        #expect(head.content == "Source bytes")
+        #expect(head.origin == .source)
+        #expect(try daemonStore.sourceEmbeddingWork(model: model.adapter, kind: .recovery, limit: 10) == [fixture.sourceID])
+
+        let appended = try daemonStore.appendProcessedMarkdown(
+            sourceID: fixture.sourceID, content: "New body", origin: .source, note: nil)
+        #expect(try fixture.store.processedMarkdownHead(sourceID: fixture.sourceID)?.id == appended.id)
+        #expect(modelRequests.withLock { $0 } == 0)
+        #expect(try fixture.chunks().isEmpty)
+    }
+
+    @Test func cosineUsesCertificatesWhileKeepingLegacyAndLexicalHits() throws {
+        let fixture = try Fixture()
+        let model = ModelProbe()
+        let source = try #require(try fixture.store.listSources().first)
+        let legacy = try fixture.store.addSource(filename: "archive.pdf", data: Data("%PDF-1.7".utf8))
+        try fixture.store.reconcileEmbeddingModel(model.adapter.identifier)
+        try fixture.store.storeSourceChunks(id: legacy.id, chunks: [Fixture.newChunk])
+
+        func search(lexical: [SourceSummary]? = nil) throws -> Set<SourceID> {
+            Set(try fixture.store.searchSimilarSources(
+                query: "report", queryBlob: Fixture.newChunk, limit: 10, bm25Leg: lexical).map(\.id))
+        }
+
+        let a = try fixture.append("Version A")
+        #expect(try fixture.store.reembedSourceIfNeeded(sourceID: source.id, model: model.adapter) == .published)
+        try fixture.execute("UPDATE source_embedding_state SET pending = 1;")
+        #expect(try search() == [source.id, legacy.id])
+
+        try fixture.append("Version B")
+        #expect(try search() == [legacy.id])
+        #expect(try search(lexical: [source]) == [source.id, legacy.id])
+
+        try fixture.store.setActiveMarkdown(sourceID: source.id, to: a.id)
+        #expect(try search() == [source.id, legacy.id])
+        try fixture.store.storeSourceChunks(id: source.id, chunks: [Fixture.newChunk])
+        #expect(try search() == [legacy.id])
+    }
+
     @Test func onlyTheCurrentHeadCanPublish() throws {
         let fixture = try Fixture()
         let model = ModelProbe()

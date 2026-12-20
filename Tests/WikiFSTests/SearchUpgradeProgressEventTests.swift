@@ -82,7 +82,7 @@ struct SearchUpgradeProgressEventTests {
             try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
             daemon = WikiDaemon(
                 containerDirectory: container,
-                testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0) },
+                testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0, sourceEmbeddingPolicy: $1) },
                 testEmbeddingModel: { model })
             let data = try #require(daemon.testFixtureCreateWiki(name: "Upgrade Events"))
             wikiID = try JSONDecoder().decode(WikiDescriptor.self, from: data).id

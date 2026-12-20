@@ -1857,7 +1857,7 @@ do {
 
 let daemon = WikiDaemon(
     containerDirectory: containerDirectory,
-    testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0) })
+    testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0, sourceEmbeddingPolicy: $1) })
 
 DebugLog.store("wikid: daemon started (Linux stdio transport), container=\(containerDirectory.path)")
 

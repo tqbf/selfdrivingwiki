@@ -209,9 +209,13 @@ public struct AppPluginCatalogFactories: Sendable {
 
 public struct DaemonPluginCatalogFactories: Sendable {
     public let base: BasePluginCatalogFactories
+    public let storeOpenFactories: StorePlugin.StoreOpenFactories
 
-    public init(base: BasePluginCatalogFactories) {
+    public init(
+        base: BasePluginCatalogFactories, storeOpenFactories: StorePlugin.StoreOpenFactories = .production
+    ) {
         self.base = base
+        self.storeOpenFactories = storeOpenFactories
     }
 }
 
@@ -555,8 +559,9 @@ public actor DaemonProcessProfileOwner {
                     dispose: {})
             })
         let processCatalog = try ProcessPluginCatalog.build(factories: processFactories)
-        let childCatalog = try DaemonPluginCatalog.build(factories: .init(base: .init(
-            agentProviderServices: providerServices)))
+        let childCatalog = try DaemonPluginCatalog.build(factories: .init(
+            base: .init(agentProviderServices: providerServices),
+            storeOpenFactories: .daemonManaged))
         return DaemonProcessProfileOwner(
             boot: {
                 try await CordisBoot.boot(.init(
@@ -1054,7 +1059,8 @@ public enum DaemonPluginCatalog {
         factories: DaemonPluginCatalogFactories,
         additionalDefinitions: [PluginDefinition] = []
     ) throws -> PluginCatalog {
-        try PluginCatalog(baseDefinitions(factories.base) + additionalDefinitions)
+        let storeDefinition = StorePlugin.definition(mode: .local, openFactories: factories.storeOpenFactories)
+        return try PluginCatalog(baseDefinitions(factories.base, storeDefinition: storeDefinition) + additionalDefinitions)
     }
 }
 

@@ -1966,18 +1966,26 @@ final class DaemonStoreCommandExecutor: @unchecked Sendable {
         case .appendProcessedMarkdown:
             let req = try Self.decodePayload(DaemonAppendProcessedMarkdownRequest.self, request)
             let stamp = try Self.requireStamp(request, operation.rawValue)
+            let materializeStarted = ContinuousClock.now
             let content = Self.utf8(try materializeUpload(req.content))
+            let materializeElapsed = materializeStarted.duration(to: .now)
+            let sourceID = SourceID(rawValue: req.sourceID)
+            let appendStarted = ContinuousClock.now
             let (version, events) = try await captureEvents(store) {
                 try await store.appendProcessedMarkdown(
-                    sourceID: SourceID(rawValue: req.sourceID),
+                    sourceID: sourceID,
                     content: content,
                     origin: DaemonStoreMirrorMapping.coreMarkdownOrigin(req.origin),
                     note: req.note, technique: req.technique)
             }
-            return try Self.encodeResult(DaemonAppendProcessedMarkdownReply(
+            let result = try Self.encodeResult(DaemonAppendProcessedMarkdownReply(
                 version: DaemonStoreMirrorMapping.mirror(version),
                 outcome: DaemonMutationOutcome(stamp: stamp, status: .committed),
                 event: events.first.map(Self.mirrorEvent)))
+            DebugLog.store(
+                "wikid source append wiki=\(request.wikiID) source=\(sourceID.rawValue)"
+                + " materialize=\(materializeElapsed) append-reply=\(appendStarted.duration(to: .now))")
+            return result
         case .dedupProcessedMarkdown:
             let req = try Self.decodePayload(DaemonDedupProcessedMarkdownRequest.self, request)
             let stamp = try Self.requireStamp(request, operation.rawValue)
