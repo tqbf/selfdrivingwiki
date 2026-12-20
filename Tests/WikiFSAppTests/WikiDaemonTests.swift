@@ -113,7 +113,13 @@ struct WikiDaemonTests {
         #expect(try store.sourceEmbeddingWork(model: model, kind: .readiness, limit: 10).isEmpty)
     }
 
-    @Test func wikiDeletionDefersArtifactsUntilOffloadedInferenceExits() async throws {
+    enum RetirementInference: CaseIterable, Sendable {
+        case pageUpgrade
+        case sourceScheduler
+    }
+
+    @Test(arguments: RetirementInference.allCases)
+    func wikiDeletionDefersArtifactsUntilOffloadedInferenceExits(target: RetirementInference) async throws {
         let directory = tempDirectory()
         let entered = Mutex(false)
         let release = DispatchSemaphore(value: 0)
@@ -124,7 +130,7 @@ struct WikiDaemonTests {
         }
         let daemon = WikiDaemon(
             containerDirectory: directory,
-            testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0) },
+            testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0, sourceEmbeddingPolicy: $1) },
             testEmbeddingModel: { model })
         let runner = daemon.searchUpgradeRunner
         let outcomes = Mutex<[DaemonSearchUpgradeEvent.State]>([])
@@ -137,11 +143,18 @@ struct WikiDaemonTests {
         let wikiID = try JSONDecoder().decode(WikiDescriptor.self, from: data).id
         let databaseURL = directory.appendingPathComponent("\(wikiID.rawValue).sqlite")
         let store = try daemon.resolvePreparedStore(wikiID: wikiID)
-        _ = try store.createPage(title: "Page requiring an embedding", body: "Page body")
-        let started = await runner.start(wikiID: wikiID, store: store) { event in
-            outcomes.withLock { $0.append(event.state) }
+        switch target {
+        case .pageUpgrade:
+            _ = try store.createPage(title: "Page requiring an embedding", body: "Page body")
+            let started = await runner.start(wikiID: wikiID, store: store) { event in
+                outcomes.withLock { $0.append(event.state) }
+            }
+            #expect(started.outcome == .started)
+        case .sourceScheduler:
+            let source = try store.addSource(filename: "held.txt", data: Data("original".utf8))
+            _ = try store.appendProcessedMarkdown(
+                sourceID: source.id, content: "Held in the scheduler", origin: .source, note: nil)
         }
-        #expect(started.outcome == .started)
         let clock = ContinuousClock()
         let inferenceDeadline = clock.now.advanced(by: .seconds(5))
         while clock.now < inferenceDeadline, !entered.withLock({ $0 }) {
@@ -162,7 +175,9 @@ struct WikiDaemonTests {
         }
         #expect(FileManager.default.fileExists(atPath: databaseURL.path) == false)
         #expect(runner.hasJobs(wikiID: wikiID) == false)
-        #expect(outcomes.withLock { $0.last } == .failed)
+        if target == .pageUpgrade {
+            #expect(outcomes.withLock { $0.last } == .failed)
+        }
         await daemon.shutdown()
     }
 

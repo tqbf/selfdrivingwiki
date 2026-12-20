@@ -216,6 +216,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     private var closed = false
 
     private let sourceEmbeddingLock = NSLock()
+    private let sourceEmbeddingPolicy: SourceEmbeddingExecutionPolicy
     private var activeSourceEmbeddings: Set<SourceID> = []
     private var sourceEmbeddingRetired = false
     private var embeddingModelProvider: @Sendable () -> SourceEmbeddingModel? = {
@@ -251,12 +252,15 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
 
     /// Open (creating if needed) the database at `databaseURL`, run migrations,
     /// and bootstrap search indexes. Mirrors `SQLiteWikiStore.init(databaseURL:)`.
-    public convenience init(databaseURL: URL) throws {
+    public convenience init(
+        databaseURL: URL, sourceEmbeddingPolicy: SourceEmbeddingExecutionPolicy = .synchronous
+    ) throws {
         try self.init(
             databaseURL: databaseURL,
             schemaV48MigrationHooks: .productionDefault,
             schemaForeignKeyChecker: .productionDefault(),
-            appendDerivedMarkdownHooks: .productionDefault
+            appendDerivedMarkdownHooks: .productionDefault,
+            sourceEmbeddingPolicy: sourceEmbeddingPolicy
         )
     }
 
@@ -270,8 +274,14 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         rendererEventIDGenerator: any RendererEventIDGenerating = UUIDRendererEventIDGenerator(),
         rendererEventClock: any RendererEventClock = WallRendererEventClock(),
         rendererWikiWakePoster: @escaping @Sendable (WikiID) -> Void = { DarwinNotifier.postRendererWikiWake(forWikiID: $0) },
-        foreignKeysEnabled: Bool = true
+        foreignKeysEnabled: Bool = true,
+        sourceEmbeddingPolicy: SourceEmbeddingExecutionPolicy = .synchronous,
+        sourceEmbeddingModelProvider: (@Sendable () -> SourceEmbeddingModel?)? = nil
     ) throws {
+        self.sourceEmbeddingPolicy = sourceEmbeddingPolicy
+        if let sourceEmbeddingModelProvider {
+            embeddingModelProvider = sourceEmbeddingModelProvider
+        }
         self.schemaV48MigrationHooks = schemaV48MigrationHooks
         self.schemaForeignKeyChecker = schemaForeignKeyChecker
         self.appendDerivedMarkdownHooks = appendDerivedMarkdownHooks
@@ -348,6 +358,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     /// pure read-only connection to a WAL DB can fail to create `-shm` when no
     /// writer has set it up).
     public init(readOnlyURL: URL) throws {
+        sourceEmbeddingPolicy = .synchronous
         schemaV48MigrationHooks = .productionDefault
         schemaForeignKeyChecker = .productionDefault()
         appendDerivedMarkdownHooks = .productionDefault
@@ -403,7 +414,8 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     /// The remaining PRAGMAs (`temp_store=MEMORY`, `cache_size=...`) apply
     /// unchanged.
     #if DEBUG
-    public init() throws {
+    public init(sourceEmbeddingPolicy: SourceEmbeddingExecutionPolicy = .synchronous) throws {
+        self.sourceEmbeddingPolicy = sourceEmbeddingPolicy
         schemaV48MigrationHooks = .productionDefault
         schemaForeignKeyChecker = .productionDefault()
         appendDerivedMarkdownHooks = .productionDefault
@@ -9998,7 +10010,15 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     public func searchSimilarSources(query: String, limit: Int, bm25Leg: [SourceSummary]?) throws -> [SourceSummary] {
         let embedderAvailable = EmbeddingService.isAvailable
         let queryBlob = embedderAvailable ? EmbeddingService.embeddingBlob(for: query) : nil
-        return try dbWriter.read { db in
+        return try searchSimilarSources(
+            query: query, queryBlob: queryBlob, limit: limit, bm25Leg: bm25Leg,
+            embedderAvailable: embedderAvailable)
+    }
+
+    func searchSimilarSources(
+        query: String, queryBlob: Data?, limit: Int, bm25Leg: [SourceSummary]?, embedderAvailable: Bool = true
+    ) throws -> [SourceSummary] {
+        try dbWriter.read { db in
             let pool = max(limit * 2, limit)
             // --- BM25 leg (Tantivy) ---
             // Sole lexical leg post-#634. nil/empty → no BM25 results, only the
@@ -10020,7 +10040,10 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                            s.version, s.external_item_key, s.external_item_title, s.display_name, s.role,
                            sc.embedding
                     FROM source_chunks sc
-                    JOIN sources s ON s.id = sc.source_id;
+                    JOIN sources s ON s.id = sc.source_id
+                    \(Self.sourceEmbeddingHeadJoin)
+                    LEFT JOIN source_embedding_state se ON se.source_id = s.id
+                    WHERE se.source_id IS NULL OR \(Self.sourceEmbeddingMatchesSQL(model: Self.storedEmbeddingModelSQL));
                     """)
                 var best: [String: (sim: Float, row: Row)] = [:]
                 best.reserveCapacity(rows.count)
@@ -12998,7 +13021,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         """
 
     /// A matching certificate is authoritative even if a writer left a wake hint.
-    /// Both the recovery scan and commit-time gate use the same comparison.
+    /// Recovery, the commit-time gate, and semantic search use this comparison.
     private static func sourceEmbeddingMatchesSQL(model: String) -> String {
         """
         COALESCE(
@@ -13057,10 +13080,13 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         return true
     }
 
+    /// A specific source can be checked directly, or a batch paged using `after`.
     public func sourceEmbeddingWork(
-        model: SourceEmbeddingModel, kind: SourceEmbeddingWorkKind, limit: Int, after: SourceID? = nil
+        model: SourceEmbeddingModel, kind: SourceEmbeddingWorkKind, limit: Int,
+        after: SourceID? = nil, sourceID: SourceID? = nil
     ) throws -> [SourceID] {
         guard limit > 0 else { return [] }
+        let sourceFilter = sourceID == nil ? "s.id > ?" : "s.id = ?"
         let classification = switch kind {
         case .upgrade:
             """
@@ -13079,11 +13105,11 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                 FROM sources s
                 \(Self.sourceEmbeddingHeadJoin)
                 LEFT JOIN source_embedding_state se ON se.source_id = s.id
-                WHERE s.id > ? AND \(classification)
+                WHERE \(sourceFilter) AND \(classification)
                   AND NOT \(Self.sourceEmbeddingMatchesSQL(model: "?"))
                 ORDER BY s.id
                 LIMIT ?;
-                """, arguments: [after?.rawValue ?? "", model.identifier, limit])
+                """, arguments: [sourceID?.rawValue ?? after?.rawValue ?? "", model.identifier, limit])
                 .map(SourceID.init(rawValue:))
         }
     }
@@ -13253,9 +13279,10 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         return try withPublication { try self.publishSourceEmbedding(snapshot, chunks: chunks) }
     }
 
-    /// Phase 1 callers run this after their outermost commit. The model uses
+    /// Standalone callers run this after their outermost commit. The model uses
     /// the current committed snapshot, which may already be a newer version.
     private func reembedSource(sourceID: SourceID) {
+        guard sourceEmbeddingPolicy == .synchronous else { return }
         do {
             if let reembedInterceptor {
                 reembedInterceptor(sourceID, try processedMarkdownHead(sourceID: sourceID)?.content ?? "")

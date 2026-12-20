@@ -53,8 +53,10 @@ public enum StoreBackend: Sendable {
     case grdb
 
     /// Construct a read/write store at `databaseURL`.
-    public func makeStore(databaseURL: URL) throws -> any WikiStore {
-        try GRDBWikiStore(databaseURL: databaseURL)
+    public func makeStore(
+        databaseURL: URL, sourceEmbeddingPolicy: SourceEmbeddingExecutionPolicy = .synchronous
+    ) throws -> any WikiStore {
+        try GRDBWikiStore(databaseURL: databaseURL, sourceEmbeddingPolicy: sourceEmbeddingPolicy)
     }
 
     /// Construct a read-only store at `readOnlyURL`.

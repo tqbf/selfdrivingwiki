@@ -87,7 +87,7 @@ struct DaemonFusedSearchTests {
             try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
             daemon = WikiDaemon(
                 containerDirectory: container,
-                testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0) })
+                testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0, sourceEmbeddingPolicy: $1) })
             let data = try #require(daemon.testFixtureCreateWiki(name: wikiName))
             wikiID = try JSONDecoder().decode(WikiDescriptor.self, from: data).id
             exporter = WikiDaemonExporter(daemon: daemon)

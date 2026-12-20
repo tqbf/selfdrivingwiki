@@ -5,30 +5,42 @@ import WikiFSCore
 
 // pattern: Imperative Shell
 
-/// Coordinates activation upgrades and readiness recovery on one serial
-/// inference queue. The lock protects admissions and job bookkeeping.
+/// Owns activation progress and store admission. Source jobs and model
+/// readiness belong to the scheduler. Both use the same inference queue.
 // swiftlint:disable:next unchecked_sendable
 final class DaemonSearchUpgradeRunner: @unchecked Sendable {
     private static let sourceBatch = 32
     private static let retirementPoll: Duration = .milliseconds(25)
 
-    /// A successful check admits a write. Retirement closes admission and
-    /// the job drain waits for writes already admitted. All state is guarded
-    /// by `lock`, which is what makes the unchecked conformance safe.
+    /// Each source gets one entry until the actor receives this batch. The
+    /// stream carries only a wake signal, so repeated writes do not queue tasks.
     // swiftlint:disable:next unchecked_sendable
-    private final class Fence: @unchecked Sendable {
+    private final class WakeInbox: @unchecked Sendable {
+        let signals = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         private let lock = NSLock()
-        private var retired = false
+        private var order: [SourceID] = []
+        private var seen: Set<SourceID> = []
+        private var needsScan = false
 
-        var isRetired: Bool { lock.withLock { retired } }
-
-        func retire() {
-            lock.withLock { retired = true }
+        func signal(_ sourceID: SourceID?) {
+            lock.withLock {
+                if let sourceID {
+                    if seen.insert(sourceID).inserted { order.append(sourceID) }
+                } else {
+                    needsScan = true
+                }
+                signals.continuation.yield(())
+            }
         }
 
-        func publish<Result>(_ body: () throws -> Result) rethrows -> Result? {
-            guard !isRetired else { return nil }
-            return try body()
+        func take() -> (sources: [SourceID], scan: Bool) {
+            lock.withLock {
+                let result = (order, needsScan)
+                order.removeAll()
+                seen.removeAll()
+                needsScan = false
+                return result
+            }
         }
     }
 
@@ -50,12 +62,19 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
 
     private struct Admission: Sendable {
         let store: GRDBWikiStore
-        let fence = Fence()
+        let fence: DaemonEmbeddingFence
+        let bus: WikiEventBus?
+        let subscription: SubscriptionToken?
+        let inbox: WakeInbox
+        let registration: Task<Void, Never>
+        let observer: Task<Void, Never>
         var activation: StartReply?
-        var recoveryRunning = false
-        var recoveryCursor: SourceID?
-        var recoveryModelID: String?
-        var readinessComplete = false
+
+        func closeNotifications() {
+            if let subscription { bus?.unsubscribe(subscription) }
+            inbox.signals.continuation.finish()
+            observer.cancel()
+        }
     }
 
     private struct Job: Sendable {
@@ -63,17 +82,13 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
         let task: Task<Void, Never>
     }
 
-    private let executor = DispatchQueue(label: "wikid.embedding-inference", qos: .utility)
+    private let executor: DaemonEmbeddingExecutor
+    let sourceScheduler: SourceEmbeddingScheduler
     private let lock = NSLock()
     private let retirementDeadline: Duration
-    private let recoveryInterval: Duration
     private let currentModel: @Sendable () -> SourceEmbeddingModel?
     private var admissions: [WikiID: Admission] = [:]
     private var jobs: [UUID: Job] = [:]
-    private var retiredStores: [WikiID: [ObjectIdentifier: GRDBWikiStore]] = [:]
-    private var readiness: Task<Void, Never>?
-    private var configure: (@Sendable () async -> Void)?
-    private var configuration: Task<Void, Never>?
     private var stopped = false
 
     init(
@@ -82,14 +97,23 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
         currentModel: @escaping @Sendable () -> SourceEmbeddingModel? = { SourceEmbeddingModel.current() }
     ) {
         self.retirementDeadline = retirementDeadline
-        self.recoveryInterval = recoveryInterval
         self.currentModel = currentModel
+        let executor = DaemonEmbeddingExecutor()
+        self.executor = executor
+        sourceScheduler = SourceEmbeddingScheduler(
+            executor: executor, currentModel: currentModel,
+            policy: .init(recoveryInterval: recoveryInterval))
     }
 
     deinit {
-        readiness?.cancel()
-        configuration?.cancel()
+        for admission in admissions.values {
+            admission.fence.retire()
+            admission.store.retireSourceEmbeddingJobs()
+            admission.closeNotifications()
+        }
         for job in jobs.values { job.task.cancel() }
+        let scheduler = sourceScheduler
+        Task { await scheduler.shutdown() }
     }
 
     func register(
@@ -99,23 +123,33 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
     ) {
         lock.withLock {
             guard !stopped, admissions[wikiID] == nil else { return }
-            admissions[wikiID] = Admission(store: store)
-            self.configure = configure
-            if let model = currentModel() {
-                scheduleRecoveryLocked(wikiID: wikiID, model: model)
+            let fence = DaemonEmbeddingFence()
+            let inbox = WakeInbox()
+            let scheduler = sourceScheduler
+            let bus = store.eventBus
+            // Cache admission has already installed the bus. Capture subsequent
+            // commits while the actor prepares its initial scan.
+            let subscription = bus?.subscribe(nil) { event in
+                guard event.kind == .source || event.kind == nil else { return }
+                inbox.signal(event.kind == .source ? SourceID(rawValue: event.id) : nil)
             }
-            if readiness == nil {
-                readiness = Task.detached(priority: .utility) { [weak self, recoveryInterval] in
-                    while !Task.isCancelled {
-                        guard await self?.reconcileReadyWikis() != nil else { return }
-                        do {
-                            try await Task.sleep(for: recoveryInterval)
-                        } catch {
-                            return
-                        }
+            let registration = Task(priority: .utility) {
+                await scheduler.register(wikiID: wikiID, store: store, fence: fence, configure: configure)
+            }
+            let observer = Task(priority: .utility) {
+                await registration.value
+                for await _ in inbox.signals.stream {
+                    guard !Task.isCancelled, !fence.isRetired else { return }
+                    let wake = inbox.take()
+                    if !wake.sources.isEmpty {
+                        await scheduler.wake(wikiID: wikiID, fence: fence, sourceIDs: wake.sources)
                     }
+                    if wake.scan { await scheduler.wake(wikiID: wikiID, fence: fence) }
                 }
             }
+            admissions[wikiID] = Admission(
+                store: store, fence: fence, bus: bus, subscription: subscription,
+                inbox: inbox, registration: registration, observer: observer)
         }
     }
 
@@ -133,7 +167,9 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
             admissions[wikiID] = admission
             let token = UUID()
             let fence = admission.fence
+            let registration = admission.registration
             let task = Task.detached(priority: .utility) { [self] in
+                await registration.value
                 await runActivation(
                     wikiID: wikiID, store: store, fence: fence,
                     reply: activation, deliver: deliver)
@@ -153,10 +189,10 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
 
     func retire(wikiID: WikiID) {
         lock.withLock {
+            for job in jobs.values where job.wikiID == wikiID { job.task.cancel() }
             if let admission = admissions.removeValue(forKey: wikiID) {
                 retireLocked(admission, wikiID: wikiID)
             }
-            for job in jobs.values where job.wikiID == wikiID { job.task.cancel() }
         }
     }
 
@@ -164,22 +200,18 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
         admission.fence.retire()
         let store = admission.store
         store.retireSourceEmbeddingJobs()
-        guard store.hasActiveSourceEmbeddingJobs else { return }
-        let identity = ObjectIdentifier(store)
-        retiredStores[wikiID, default: [:]][identity] = store
-        Task.detached(priority: .utility) { [weak self, weak store] in
-            while store?.hasActiveSourceEmbeddingJobs == true {
-                do {
-                    try await Task.sleep(for: Self.retirementPoll)
-                } catch {
-                    return
-                }
-            }
-            guard let self else { return }
-            lock.withLock {
-                retiredStores[wikiID]?.removeValue(forKey: identity)
-                if retiredStores[wikiID]?.isEmpty == true { retiredStores[wikiID] = nil }
-            }
+        admission.closeNotifications()
+        let scheduler = sourceScheduler
+        let fence = admission.fence
+        let cleanup = Task(priority: .utility) {
+            await scheduler.retire(wikiID: wikiID, fence: fence)
+            await scheduler.drain(wikiID: wikiID)
+        }
+        // Fence retirement synchronizes with short scans and publications. An
+        // admitted source call can still own the connection until inference
+        // exits, so include its drain in the daemon's existing delete barrier.
+        if fence.hasActiveAccess || store.hasActiveSourceEmbeddingJobs {
+            trackJobLocked(cleanup, wikiID: wikiID, token: UUID())
         }
     }
 
@@ -188,9 +220,7 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
     }
 
     func hasJobs(wikiID: WikiID) -> Bool {
-        lock.withLock {
-            retiredStores[wikiID] != nil || jobs.values.contains { $0.wikiID == wikiID }
-        }
+        lock.withLock { jobs.values.contains { $0.wikiID == wikiID } }
     }
 
     func waitForRetirement(wikiID: WikiID) async -> Bool {
@@ -223,72 +253,12 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
     func shutdown() {
         lock.withLock {
             stopped = true
-            readiness?.cancel()
-            configuration?.cancel()
+            for job in jobs.values { job.task.cancel() }
             for (wikiID, admission) in admissions { retireLocked(admission, wikiID: wikiID) }
             admissions.removeAll()
-            for job in jobs.values { job.task.cancel() }
         }
-    }
-
-    private func readyModel() async -> SourceEmbeddingModel? {
-        if let model = currentModel() { return model }
-        let task = lock.withLock { () -> Task<Void, Never>? in
-            if let configuration { return configuration }
-            guard !stopped, let configure else { return nil }
-            let task = Task.detached(priority: .utility) { [weak self] in
-                await configure()
-                guard let self else { return }
-                lock.withLock { configuration = nil }
-            }
-            configuration = task
-            return task
-        }
-        await task?.value
-        return currentModel()
-    }
-
-    private func reconcileReadyWikis() async {
-        guard let model = await readyModel(), !Task.isCancelled else { return }
-        reconcileWithModel(model)
-    }
-
-    private func scheduleRecoveryLocked(wikiID: WikiID, model: SourceEmbeddingModel) {
-        guard var admission = admissions[wikiID], !admission.recoveryRunning else { return }
-        admission.recoveryRunning = true
-        if admission.recoveryModelID != model.identifier {
-            admission.recoveryModelID = model.identifier
-            admission.recoveryCursor = nil
-            admission.readinessComplete = false
-        }
-        admissions[wikiID] = admission
-
-        let token = UUID()
-        let fence = admission.fence
-        let store = admission.store
-        let cursor = admission.recoveryCursor
-        let kind: SourceEmbeddingWorkKind = admission.readinessComplete ? .recovery : .readiness
-        let task = Task.detached(priority: .utility) { [self] in
-            let result = await recoverSources(
-                wikiID: wikiID, store: store, model: model, fence: fence, kind: kind, cursor: cursor)
-            lock.withLock {
-                guard admissions[wikiID]?.fence === fence else { return }
-                admissions[wikiID]?.recoveryRunning = false
-                switch result {
-                case .next(let nextCursor):
-                    admissions[wikiID]?.recoveryCursor = nextCursor
-                    if nextCursor == nil { admissions[wikiID]?.readinessComplete = true }
-                case .retry:
-                    break
-                case .modelMismatch:
-                    admissions[wikiID]?.recoveryCursor = nil
-                    if let current = currentModel(), current.identifier != model.identifier {
-                        scheduleRecoveryLocked(wikiID: wikiID, model: current)
-                    }
-                }
-            }
-        }
-        trackJobLocked(task, wikiID: wikiID, token: token)
+        let scheduler = sourceScheduler
+        Task { await scheduler.shutdown() }
     }
 
     private func trackJobLocked(
@@ -306,43 +276,6 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
         }
     }
 
-    private enum RecoveryResult {
-        case next(SourceID?)
-        case retry
-        case modelMismatch
-    }
-
-    private func recoverSources(
-        wikiID: WikiID,
-        store: GRDBWikiStore,
-        model: SourceEmbeddingModel,
-        fence: Fence,
-        kind: SourceEmbeddingWorkKind,
-        cursor: SourceID?
-    ) async -> RecoveryResult {
-        do {
-            guard currentModel()?.identifier == model.identifier else { return .modelMismatch }
-            guard !Task.isCancelled,
-                  try fence.publish({ try store.reconcileEmbeddingModel(model.identifier) }) != nil
-            else { return .next(nil) }
-            let sourceIDs = try store.sourceEmbeddingWork(
-                model: model, kind: kind, limit: Self.sourceBatch, after: cursor)
-            if !sourceIDs.isEmpty {
-                DebugLog.store("wikid source embedding recovery \(wikiID.rawValue): visiting \(sourceIDs.count) pending sources")
-            }
-            for id in sourceIDs {
-                guard !Task.isCancelled else { return .next(nil) }
-                if await embedSource(id, model: model, store: store, fence: fence) == .modelMismatch {
-                    return .modelMismatch
-                }
-            }
-            return .next(sourceIDs.count == Self.sourceBatch ? sourceIDs.last : nil)
-        } catch {
-            DebugLog.store("wikid source embedding recovery \(wikiID.rawValue) failed: \(error)")
-            return .retry
-        }
-    }
-
     private struct Work: Sendable {
         let pages: [(id: PageID, text: String)]
         let sources: [SourceID]
@@ -350,33 +283,33 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
         var total: Int { pages.count + sources.count + chats.count }
     }
 
-    private func collectWork(store: GRDBWikiStore, model: SourceEmbeddingModel, fence: Fence) throws -> Work {
-        guard currentModel()?.identifier == model.identifier,
-              try fence.publish({ try store.reconcileEmbeddingModel(model.identifier) }) != nil else {
-            throw CancellationError()
-        }
+    private func collectWork(store: GRDBWikiStore, model: SourceEmbeddingModel, fence: DaemonEmbeddingFence) throws -> Work {
+        guard currentModel()?.identifier == model.identifier else { throw CancellationError() }
         var sources: [SourceID] = []
         while !Task.isCancelled {
-            let batch = try store.sourceEmbeddingWork(
-                model: model, kind: .upgrade, limit: Self.sourceBatch, after: sources.last)
+            guard let batch = try fence.publish({
+                try store.sourceEmbeddingWork(
+                    model: model, kind: .upgrade, limit: Self.sourceBatch, after: sources.last)
+            }) else { throw CancellationError() }
             sources.append(contentsOf: batch)
             if batch.count < Self.sourceBatch { break }
         }
         try Task.checkCancellation()
-        return Work(
-            pages: store.missingPageEmbeddingWork(),
-            sources: sources,
-            chats: store.missingChatEmbeddingWork())
+        guard let work = fence.publish({
+            Work(pages: store.missingPageEmbeddingWork(),
+                 sources: sources, chats: store.missingChatEmbeddingWork())
+        }) else { throw CancellationError() }
+        return work
     }
 
     private func runActivation(
         wikiID: WikiID,
         store: GRDBWikiStore,
-        fence: Fence,
+        fence: DaemonEmbeddingFence,
         reply: StartReply,
         deliver: @escaping @Sendable (DaemonSearchUpgradeEvent) -> Void
     ) async {
-        guard let model = await readyModel(), !Task.isCancelled else {
+        guard let model = await sourceScheduler.readyModel(wikiID: wikiID, fence: fence), !Task.isCancelled else {
             await reply.send(DaemonSearchUpgradeStartReply(outcome: .embedderUnavailable, total: 0))
             return
         }
@@ -389,7 +322,6 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
             return
         }
         guard work.total > 0 else {
-            reconcileWithModel(model)
             await reply.send(DaemonSearchUpgradeStartReply(outcome: .notNeeded, total: 0))
             return
         }
@@ -410,7 +342,7 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
             emit(phase)
             for (id, text) in items {
                 guard !Task.isCancelled else { return }
-                await offload {
+                await executor.run {
                     guard !fence.isRetired,
                           let chunks = model.embedChunks(for: text, shouldCancel: { fence.isRetired }),
                           !chunks.isEmpty, self.currentModel()?.identifier == model.identifier else { return }
@@ -434,7 +366,7 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
             emit(.sources)
             for id in work.sources {
                 guard !Task.isCancelled else { break }
-                let outcome = await embedSource(id, model: model, store: store, fence: fence, upgrade: true)
+                let outcome = await sourceScheduler.runUpgradeSource(wikiID: wikiID, sourceID: id, fence: fence)
                 if outcome == .modelMismatch {
                     modelMismatch = true
                     break
@@ -451,63 +383,6 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
         }
 
         emit(.chats, state: Task.isCancelled || modelMismatch ? .failed : .complete)
-        if !Task.isCancelled, let currentModel = currentModel() {
-            reconcileWithModel(currentModel)
-        }
-    }
-
-    private func reconcileWithModel(_ model: SourceEmbeddingModel) {
-        lock.withLock {
-            for wikiID in Array(admissions.keys) {
-                scheduleRecoveryLocked(wikiID: wikiID, model: model)
-            }
-        }
-    }
-
-    private func embedSource(
-        _ id: SourceID,
-        model: SourceEmbeddingModel,
-        store: GRDBWikiStore,
-        fence: Fence,
-        upgrade: Bool = false
-    ) async -> SourceEmbeddingPublication? {
-        let outcome: SourceEmbeddingPublication? = await offload {
-            guard self.currentModel()?.identifier == model.identifier else { return .modelMismatch }
-            do {
-                let result = try store.reembedSourceIfNeeded(
-                    sourceID: id, model: model,
-                    shouldCancel: { fence.isRetired },
-                    withPublication: { publish in
-                        guard self.currentModel()?.identifier == model.identifier else { return .modelMismatch }
-                        return try fence.publish(publish)
-                    })
-                if upgrade && result == .superseded {
-                    _ = try fence.publish {
-                        try store.markSourceUpgradeVisited(sourceID: id, model: model)
-                    }
-                }
-                return result
-            } catch {
-                DebugLog.store("wikid source embedding for \(id.rawValue) failed: \(error)")
-                return nil
-            }
-        }
-        if outcome == .modelMismatch, let current = await readyModel(), !Task.isCancelled {
-            do {
-                _ = try fence.publish { try store.reconcileEmbeddingModel(current.identifier) }
-            } catch {
-                DebugLog.store("wikid: embedding model reconciliation failed: \(error)")
-            }
-        }
-        return outcome
-    }
-
-    private func offload<Result: Sendable>(
-        _ operation: @escaping @Sendable () -> Result
-    ) async -> Result {
-        await withCheckedContinuation { continuation in
-            executor.async { continuation.resume(returning: operation()) }
-        }
     }
 }
 #endif

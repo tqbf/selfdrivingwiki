@@ -455,8 +455,12 @@ extension RemoteWikiStore {
         technique: String?
     ) async throws -> SourceMarkdownVersion {
         _ = try await ensureSession()
-        let handle = try await stageUpload(Data(content.utf8))
+        let bytes = Data(content.utf8)
+        let stagingStarted = ContinuousClock.now
+        let handle = try await stageUpload(bytes)
+        let stagingElapsed = stagingStarted.duration(to: .now)
         let stamp = try await mutationStamp()
+        let replyStarted = ContinuousClock.now
         let result = try await sendStore(
             .appendProcessedMarkdown,
             payload: JSONEncoder().encode(DaemonAppendProcessedMarkdownRequest(
@@ -470,6 +474,9 @@ extension RemoteWikiStore {
             DaemonAppendProcessedMarkdownReply.self, result,
             "appendProcessedMarkdown")
         try Self.requireCommittedOutcome(reply.outcome, "appendProcessedMarkdown")
+        DebugLog.store(
+            "Source append wiki=\(wikiID.rawValue) source=\(sourceID.rawValue) bytes=\(bytes.count)"
+            + " staging=\(stagingElapsed) reply=\(replyStarted.duration(to: .now))")
         return markdownVersionFromHeader(reply.version, content: content)
     }
 
