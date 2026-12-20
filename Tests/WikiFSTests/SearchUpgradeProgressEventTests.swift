@@ -1,5 +1,7 @@
 #if os(macOS)
+import Dispatch
 import Foundation
+import Synchronization
 import Testing
 import WikiDaemonContract
 import WikiFSCore
@@ -55,6 +57,14 @@ struct SearchUpgradeProgressEventTests {
         floats.withUnsafeBytes { Data($0) }
     }
 
+    private static func fixtureModel(beforeChunk: @escaping @Sendable () -> Void = {}) -> SourceEmbeddingModel {
+        let embedder = KeywordEmbedder()
+        return SourceEmbeddingModel(identifier: KeywordEmbedder.identifier) { text in
+            beforeChunk()
+            return embedder.vector(for: text)?.withUnsafeBytes { Data($0) }
+        }
+    }
+
     // MARK: - Fixture
 
     private final class Fixture {
@@ -66,13 +76,14 @@ struct SearchUpgradeProgressEventTests {
         let sink: RecordingSink
         let sinkID: UUID
 
-        init() throws {
+        init(model: SourceEmbeddingModel? = nil) throws {
             container = FileManager.default.temporaryDirectory
                 .appendingPathComponent("upgrade-events-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
             daemon = WikiDaemon(
                 containerDirectory: container,
-                testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0) })
+                testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0) },
+                testEmbeddingModel: { model })
             let data = try #require(daemon.testFixtureCreateWiki(name: "Upgrade Events"))
             wikiID = try JSONDecoder().decode(WikiDescriptor.self, from: data).id
             exporter = WikiDaemonExporter(daemon: daemon)
@@ -95,6 +106,7 @@ struct SearchUpgradeProgressEventTests {
         }
 
         func shutdown() {
+            daemon.searchUpgradeRunner.shutdown()
             daemon.unregisterEventSink(id: sinkID)
             try? FileManager.default.removeItem(at: container)
         }
@@ -157,15 +169,7 @@ struct SearchUpgradeProgressEventTests {
 
     @Test("a started run reports progress events and one terminal complete; the chunks land daemon-side")
     func startedRunEmitsProgressAndCompletes() async throws {
-        // Claim the cross-suite embedder seam BEFORE installing — the
-        // embedder is a process global shared with other suites.
-        let seam = await EmbedderSeamGate.shared.acquire()
-        EmbeddingService.installTestEmbedder(KeywordEmbedder())
-        defer {
-            EmbeddingService.resetTestEmbedder()
-            Task { await EmbedderSeamGate.shared.release(seam) }
-        }
-        let fixture = try Fixture()
+        let fixture = try Fixture(model: Self.fixtureModel())
         defer { fixture.shutdown() }
 
         try await seedPagesWithoutEmbeddings(
@@ -224,16 +228,21 @@ struct SearchUpgradeProgressEventTests {
 
     @Test("re-triggering a running run reports started again and does not double-run")
     func reTriggerIsSingleFlight() async throws {
-        // Claim the cross-suite embedder seam BEFORE installing — the
-        // embedder is a process global shared with other suites.
-        let seam = await EmbedderSeamGate.shared.acquire()
-        EmbeddingService.installTestEmbedder(KeywordEmbedder())
-        defer {
-            EmbeddingService.resetTestEmbedder()
-            Task { await EmbedderSeamGate.shared.release(seam) }
+        let release = DispatchSemaphore(value: 0)
+        let firstChunk = Mutex(true)
+        let model = Self.fixtureModel {
+            if firstChunk.withLock({ pending in
+                let wasPending = pending
+                pending = false
+                return wasPending
+            }) {
+                // The runner invokes the fixture on its dedicated serial queue.
+                _ = release.wait(timeout: .now() + .seconds(10))
+            }
         }
-        let fixture = try Fixture()
+        let fixture = try Fixture(model: model)
         defer { fixture.shutdown() }
+        defer { release.signal() }
 
         try await seedPagesWithoutEmbeddings(
             fixture, titles: ["Alpha Harbor", "Beta Harbor"])
@@ -243,6 +252,7 @@ struct SearchUpgradeProgressEventTests {
         let second = try await fixture.store.startSearchUpgrade()
         #expect(second == .started)
 
+        release.signal()
         let events = await awaitTerminalEvent(fixture)
         #expect(events.contains { $0.state == .complete })
         // Exactly ONE run's worth of completes.
@@ -251,13 +261,6 @@ struct SearchUpgradeProgressEventTests {
 
     @Test("no embedder: the start answers embedderUnavailable and emits no events")
     func missingEmbedderIsTypedNoOp() async throws {
-        // DELIBERATELY no test embedder installed — the fixture daemon has
-        // no model (standard suites run model-less). CLAIM the seam while
-        // asserting the absence: a parallel suite installing its own
-        // embedder mid-test would otherwise flip this run's outcome.
-        let seam = await EmbedderSeamGate.shared.acquire()
-        EmbeddingService.resetTestEmbedder()
-        defer { Task { await EmbedderSeamGate.shared.release(seam) } }
         let fixture = try Fixture()
         defer { fixture.shutdown() }
 
@@ -272,30 +275,23 @@ struct SearchUpgradeProgressEventTests {
 
     @Test("nothing missing: the start answers notNeeded and emits no events")
     func nothingMissingIsTypedNoOp() async throws {
-        // Claim the cross-suite embedder seam BEFORE installing — the
-        // embedder is a process global shared with other suites.
-        let seam = await EmbedderSeamGate.shared.acquire()
-        EmbeddingService.installTestEmbedder(KeywordEmbedder())
-        defer {
-            EmbeddingService.resetTestEmbedder()
-            Task { await EmbedderSeamGate.shared.release(seam) }
-        }
-        let fixture = try Fixture()
+        let fixture = try Fixture(model: Self.fixtureModel())
         defer { fixture.shutdown() }
 
         // Cover EVERY missing item (the fixture wiki seeds a Home page too),
         // so the daemon's scan finds nothing — the typed no-op path.
-        let daemonStore = try await fixture.daemon.testStore(wikiID: fixture.wikiID)
-        for (id, text) in try await daemonStore.missingPageEmbeddingWork() {
-            try await daemonStore.storePageChunks(
+        let daemonStore = try fixture.daemon.resolvePreparedStore(wikiID: fixture.wikiID)
+        try daemonStore.reconcileEmbeddingModel(KeywordEmbedder.identifier)
+        for (id, text) in daemonStore.missingPageEmbeddingWork() {
+            try daemonStore.storePageChunks(
                 id: id, chunks: [blob(KeywordEmbedder().vector(for: text) ?? [])])
         }
-        for (id, text) in try await daemonStore.missingSourceEmbeddingWork() {
-            try await daemonStore.storeSourceChunks(
+        for (id, text) in daemonStore.missingSourceEmbeddingWork() {
+            try daemonStore.storeSourceChunks(
                 id: id, chunks: [blob(KeywordEmbedder().vector(for: text) ?? [])])
         }
-        for (id, text) in try await daemonStore.missingChatEmbeddingWork() {
-            try await daemonStore.storeChatChunks(
+        for (id, text) in daemonStore.missingChatEmbeddingWork() {
+            try daemonStore.storeChatChunks(
                 id: id, chunks: [blob(KeywordEmbedder().vector(for: text) ?? [])])
         }
 
