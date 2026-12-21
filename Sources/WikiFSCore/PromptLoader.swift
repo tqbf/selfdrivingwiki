@@ -1,65 +1,88 @@
 import Foundation
+import WikiFSTypes
 
-/// Loads prompt markdown files bundled as SwiftPM resources.
-///
-/// The prompts live as `.md` files in `Sources/WikiFSCore/Resources/Prompts/`
-/// and are declared in `Package.swift` via `.copy("Resources/Prompts")`.
-/// At build time SwiftPM bundles them into the module's resource bundle,
-/// accessible via `Bundle.module`. This type provides the same `static let`
-/// API surface as the former code-generated `GeneratedPrompts` enum, but each
-/// constant is loaded from the bundle at access time.
-///
-/// To edit a prompt, modify the `.md` file in
-/// `Sources/WikiFSCore/Resources/Prompts/` (or the canonical source in
-/// `prompts/` and run `make prompts` to sync).
+/// Loads prompt markdown from `Resources/Prompts`. Edit the canonical files in
+/// `prompts/` and run `make prompts` to sync the SwiftPM resources.
 enum GeneratedPrompts {
-    /// Loads a prompt's verbatim bytes from the bundled resources.
-    /// Fatal if the file is missing (build-time wiring bug).
-    ///
-    /// Tries `Bundle.main` first (which resolves to `Contents/Resources/` in
-    /// the .app/.appex context — build.sh copies the Prompts/ directory there),
-    /// then falls back to `Bundle.module` (the SwiftPM module resource bundle,
-    /// which works in the `.build` dev context). This dual-path approach is
-    /// needed because codesign rejects the .bundle at the .appex root, so the
-    /// SwiftPM-generated `Bundle.module` accessor can't find its bundle in a
-    /// signed .appex.
+    private static let cache = Cache()
+
     private static func load(_ name: String) -> String {
-        let url = Bundle.main.url(forResource: name, withExtension: "md", subdirectory: "Prompts")
-            ?? Bundle.main.url(forResource: name, withExtension: "md")
-            ?? Bundle.module.url(forResource: name, withExtension: "md", subdirectory: "Prompts")
-            ?? Bundle.module.url(forResource: name, withExtension: "md")
-        guard let url else {
-            fatalError("GeneratedPrompts: cannot find '\(name).md' in Bundle.main or Bundle.module — check Package.swift resources declaration and build.sh")
-        }
-        do {
-            return try String(contentsOf: url, encoding: .utf8)
-        } catch {
-            fatalError("GeneratedPrompts: cannot load '\(name).md' from \(url) — \(error)")
+        cache.load(name, in: .main, fallbackBundle: swiftPMResourceBundle)
+    }
+
+    // Do not call Bundle.module: SwiftPM's generated accessor traps if the
+    // bundle itself is absent. Signed products embed it in Contents/Resources;
+    // SwiftPM command-line products keep it beside the executable or test bundle.
+    private static var swiftPMResourceBundle: Bundle? {
+        let bundleName = "WikiFS_WikiFSCore.bundle"
+        let main = Bundle.main
+        // SwiftPM tests can load this code from an XCTest bundle while the
+        // main bundle belongs to the test runner.
+        let codeBundle = Bundle(for: BundleAnchor.self)
+        let directories = [main.resourceURL, main.bundleURL,
+                           codeBundle.resourceURL, codeBundle.bundleURL,
+                           codeBundle.bundleURL.deletingLastPathComponent(),
+                           main.executableURL?.deletingLastPathComponent(),
+                           main.bundleURL.deletingLastPathComponent()]
+        return directories.lazy.compactMap { directory in
+            directory.flatMap { Bundle(url: $0.appendingPathComponent(bundleName)) }
+        }.first
+    }
+
+    private final class BundleAnchor {}
+
+    struct Cache: Sendable {
+        private let contents = PortableLock(initialState: [String: String]())
+
+        /// Cache only real prompt text. Retry lookup and reading after failures.
+        func load(_ name: String, in bundle: Bundle, fallbackBundle: @autoclosure () -> Bundle? = nil) -> String {
+            contents.withLock { cached in
+                if let content = cached[name] { return content }
+
+                func promptURL(in bundle: Bundle) -> URL? {
+                    bundle.url(forResource: name, withExtension: "md", subdirectory: "Prompts")
+                        ?? bundle.url(forResource: name, withExtension: "md")
+                }
+
+                let fallback = "[Prompt unavailable: \(name).md]"
+                guard let url = promptURL(in: bundle) ?? fallbackBundle().flatMap({ promptURL(in: $0) }) else {
+                    DebugLog.config("ERROR: GeneratedPrompts cannot find '\(name).md' from \(bundle.bundleURL.path); using placeholder. Check Package.swift resources and build.sh.")
+                    return fallback
+                }
+                do {
+                    let content = try String(contentsOf: url, encoding: .utf8)
+                    cached[name] = content
+                    return content
+                } catch {
+                    DebugLog.config("ERROR: GeneratedPrompts cannot load '\(name).md' from \(url); using placeholder. \(error)")
+                    return fallback
+                }
+            }
         }
     }
 
-    static let systemPromptDefault = load("system-prompt-default")
-    static let wikiIndexDefault = load("wiki-index-default")
-    static let ingestWriteRule = load("ingest-write-rule")
-    static let footnoteConclusionsRule = load("footnote-conclusions-rule")
-    static let answerCitationRule = load("answer-citation-rule")
-    static let digesterPrompt = load("digester-prompt")
-    static let extractionSystem = load("extraction-system")
-    static let extractionInstruction = load("extraction-instruction")
-    static let sourceReaderDescription = load("source-reader-description")
-    static let dontRediscoverLeaf = load("dont-rediscover-leaf")
-    static let wikiTreeRender = load("wiki-tree-render")
-    static let ingestSingleTask = load("ingest-single-task")
-    static let ingestCuratorTask = load("ingest-curator-task")
-    static let queryTask = load("query-task")
-    static let chat = load("chat")
-    static let lintTask = load("lint-task")
-    static let lintPageTask = load("lint-page-task")
-    static let ingestPlanner = load("ingest-planner")
-    static let ingestExecutor = load("ingest-executor")
-    static let ingestFinalizer = load("ingest-finalizer")
-    static let chatTitleTask = load("chat-title-task")
-    static let transcriptCleanup = load("transcript-cleanup")
+    static var systemPromptDefault: String { load("system-prompt-default") }
+    static var wikiIndexDefault: String { load("wiki-index-default") }
+    static var ingestWriteRule: String { load("ingest-write-rule") }
+    static var footnoteConclusionsRule: String { load("footnote-conclusions-rule") }
+    static var answerCitationRule: String { load("answer-citation-rule") }
+    static var digesterPrompt: String { load("digester-prompt") }
+    static var extractionSystem: String { load("extraction-system") }
+    static var extractionInstruction: String { load("extraction-instruction") }
+    static var sourceReaderDescription: String { load("source-reader-description") }
+    static var dontRediscoverLeaf: String { load("dont-rediscover-leaf") }
+    static var wikiTreeRender: String { load("wiki-tree-render") }
+    static var ingestSingleTask: String { load("ingest-single-task") }
+    static var ingestCuratorTask: String { load("ingest-curator-task") }
+    static var queryTask: String { load("query-task") }
+    static var chat: String { load("chat") }
+    static var lintTask: String { load("lint-task") }
+    static var lintPageTask: String { load("lint-page-task") }
+    static var ingestPlanner: String { load("ingest-planner") }
+    static var ingestExecutor: String { load("ingest-executor") }
+    static var ingestFinalizer: String { load("ingest-finalizer") }
+    static var chatTitleTask: String { load("chat-title-task") }
+    static var transcriptCleanup: String { load("transcript-cleanup") }
 }
 
 /// Public prompt text for callers outside WikiFSCore (the daemon's
@@ -67,9 +90,9 @@ enum GeneratedPrompts {
 public enum PublicPrompts {
     /// System prompt for the one-shot chat-title generation session
     /// (`prompts/chat-title-task.md`).
-    public static let chatTitleTask = GeneratedPrompts.chatTitleTask
+    public static var chatTitleTask: String { GeneratedPrompts.chatTitleTask }
     /// System prompt for the one-shot transcript-cleanup session
     /// (`prompts/transcript-cleanup.md`, issue #1379). Runs on the
     /// dedicated transcript-cleanup stage after a raw transcript lands.
-    public static let transcriptCleanup = GeneratedPrompts.transcriptCleanup
+    public static var transcriptCleanup: String { GeneratedPrompts.transcriptCleanup }
 }

@@ -25,5 +25,5 @@ public struct SystemPrompt: Equatable, Sendable {
     /// The compiled default body — the ONLY source of truth for the system
     /// prompt. Generated from `prompts/system-prompt.md` by `tools/promptgen`
     /// at build time (`make prompts`).
-    public static let defaultBody: String = GeneratedPrompts.systemPromptDefault
+    public static var defaultBody: String { GeneratedPrompts.systemPromptDefault }
 }

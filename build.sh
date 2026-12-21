@@ -399,7 +399,8 @@ if [ -d "${SPM_BUNDLE_RESOURCES}/Prompts" ]; then
   echo "  ✓ bundled prompt resources into app + extension + wikid XPC service"
 else
   echo "  ⚠ SwiftPM resource bundle not found at ${SPM_RESOURCE_BUNDLE}" >&2
-  echo "    Run 'make prompts' then rebuild. Prompt loading will crash at runtime." >&2
+  echo "    Run 'make prompts' then rebuild." >&2
+  exit 1
 fi
 
 # SwiftPM module bundles — every `Bundle.module` consumer in a packaged binary
@@ -433,6 +434,12 @@ stage_spm_bundles() {
 mkdir -p "${APPEX_CONTENTS}/Resources" "${DAEMON_XPC_CONTENTS}/Resources"
 stage_spm_bundles "${RESOURCES_DIR}"
 stage_spm_bundles "${APPEX_CONTENTS}/Resources"
+APPEX_CORE_BUNDLE="${APPEX_CONTENTS}/Resources/$(basename "${SPM_RESOURCE_BUNDLE}")"
+if [ ! -f "${APPEX_CORE_BUNDLE}/Prompts/system-prompt-default.md" ] &&
+   [ ! -f "${APPEX_CORE_BUNDLE}/Contents/Resources/Prompts/system-prompt-default.md" ]; then
+  echo "Error: File Provider extension is missing the embedded system prompt in ${APPEX_CORE_BUNDLE}" >&2
+  exit 1
+fi
 stage_spm_bundles "${DAEMON_XPC_CONTENTS}/Resources"
 # ...and beside build/wikictl. That copy is a bare executable with no Info.plist
 # and no enclosing bundle, so `Bundle.module` resolves only against the
