@@ -152,6 +152,8 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         onReport?(QueueIngestionReporting.launchMutation(providerID: selectedProvider.id))
         onReport?(QueueIngestionReporting.runningMutation())
 
+        try Task.checkCancellation()
+        let workspaceID = try store.createWorkspace(name: "Ingestion \(queueItemID)", activityID: nil)
         await launcher.run(
             request: .ingest(sources: sources, stateMarkdown: stateMarkdown),
             wikiID: wikiID,
@@ -159,7 +161,7 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
             systemPrompt: SystemPrompt.defaultBody,
             wikictlDirectory: HelpersLocation.wikictlDirectory,
             ingestingSourceIDs: Set(sourceIDs),
-            workspaceID: nil,
+            workspaceID: workspaceID,
             queueItemID: queueItemID,
             queueStore: queueStore,
             onEvent: onTranscript,
@@ -177,8 +179,11 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         // Validate FIRST: an unsuccessful agent end leaves the report at its
         // running phase with the job lifecycle carrying the failure — the
         // report never claims a completion that validate rejected.
-        try validateLauncherResults(results)
-        // #1344: the validated-successful run is the authoritative completion
+        try Self.publishIngestion(in: store, workspaceID: workspaceID) {
+            try validateLauncherResults(results)
+        }
+        DarwinNotifier.postChange()
+        // #1344: successful publication is the authoritative completion
         // fact for the sources this job staged — stamp them Ingested now.
         // Report truth rules are separate: report targets still stay
         // `.submitted` below (per-source completion is never inferred from
@@ -371,6 +376,27 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
                 exitStatus: launcher.exitStatus,
                 turnFailure: launcher.runTurnFailureFact,
                 preflightError: launcher.preflightError)
+        }
+    }
+
+    static func publishIngestion(
+        in store: GRDBWikiStore, workspaceID: WorkspaceID, validate: () throws -> Void
+    ) throws {
+        do {
+            try validate()
+            try Task.checkCancellation()
+            _ = try store.workspaceMerge(workspaceID: workspaceID)
+        } catch {
+            do {
+                try store.abandonWorkspace(id: workspaceID)
+            } catch {
+                DebugLog.ingest("Could not abandon workspace \(workspaceID.rawValue): \(error)")
+            }
+            throw error
+        }
+        // A clean no-op and a conflict both return an empty list. Keep conflicts for resolution.
+        guard try store.workspaceSummary(id: workspaceID)?.status == .merged else {
+            throw WikiStoreError.unexpected("Ingestion workspace \(workspaceID.rawValue) did not merge. Check for conflicts.")
         }
     }
 

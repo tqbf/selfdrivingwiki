@@ -102,15 +102,10 @@ public enum LogIndexCommand {
                 // the three-way-merge base; on first touch it's the snapshot
                 // at staging time, on subsequent touches the workspace keeps
                 // the original base via the UPDATE).
-                let baseVersion: String
-                do {
-                    baseVersion = try await store.getWikiIndex().body
-                } catch {
-                    DebugLog.store("log-index: getWikiIndex failed, using default body — \(error)")
-                    baseVersion = WikiIndex.defaultBody
-                }
+                let workspaceID = try await PageCommand.requireOpenWorkspace(workspace, in: store)
+                let baseVersion = try await store.getWikiIndex().body
                 try await store.setWorkspaceIndexBody(
-                    workspaceID: WorkspaceID(rawValue: workspace), indexBody: body, indexBaseVersion: baseVersion)
+                    workspaceID: workspaceID, indexBody: body, indexBaseVersion: baseVersion)
                 return PageCommand.Result(output: "", didCommit: true)
             }
             try await store.updateWikiIndex(body: body)

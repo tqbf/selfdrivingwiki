@@ -29,6 +29,25 @@ struct AgentRunContextTests {
             stagedSourcePaths: stagedSourcePaths)
     }
 
+    @Test func workspaceRoutingSurvivesScratchChangesAndProviderOverrides() {
+        let scratch = URL(fileURLWithPath: "/cache/wiki/run")
+        let context = AgentRunContext(
+            scratchDirectory: scratch,
+            wikiID: WikiID(rawValue: "wiki"),
+            wikictlDirectory: "/app/Helpers",
+            userPATH: "/usr/bin",
+            workspaceID: WorkspaceID(rawValue: "assigned"))
+        let key = AgentRunContext.EnvironmentKey.workspace
+        for attempt in [context, context.withScratch(scratch.appendingPathComponent("fallback"))] {
+            let environment = attempt.environment(
+                providerEnvironment: [key: "provider"], baseEnvironment: [key: "inherited"])
+            #expect(environment[key] == "assigned")
+        }
+        let unbound = makeContext(scratch: scratch).environment(
+            providerEnvironment: [key: "provider"], baseEnvironment: [key: "inherited"])
+        #expect(unbound[key] == nil)
+    }
+
     // MARK: - PATH assembly
 
     @Test func pathAssemblyIsDeterministicDeduplicatedHelperFirst() {

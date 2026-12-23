@@ -24,12 +24,12 @@ public enum PageCommand {
     }
 
     /// How a page is selected for `get`/`upsert`/`delete`.
-    public enum Selector: Equatable {
+    public enum Selector: Equatable, Sendable {
         case id(PageID)
         case title(String)
     }
 
-    public enum Action: Equatable {
+    public enum Action: Equatable, Sendable {
         case list(json: Bool)
         case get(Selector, json: Bool = false, workspace: String? = nil)
         /// `add` (formerly `upsert`) always carries the body source (read
@@ -227,6 +227,24 @@ public enum PageCommand {
         return "pages/by-title/\(filename)"
     }
 
+    static func requireOpenWorkspace(_ rawValue: String, in store: WikiStore) async throws -> WorkspaceID {
+        let id = WorkspaceID(rawValue: rawValue)
+        guard !rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              try await store.workspaceSummary(id: id)?.status == .open else {
+            throw Failure.message("workspace \(rawValue.debugDescription) is not open in this wiki")
+        }
+        return id
+    }
+
+    private static func effectiveWorkspaceHead(
+        pageID: PageID, refs: [WorkspaceRef], in store: WikiStore
+    ) async throws -> PageVersionID? {
+        if let ref = refs.first(where: { $0.ownerID == pageID }) {
+            return ref.versionID
+        }
+        return try await store.pageHeadVersionID(pageID: pageID)
+    }
+
     // MARK: - get
 
     /// The JSON object emitted by `page get --json`.
@@ -236,63 +254,42 @@ public enum PageCommand {
     }
 
     private static func get(_ selector: Selector, in store: WikiStore, json: Bool = false, workspace: String? = nil) async throws -> Result {
-        // Phase 7: workspace overlay read. When --workspace is set, check
-        // the workspace's staged version FIRST. A created page (staged as
-        // blob_hash) has no `pages` row on main, so `getPage` would throw.
-        // We resolve the selector to an ID — for a created page, the agent
-        // must pass --id (there's no title row on main to resolve).
+        let id: PageID
         if let workspace {
-            // Try to resolve the ID without throwing (created pages may not
-            // resolve via title on main).
-            let id: PageID?
+            let workspaceID = try await requireOpenWorkspace(workspace, in: store)
+            let refs = try await store.workspaceRefs(workspaceID: workspaceID)
+            let ref: WorkspaceRef?
             switch selector {
             case .id(let pageID):
                 id = pageID
-            case .title:
-                do {
+                ref = refs.first { $0.ownerID == pageID }
+            case .title(let title):
+                let staged = refs.first { $0.title == WikiNameRules.sanitized(title) }
+                if let staged {
+                    id = staged.ownerID
+                    ref = staged
+                } else {
                     id = try await resolve(selector, in: store)
-                } catch {
-                    DebugLog.store("page get: title resolve failed — \(error)")
-                    id = nil
+                    ref = refs.first { $0.ownerID == id }
                 }
             }
-            if let id, let stagedBody = try await store.workspacePageBody(workspaceID: WorkspaceID(rawValue: workspace), pageID: id) {
-                var headVersionID: PageVersionID?
-                do {
-                    headVersionID = try await store.workspacePageVersion(workspaceID: WorkspaceID(rawValue: workspace), pageID: id)
-                } catch {
-                    DebugLog.store("page get: workspacePageVersion failed — \(error)")
+            if let ref {
+                guard let body = try await store.workspacePageBody(workspaceID: workspaceID, pageID: id) else {
+                    throw Failure.message("staged page body unavailable: \(id.rawValue)")
                 }
-                if headVersionID == nil {
-                    do {
-                        headVersionID = try await store.pageHeadVersionID(pageID: id)
-                    } catch {
-                        DebugLog.store("page get: pageHeadVersionID failed — \(error)")
-                    }
-                }
-                if json {
-                    let row = PageGetJSON(body_markdown: stagedBody, head_version_id: headVersionID?.rawValue)
-                    let encoder = JSONEncoder()
-                    encoder.outputFormatting = [.sortedKeys]
-                    let data = try encoder.encode(row)
-                    return Result(output: String(decoding: data, as: UTF8.self), didCommit: false)
-                }
-                return Result(
-                    output: stagedBody,
-                    didCommit: false,
-                    stderrOutput: headVersionDiagnostic(headVersionID)
-                )
+                return try formatGet(body: body, headVersionID: ref.versionID, json: json)
             }
-            // Not staged in workspace, or no ID — fall through to main read.
+        } else {
+            id = try await resolve(selector, in: store)
         }
-
-        let id = try await resolve(selector, in: store)
         let page = try await store.getPage(id: id)
         let headVersionID = try await store.pageHeadVersionID(pageID: id)
+        return try formatGet(body: page.bodyMarkdown, headVersionID: headVersionID, json: json)
+    }
 
+    private static func formatGet(body: String, headVersionID: PageVersionID?, json: Bool) throws -> Result {
         if json {
-            // JSON mode: emit body_markdown + head_version_id as one JSON object.
-            let row = PageGetJSON(body_markdown: page.bodyMarkdown, head_version_id: headVersionID?.rawValue)
+            let row = PageGetJSON(body_markdown: body, head_version_id: headVersionID?.rawValue)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             let data = try encoder.encode(row)
@@ -305,7 +302,7 @@ public enum PageCommand {
         // stderr for CAS threading). The process layer writes it; the command
         // layer returns it as data so tests stay side-effect free.
         return Result(
-            output: page.bodyMarkdown,
+            output: body,
             didCommit: false,
             stderrOutput: headVersionDiagnostic(headVersionID)
         )
@@ -346,23 +343,12 @@ public enum PageCommand {
         //    notice instead of a silent pass.
         let notice = try await abortOnInvalidFence(fixed, validator: validator)
 
-        // Expected-state gate (plan phase 4 §4), BEFORE the workspace routing
-        // so a create-only write can never silently stage: `--create-only` and
-        // `--expect-head` state contradictory preconditions, and `--create-only`
-        // has no meaning inside workspace staging (staging resolves page
-        // absence itself). The parser rejects these; re-checked here so no
-        // caller dispatching `.add` directly can combine them either.
+        // Recheck the parser's expectation rules for direct command callers.
         if createOnly, expectHead != nil {
             throw Failure.message(
                 "page add: --create-only and --expect-head are mutually exclusive — "
                 + "--create-only writes a page that must NOT exist, --expect-head "
                 + "writes a page that must. Pick one."
-            )
-        }
-        if createOnly, workspace != nil {
-            throw Failure.message(
-                "page add: --create-only cannot be combined with --workspace — "
-                + "workspace staging resolves page absence itself."
             )
         }
         if createOnly, id != nil {
@@ -377,22 +363,45 @@ public enum PageCommand {
         // resolved the same way — title resolves to an existing page or creates
         // a new one (staged as a created page if it doesn't exist on main).
         if let workspace {
-            let pageID: PageID
+            let workspaceID = try await requireOpenWorkspace(workspace, in: store)
+            let refs = try await store.workspaceRefs(workspaceID: workspaceID)
+            let normalizedTitle = WikiNameRules.sanitized(title)
+            let existingID: PageID?
             if let id {
-                pageID = id
+                existingID = id
+            } else if let staged = refs.first(where: { $0.title == normalizedTitle }) {
+                existingID = staged.ownerID
             } else {
-                // Resolve by title: if the page exists on main, use its ID;
-                // otherwise generate a new ULID (the workspace will stage it
-                // as a created page).
-                if let existingID = try await store.resolveTitleToID(title) {
-                    pageID = existingID
-                } else {
-                    pageID = PageID(rawValue: ULID.generate())
+                existingID = try await store.resolveTitleToID(title)
+            }
+            // These checks use the current store API. The daemon must serialize
+            // the lookup and write to make the expectations atomic.
+            if createOnly, let existingID {
+                let head = try await effectiveWorkspaceHead(pageID: existingID, refs: refs, in: store)
+                throw PageCreateConflictError(pageID: existingID, title: normalizedTitle, actualVersionID: head)
+            }
+            if let expectHead {
+                guard let existingID else {
+                    throw PageExpectedTargetMissingError(pageID: id, expectedHead: expectHead, title: normalizedTitle)
+                }
+                let head = try await effectiveWorkspaceHead(pageID: existingID, refs: refs, in: store)
+                guard head == expectHead else {
+                    throw PageConflictError(pageID: existingID, expectedVersionID: expectHead, actualVersionID: head)
                 }
             }
-            let resultID = try await store.workspaceWritePage(
-                workspaceID: WorkspaceID(rawValue: workspace), pageID: pageID, title: title, body: fixed,
-                author: author, provenance: provenance)
+            let pageID = existingID ?? PageID(rawValue: ULID.generate())
+            let resultID: PageVersionID?
+            if let local = store as? GRDBWikiStore {
+                let expectation: PageWriteExpectation = createOnly ? .expectedAbsence
+                    : expectHead.map { .expectedHead($0) } ?? .unrestricted
+                resultID = try local.stageWorkspacePage(
+                    workspaceID: workspaceID, pageID: pageID, title: title, body: fixed,
+                    author: author, provenance: provenance, expectation: expectation)
+            } else {
+                resultID = try await store.workspaceWritePage(
+                    workspaceID: workspaceID, pageID: pageID, title: title, body: fixed,
+                    author: author, provenance: provenance)
+            }
             // #1228: resultID IS the staged version, so echo it directly —
             // a workspace CAS chain threads exactly like a main-line one.
             return Result(

@@ -9192,8 +9192,32 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         workspaceID: WorkspaceID, pageID: PageID, title: String, body: String,
         author: String? = nil, provenance: [PageVersionSourceInput] = []
     ) throws -> PageVersionID? {
+        try stageWorkspacePage(workspaceID: workspaceID, pageID: pageID, title: title, body: body,
+                               author: author, provenance: provenance, expectation: .unrestricted)
+    }
+
+    /// Check the agent's observed version in the same write as the new workspace ref.
+    public func stageWorkspacePage(
+        workspaceID: WorkspaceID, pageID: PageID, title: String, body: String,
+        author: String?, provenance: [PageVersionSourceInput], expectation: PageWriteExpectation
+    ) throws -> PageVersionID? {
         try mutate(event: { _ in nil }) { db -> PageVersionID? in
             let title = WikiNameRules.sanitized(title)
+            switch expectation {
+            case .unrestricted: break
+            case .expectedAbsence:
+                let staged = try String.fetchOne(db, sql: "SELECT owner_id FROM workspace_refs WHERE workspace_id = ? AND title = ?", arguments: [workspaceID.rawValue, title])
+                if let existing = try staged.map(PageID.init(rawValue:)) ?? self.resolveTitleToIDLocked(title, in: db) {
+                    throw PageCreateConflictError(pageID: existing, title: title,
+                        actualVersionID: try Self.pageHeadVersionIDLocked(pageID: existing, on: db))
+                }
+            case .expectedHead(let expected):
+                let actual = try Self.workspacePageVersionLocked(workspaceID: workspaceID, pageID: pageID, on: db)
+                    ?? Self.pageHeadVersionIDLocked(pageID: pageID, on: db)
+                guard actual == expected else {
+                    throw PageConflictError(pageID: pageID, expectedVersionID: expected, actualVersionID: actual)
+                }
+            }
             let bodyData = Data(body.utf8)
             let hash = portableSHA256( bodyData)
                 .map { String(format: "%02x", $0) }.joined()
@@ -9319,10 +9343,13 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     ) throws {
         try mutate(event: { _ in nil }) { db in
             try db.execute(sql: """
-            UPDATE workspaces SET index_body = ?, index_base_version = ?, updated_at = ?
-            WHERE id = ?;
+            UPDATE workspaces SET index_body = ?, index_base_version = COALESCE(index_base_version, ?), updated_at = ?
+            WHERE id = ? AND status = 'open';
             """, arguments: [indexBody, indexBaseVersion,
                              Date().timeIntervalSince1970, workspaceID.rawValue])
+            guard db.changesCount == 1 else {
+                throw WikiStoreError.unexpected("Workspace \(workspaceID) is not open")
+            }
         }
     }
 
@@ -9424,7 +9451,9 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                         } else {
                             ours = WikiIndex.defaultBody
                         }
-                        switch Diff3.merge(base: baseIdx, ours: ours, theirs: theirs) {
+                        // A fast-forward preserves the staged Markdown byte for byte,
+                        // including the final newline that a line merge can strip.
+                        switch ours == baseIdx ? .clean(merged: theirs) : Diff3.merge(base: baseIdx, ours: ours, theirs: theirs) {
                         case .clean(let mergedText):
                             try db.execute(sql: """
                             INSERT INTO wiki_index (id, body_markdown, updated_at, version)
@@ -9444,6 +9473,18 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                 if !conflicts.isEmpty || hasWikiIndexConflict {
                     let conflictCount = conflicts.count + (hasWikiIndexConflict ? 1 : 0)
                     throw WikiStoreError.unexpected("workspace \(workspaceID) merge: \(conflictCount) conflict(s)")
+                }
+
+                // Resolve links after every target exists, including pages created
+                // later in this same workspace. A link error rolls back publication.
+                for rawID in mergedPageIDs {
+                    guard let body = try String.fetchOne(
+                        db, sql: "SELECT body_markdown FROM pages WHERE id = ?", arguments: [rawID]
+                    ) else {
+                        throw WikiStoreError.unexpected("Missing merged page \(rawID)")
+                    }
+                    _ = try self.replaceLinksLocked(
+                        from: PageID(rawValue: rawID), parsedLinks: WikiLinkParser.parse(body), on: db)
                 }
 
                 // 4. All fast-forwarded → mark 'merged' (.merging → .merged).

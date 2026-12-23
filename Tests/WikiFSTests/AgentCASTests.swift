@@ -236,7 +236,7 @@ struct AgentCASTests {
 
     /// `--create-only` and `--expect-head` state contradictory preconditions;
     /// the parser rejects them together as a usage error (and `--create-only`
-    /// cannot combine with `--id` or `--workspace` either).
+    /// cannot combine with `--id` either).
     @Test func mutuallyExclusiveExpectationsRejected() throws {
         func firstUsageMessage(_ arguments: [String]) throws -> String {
             do {
@@ -254,10 +254,11 @@ struct AgentCASTests {
             ["page", "add", "--title", "Test", "--body-file", "-",
              "--create-only", "--id", "01ABC"]
         ).contains("cannot be combined with --id"))
-        #expect(try firstUsageMessage(
-            ["page", "add", "--title", "Test", "--body-file", "-",
-             "--create-only", "--workspace", "ws"]
-        ).contains("cannot be combined with --workspace"))
+        let invocation = try ArgumentParser.parse(
+            ["--wiki", "test", "page", "add", "--title", "Test", "--body-file", "-",
+             "--create-only", "--workspace", "ws"], env: { _ in nil })
+        #expect(invocation.command == .page(.add(
+            id: nil, title: "Test", body: .file("-"), createOnly: true, workspace: "ws")))
     }
 
     /// The parser binds `--create-only` onto the action (the flag survives

@@ -251,7 +251,7 @@ public enum CLIReference {
                         CLIOption("--id <page-id>", summary: "target an existing page by id instead of by title"),
                         CLIOption("--body-file <path|->", required: true, summary: "markdown body; `-` reads stdin — use a pipe or heredoc"),
                         CLIOption("--expect-head <ver>", summary: "CAS: fail with exit 3 if HEAD moved since your read"),
-                        CLIOption("--create-only", summary: "create-only: fail with exit 3 if the title already exists (closes the create-vs-create race); mutually exclusive with --expect-head, --id, and --workspace"),
+                        CLIOption("--create-only", summary: "create-only: fail with exit 3 if the title already exists (closes the create-vs-create race); mutually exclusive with --expect-head and --id"),
                         CLIOption("--workspace <name>", summary: "write into workspace W instead of main"),
                         CLIOption("--author <who>", summary: "stamp created_by/last_edited_by (default: WIKI_AUTHOR env)"),
                         CLIOption("--source <source-id[:role]>", repeated: true, summary: "provenance stamp; repeatable, role defaults to primary"),
