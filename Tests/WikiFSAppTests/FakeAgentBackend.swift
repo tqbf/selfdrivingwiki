@@ -1,8 +1,6 @@
 #if os(macOS)
 import Foundation
-import WikiFSEngine
 import Testing
-import WikiFSEngine
 @testable import WikiFSEngine
 @testable import WikiFSCore
 
@@ -21,6 +19,8 @@ struct FakeSessionBehavior: Sendable {
     /// simulates a stalled `sendPrompt` that never returns (issue #334).
     /// The consumer must cancel the iteration (like `stopAgent` does).
     var neverFinish: Bool = false
+    /// Run scripted tool calls with the profile the launcher supplied for this phase.
+    var onStart: (@Sendable (BackendProfile) async throws -> Void)?
 
     init(
         events: [AgentEvent] = [.messageStop],
@@ -110,6 +110,7 @@ actor FakeAgentBackend: AgentBackend {
             throw FakeBackendError.startFailed
         }
 
+        try await behavior.onStart?(profile)
         sessionCounter += 1
         let sessionId = "fake-\(sessionCounter)"
         startedSessionIDs.append(sessionId)
@@ -118,7 +119,7 @@ actor FakeAgentBackend: AgentBackend {
         // Write plan.json if configured (simulates the planner writing the plan).
         if let planData = behavior.planJSON, let scratch = profile.scratchDirectory {
             let planURL = scratch.appendingPathComponent("plan.json")
-            try? planData.write(to: planURL)
+            try planData.write(to: planURL)
         }
 
         return SessionHandle(id: sessionId)
