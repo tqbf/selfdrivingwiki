@@ -23,6 +23,27 @@ struct IngestIsolationTests {
         try TestStoreFactory.inMemory()
     }
 
+    @Test func onlyExplicitRetryReplacesAbandonedWorkAndNeverReplacesPublication() throws {
+        let store = try tempStore()
+        let source = try store.addSource(filename: "input.md", data: Data("input".utf8))
+        let staged = [GRDBWikiStore.IngestionSource(source)]
+        let attempt = QueueAttemptID(itemID: .init(rawValue: "ingestion"), attempt: 0)
+        let first = try store.beginIngestionWorkspace(for: attempt, sources: staged, replacing: nil)
+        #expect(try store.reapStaleWorkspaces(ttl: -1) == 0)
+        try store.abandonWorkspace(id: first)
+        #expect(throws: WikiStoreError.self) {
+            try store.beginIngestionWorkspace(for: attempt, sources: staged, replacing: first)
+        }
+        let retry = QueueAttemptID(itemID: attempt.itemID, attempt: 1)
+        let second = try store.beginIngestionWorkspace(for: retry, sources: staged, replacing: first)
+        _ = try store.workspaceMerge(workspaceID: second)
+        let later = QueueAttemptID(itemID: attempt.itemID, attempt: 2)
+        #expect(throws: WikiStoreError.self) {
+            try store.beginIngestionWorkspace(for: later, sources: staged, replacing: second)
+        }
+        #expect(try store.ingestionWorkspace(for: attempt.itemID)?.status == .merged)
+    }
+
     // MARK: - AC7.1: Workspace-stage write leaves main untouched until merge
 
     @Test func workspaceWriteLeavesMainUntouchedUntilMerge() throws {

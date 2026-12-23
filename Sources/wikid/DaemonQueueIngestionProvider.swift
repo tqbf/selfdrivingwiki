@@ -76,10 +76,22 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
 
     // MARK: - QueueIngestionProvider
 
+    func readiness(for item: QueueItem) async throws -> String? {
+        if item.payload.lintPageIDs == nil, let store = storeResolver(item.wikiID),
+           let prior = try store.ingestionWorkspace(for: item.id) {
+            switch prior.status {
+            case .merged, .conflicted, .merging: return nil
+            case .abandoned where prior.attempt >= item.attempt: return nil
+            default: break
+            }
+        }
+        return await readiness()
+    }
+
     func runIngestion(
         wikiID: WikiID,
         sourceIDs: [SourceID],
-        queueItemID: QueueItem.ID,
+        attemptID: QueueAttemptID,
         onProgress: @escaping @Sendable (String) -> Void,
         onTranscript: (@Sendable (AgentEvent) -> Void)?,
         onUsage: (@Sendable (SessionUsage?) -> Void)?,
@@ -96,6 +108,27 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
             throw QueueIngestionError.noSources
         }
 
+        let queueItemID = attemptID.itemID
+        let prior = try store.ingestionWorkspace(for: queueItemID)
+        if let prior {
+            switch prior.status {
+            case .merged:
+                let staged = Dictionary(prior.sources.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+                onReport?(QueueIngestionReporting.stagingMutation(requested: sourceIDs.map { id in
+                    (id, staged[id].map { .staged(name: $0) } ?? .bytesUnavailable)
+                }))
+                try finishIngestion(store: store, staged: prior.sources, sourceIDs: sourceIDs, usage: nil, onReport: onReport)
+                return
+            case .open:
+                break
+            case .abandoned where prior.attempt < attemptID.attempt:
+                break
+            case .conflicted:
+                throw WikiStoreError.unexpected("Resolve the conflicts in ingestion workspace \(prior.id.rawValue) before retrying.")
+            case .abandoned, .merging:
+                throw WikiStoreError.unexpected("Cannot resume ingestion workspace \(prior.id.rawValue) (\(prior.status.rawValue)).")
+            }
+        }
         DebugLog.ingest("DaemonQueueIngestionProvider.runIngestion: begin count=\(sourceIDs.count)")
 
         let launcher = try await makeLauncher(wikiID: wikiID)
@@ -103,6 +136,7 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         let stateMarkdown = try daemonStateMarkdown(from: store)
 
         var sources: [OperationRequest.StagedSource] = []
+        var stagedSources: [GRDBWikiStore.IngestionSource] = []
         var stagingOutcomes: [(id: SourceID, outcome: QueueIngestionReporting.StagingOutcome)] = []
         stagingOutcomes.reserveCapacity(sourceIDs.count)
         let allSources = try store.listSources()
@@ -125,6 +159,7 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
                 DebugLog.extraction("DaemonQueueIngestionProvider: reusing markdown for \(source.filename) (\(head?.origin.rawValue ?? "?"))")
             }
 
+            stagedSources.append(.init(source))
             sources.append(OperationRequest.StagedSource(
                 bytes: staged.bytes,
                 ext: staged.ext,
@@ -153,7 +188,7 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         onReport?(QueueIngestionReporting.runningMutation())
 
         try Task.checkCancellation()
-        let workspaceID = try store.createWorkspace(name: "Ingestion \(queueItemID)", activityID: nil)
+        let workspaceID = try store.beginIngestionWorkspace(for: attemptID, sources: stagedSources, replacing: prior?.id)
         await launcher.run(
             request: .ingest(sources: sources, stateMarkdown: stateMarkdown),
             wikiID: wikiID,
@@ -183,26 +218,16 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
             try validateLauncherResults(results)
         }
         DarwinNotifier.postChange()
-        // #1344: successful publication is the authoritative completion
-        // fact for the sources this job staged — stamp them Ingested now.
-        // Report truth rules are separate: report targets still stay
-        // `.submitted` below (per-source completion is never inferred from
-        // agent exit there). Stamp failures are logged and never throw: the
-        // agent work succeeded and the item must still complete.
-        let stampIDs = QueueIngestionReporting.stampableSourceIDs(
-            requested: stagingOutcomes,
-            attemptSucceeded: results.exitStatus == 0 && results.preflightError == nil)
-        for id in stampIDs {
-            do {
-                try store.markSourceIngested(id: id)
-            } catch {
-                DebugLog.store("DaemonQueueIngestionProvider.markSourceIngested[\(id.rawValue)] failed: \(error)")
-            }
-        }
-        // The `onUnlock` Darwin notification fired before the stamps; post
-        // once more so attached apps reload the new Ingested state.
-        if !stampIDs.isEmpty {
-            DarwinNotifier.postChange()
+        try finishIngestion(store: store, staged: stagedSources, sourceIDs: sourceIDs, usage: results.usage, onReport: onReport)
+    }
+
+    private func finishIngestion(
+        store: GRDBWikiStore, staged: [GRDBWikiStore.IngestionSource], sourceIDs: [SourceID],
+        usage: SessionUsage?, onReport: (@Sendable (QueueReportMutation) -> Void)?
+    ) throws {
+        defer { DarwinNotifier.postChange() }
+        for source in staged {
+            try store.markIngestionSource(source)
         }
         // Snapshot the actual post-run citation evidence into the durable job.
         // A snapshot read failure is logged but does not rewrite the successful
@@ -221,7 +246,7 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         // merge success: targets stay `.submitted`; only the run phase closes.
         onReport?(QueueIngestionReporting.agentCompletionMutation(
             operation: .ingest,
-            usage: results.usage,
+            usage: usage,
             outputs: outputs))
     }
 
@@ -388,7 +413,11 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
             _ = try store.workspaceMerge(workspaceID: workspaceID)
         } catch {
             do {
-                try store.abandonWorkspace(id: workspaceID)
+                if Task.isCancelled {
+                    try store.discardCancelledIngestion(workspaceID: workspaceID)
+                } else {
+                    try store.abandonWorkspace(id: workspaceID)
+                }
             } catch {
                 DebugLog.ingest("Could not abandon workspace \(workspaceID.rawValue): \(error)")
             }

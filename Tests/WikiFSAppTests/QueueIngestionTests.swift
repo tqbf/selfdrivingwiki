@@ -123,7 +123,7 @@ actor FakeIngestionProvider: QueueIngestionProvider {
     func runIngestion(
         wikiID: WikiID,
         sourceIDs: [SourceID],
-        queueItemID: QueueItem.ID,
+        attemptID: QueueAttemptID,
         onProgress: @escaping @Sendable (String) -> Void,
         onTranscript: (@Sendable (AgentEvent) -> Void)?,
         onUsage: (@Sendable (SessionUsage?) -> Void)?,

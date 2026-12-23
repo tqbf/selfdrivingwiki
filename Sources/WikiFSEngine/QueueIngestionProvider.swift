@@ -28,7 +28,7 @@ public protocol QueueIngestionProvider: Sendable {
     /// - Parameters:
     ///   - wikiID: The wiki to ingest into.
     ///   - sourceIDs: The source IDs to ingest.
-    ///   - queueItemID: The queue item's stable ULID — used as the parent
+    ///   - attemptID: The retry number and stable item ID. The item ID is the parent
     ///     folder name for the run's scratch dir so retries of the same item
     ///     share a namespace on disk
     ///     (`<Caches>/Self Driving Wiki-agent/<id>/runs/<RFC3339>/`).
@@ -64,7 +64,7 @@ public protocol QueueIngestionProvider: Sendable {
     func runIngestion(
         wikiID: WikiID,
         sourceIDs: [SourceID],
-        queueItemID: QueueItem.ID,
+        attemptID: QueueAttemptID,
         onProgress: @escaping @Sendable (String) -> Void,
         onTranscript: (@Sendable (AgentEvent) -> Void)?,
         onUsage: (@Sendable (SessionUsage?) -> Void)?,
@@ -141,6 +141,11 @@ public protocol QueueIngestionProvider: Sendable {
     /// async for actor-hopping. Fast enough to run on every dispatch without
     /// blocking the queue engine.
     func readiness() async -> String?
+    func readiness(for item: QueueItem) async throws -> String?
+}
+
+public extension QueueIngestionProvider {
+    func readiness(for item: QueueItem) async throws -> String? { await readiness() }
 }
 
 // MARK: - QueueIngestionError
@@ -340,7 +345,7 @@ struct QueueIngestionWorker: QueueWorker {
         // fail the item with a clear, user-facing message instead of a cryptic
         // spawn error like "bun: not found". This mirrors the extraction worker's
         // `readiness()` check on `MarkdownExtractor`.
-        if let message = await provider.readiness() {
+        if let message = try await provider.readiness(for: item) {
             throw QueueIngestionError.notReady(message)
         }
 
@@ -413,7 +418,7 @@ struct QueueIngestionWorker: QueueWorker {
             try await provider.runIngestion(
                 wikiID: item.wikiID,
                 sourceIDs: sourceIDs,
-                queueItemID: item.id,
+                attemptID: attemptID,
                 onProgress: { [itemID = item.id] line in emitProgress(itemID, line) },
                 onTranscript: onTranscript,
                 onUsage: onUsage,
