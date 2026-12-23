@@ -3,7 +3,6 @@ import Foundation
 import Testing
 import WikiDaemonContract
 import WikiFSCore
-import WikiFSEngine
 import WikiFSSearch
 @testable import WikiFSEngine
 @testable import wikid
@@ -162,8 +161,10 @@ struct AgentSandboxProcessTests {
             fixtureDaemon = nil
             // The fixture container lives under the real Group Containers —
             // remove it explicitly; everything else is under the temp root.
-            try? FileManager.default.removeItem(at: container)
-            try? FileManager.default.removeItem(at: root)
+            for directory in [container, root] {
+                do { try FileManager.default.removeItem(at: directory) }
+                catch { Issue.record("Could not remove \(directory): \(error)") }
+            }
         }
 
         /// The production-shaped write-fence invocation for wiki A. Phase 3
@@ -228,7 +229,7 @@ struct AgentSandboxProcessTests {
         }
     }
 
-    private func run(
+    func run(
         executablePath: String,
         arguments: [String],
         environment: [String: String],
@@ -249,8 +250,10 @@ struct AgentSandboxProcessTests {
             try process.run()
             // Write stdin from here: the child may exit before consuming it,
             // so writes are best-effort and the pipe is closed promptly.
-            try? stdin.fileHandleForWriting.write(contentsOf: stdinData)
-            try? stdin.fileHandleForWriting.close()
+            do { try stdin.fileHandleForWriting.write(contentsOf: stdinData) }
+            catch { DebugLog.agent("Test child stopped reading stdin: \(error)") }
+            do { try stdin.fileHandleForWriting.close() }
+            catch { Issue.record("Could not close child stdin: \(error)") }
         } else {
             process.standardInput = FileHandle.nullDevice
             try process.run()
@@ -304,7 +307,7 @@ struct AgentSandboxProcessTests {
     }
 
     /// The absolute `wikictl` binary produced by the package build.
-    private func wikictlPath() throws -> String {
+    func wikictlPath() throws -> String {
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -904,7 +907,7 @@ struct AgentSandboxProcessTests {
             environment: credentials)
         #expect(export.status == 1, "scoped export must be denied (stderr: \(export.errorText))")
         #expect(export.errorText.contains("outside the scope of this run"))
-        #expect(String(decoding: (try? Data(contentsOf: sentinel)) ?? Data(), as: UTF8.self) == "SENTINEL\n",
+        #expect(try String(contentsOf: sentinel, encoding: .utf8) == "SENTINEL\n",
                 "the denied export must not touch the sentinel")
 
         // Row 16a: global queue control denied (the queue family takes the
