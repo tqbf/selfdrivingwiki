@@ -153,7 +153,14 @@ public actor ACPBackend: AgentBackend {
     /// `cancel()` does) — safe because the generation gate serializes turns, so at
     /// most one session is actively prompting at a time.
     private struct WarmProcess: Sendable {
+        let runContext: AgentRunContext?
         let client: Client
+
+        func requireMatchingRouting(_ requested: AgentRunContext?) throws {
+            guard runContext?.workspaceID == requested?.workspaceID,
+                  runContext?.scopedRun == requested?.scopedRun
+            else { throw ACPBackendError.runRoutingMismatch }
+        }
         let permissionDelegate: ACPPermissionDelegate
         let initResponse: InitializeResponse
         let notificationFanout: NotificationFanout
@@ -797,6 +804,7 @@ public actor ACPBackend: AgentBackend {
         let canForkSession = sessionCaps?.fork != nil
 
         warmProcess = WarmProcess(
+            runContext: profile.runContext,
             client: client,
             permissionDelegate: permissionDelegate,
             initResponse: initResponse,
@@ -841,6 +849,7 @@ public actor ACPBackend: AgentBackend {
             // This is a programming error, not a runtime condition.
             throw ACPBackendError.noAgentConfigured
         }
+        try warm.requireMatchingRouting(profile.runContext)
 
         let client = warm.client
         let permissionDelegate = warm.permissionDelegate
@@ -1601,6 +1610,7 @@ public actor ACPBackend: AgentBackend {
             // If the process is alive and we have a session record, the session
             // is still usable — no resume.
             if sessions.values.contains(where: { $0.sessionId.value == sessionID }) {
+                try warm.requireMatchingRouting(profile.runContext)
                 DebugLog.agent("ACPBackend.resume: process alive + session active — no resume needed")
                 return nil
             }
@@ -1939,12 +1949,14 @@ public actor ACPBackend: AgentBackend {
     func forkSession(
         from parentHandle: SessionHandle,
         cwd: String? = nil,
-        executionAccess: AgentExecutionAccess = .standard
+        executionAccess: AgentExecutionAccess = .standard,
+        runContext: AgentRunContext? = nil
     ) async throws -> SessionHandle? {
         guard let warm = warmProcess else {
             DebugLog.agent("ACPBackend.forkSession: no warm process — cannot fork")
             return nil
         }
+        try warm.requireMatchingRouting(runContext)
         guard warm.canForkSession else {
             DebugLog.agent("ACPBackend.forkSession: agent does not support session/fork — returning nil (caller falls back to createSession)")
             return nil
@@ -3122,6 +3134,7 @@ struct TurnRecoveryGrace: Sendable {
 
 enum ACPBackendError: Error, LocalizedError {
     case noAgentConfigured
+    case runRoutingMismatch
     /// Issue #1251 fail-closed gate: the profile carried a resolved sandbox
     /// but the seatbelt front-end (`/usr/bin/sandbox-exec`) is missing or not
     /// an executable regular file. No process is spawned — a confined agent
@@ -3175,6 +3188,8 @@ enum ACPBackendError: Error, LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .runRoutingMismatch:
+            return "The running agent does not match this run’s workspace or scoped credentials."
         case .noAgentConfigured:
             return """
             ACPBackend requires an agent path. Set BackendProfile.providerHints\

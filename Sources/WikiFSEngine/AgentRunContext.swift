@@ -110,6 +110,7 @@ public struct AgentRunContext: Sendable, Equatable {
     public let zshTempPrefix: URL
     /// The active wiki's typed id (routes `--wiki` and `WIKI_DB`).
     public let wikiID: WikiID
+    public let workspaceID: WorkspaceID?
     /// The trusted ABSOLUTE path of the bundled `wikictl` helper.
     public let wikictlPath: String
     /// The user-environment PATH this run resolved (already falls back to the
@@ -151,7 +152,8 @@ public struct AgentRunContext: Sendable, Equatable {
         resolvedLoginShellPATH: String? = nil,
         stateFilePath: String? = nil,
         stagedSourcePaths: [String] = [],
-        scopedRun: AgentScopedRunCredentials? = nil
+        scopedRun: AgentScopedRunCredentials? = nil,
+        workspaceID: WorkspaceID? = nil
     ) {
         self.scratchDirectory = scratchDirectory
         self.tempDirectory = scratchDirectory
@@ -167,6 +169,7 @@ public struct AgentRunContext: Sendable, Equatable {
         self.stateFilePath = stateFilePath
         self.stagedSourcePaths = stagedSourcePaths
         self.scopedRun = scopedRun
+        self.workspaceID = workspaceID
     }
 
     /// The directory holding the trusted helper (the PATH head).
@@ -230,6 +233,7 @@ public struct AgentRunContext: Sendable, Equatable {
             // a run can export.
             EnvironmentKey.wikiDB: wikiID.rawValue,
         ]
+        keys[EnvironmentKey.workspace] = workspaceID?.rawValue
         if let scopedRun {
             for (key, value) in scopedRun.childEnvironment {
                 keys[key] = value
@@ -242,6 +246,7 @@ public struct AgentRunContext: Sendable, Equatable {
     /// `HintKey` — the raw literals live in exactly one place.
     public enum EnvironmentKey {
         public static let wikiDB = "WIKI_DB"
+        public static let workspace = "WIKI_WORKSPACE"
         public static let wikictl = "WIKICTL"
         public static let wikiScratch = "WIKI_SCRATCH"
         public static let path = "PATH"
@@ -272,6 +277,8 @@ public struct AgentRunContext: Sendable, Equatable {
         for (key, value) in providerEnvironment {
             env[key] = value
         }
+        // The host also owns the absence of a workspace.
+        env.removeValue(forKey: EnvironmentKey.workspace)
         for (key, value) in protectedEnvironment {
             env[key] = value
         }
@@ -380,7 +387,8 @@ public struct AgentRunContext: Sendable, Equatable {
             resolvedLoginShellPATH: resolvedLoginShellPATH,
             stateFilePath: stateFilePath,
             stagedSourcePaths: stagedSourcePaths,
-            scopedRun: scopedRun)
+            scopedRun: scopedRun,
+            workspaceID: workspaceID)
     }
 
     /// Create the scratch temp directories the relocated `TMPDIR` (and the

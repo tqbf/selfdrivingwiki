@@ -162,6 +162,63 @@ struct IngestIsolationTests {
 
     // MARK: - WIKI_WORKSPACE env var: page get/upsert routing
 
+    @Test func queuedWorkspaceCreateOnlyCanBeReadByTitle() async throws {
+        let store = try tempStore()
+        let workspace = try store.createWorkspace(name: nil, activityID: nil)
+        let env = ["WIKI_WORKSPACE": workspace.rawValue]
+        let command = ArgumentParser.Command.page(.add(
+            id: nil, title: "Fresh", body: .inline("staged"), createOnly: true))
+        guard case .page(let add) = ArgumentParser.applyEnv(command, env: env),
+              case .page(let get) = ArgumentParser.applyEnv(.page(.get(.title("Fresh"))), env: env) else {
+            Issue.record("expected page commands")
+            return
+        }
+        _ = try await PageCommand.run(add, in: store, linter: nil)
+        let result = try await PageCommand.run(get, in: store)
+        #expect(result.output == "staged")
+        #expect(try store.resolveTitleToID("Fresh") == nil)
+        await #expect(throws: PageCreateConflictError.self) {
+            try await PageCommand.run(add, in: store, linter: nil)
+        }
+    }
+
+    @Test func queuedWorkspaceIndexPublishesOnlyOnMerge() async throws {
+        let store = try tempStore()
+        let mainIndex = try store.getWikiIndex()
+        let workspace = try store.createWorkspace(name: nil, activityID: nil)
+        let command = ArgumentParser.applyEnv(.indexSet(bodyFile: "-"), env: ["WIKI_WORKSPACE": workspace.rawValue])
+        guard case .indexSet(_, let workspaceArg) = command else {
+            Issue.record("expected index set")
+            return
+        }
+        _ = try await LogIndexCommand.run(.indexSet(body: "# Staged index\n", workspace: workspaceArg), in: store)
+        #expect(try store.getWikiIndex().body == mainIndex.body)
+        #expect(try store.workspaceMerge(workspaceID: workspace).isEmpty)
+        #expect(try store.getWikiIndex().body == "# Staged index\n")
+    }
+
+    @Test(arguments: ["", "unknown"])
+    func invalidWorkspaceEnvironmentDoesNotReadOrWriteMain(_ rawID: String) async throws {
+        let store = try tempStore()
+        let page = try await store.createPage(title: "Main")
+        let env = ["WIKI_WORKSPACE": rawID]
+        guard case .page(let get) = ArgumentParser.applyEnv(.page(.get(.id(page.id))), env: env),
+              case .page(let add) = ArgumentParser.applyEnv(.page(.add(
+                id: page.id, title: "Main", body: .inline("unexpected"))), env: env),
+              case .indexSet(_, let indexWorkspace) = ArgumentParser.applyEnv(.indexSet(bodyFile: "-"), env: env) else {
+            Issue.record("expected page and index commands")
+            return
+        }
+        let index = try store.getWikiIndex()
+        await #expect(throws: PageCommand.Failure.self) { try await PageCommand.run(get, in: store) }
+        await #expect(throws: PageCommand.Failure.self) { try await PageCommand.run(add, in: store, linter: nil) }
+        await #expect(throws: PageCommand.Failure.self) {
+            try await LogIndexCommand.run(.indexSet(body: "unexpected", workspace: indexWorkspace), in: store)
+        }
+        #expect(try store.getWikiIndex().body == index.body)
+        #expect(try store.getPage(id: page.id).bodyMarkdown == page.bodyMarkdown)
+    }
+
     @Test func pageGetWorkspaceReturnsStagedVersion() async throws {
         let store = try tempStore()
         let page = try await store.createPage(title: "Overlay")
@@ -180,6 +237,23 @@ struct IngestIsolationTests {
         #expect(result.output == "staged")
         #expect(result.didCommit == false)
         #expect(result.stderrOutput?.hasPrefix("head_version_id: ") == true)
+    }
+
+    @Test func queuedWorkspaceExpectHeadUsesOverlayHead() async throws {
+        let store = try tempStore()
+        let page = try await store.createPage(title: "Target")
+        let mainHead = try await store.appendPageVersion(
+            pageID: page.id, title: "Target", body: "main", expectedHeadVersionID: nil)
+        let workspace = try store.createWorkspace(name: nil, activityID: nil)
+        let add = PageCommand.Action.add(
+            id: page.id, title: "Target", body: .inline("staged"), expectHead: mainHead,
+            workspace: workspace.rawValue)
+        _ = try await PageCommand.run(add, in: store, linter: nil)
+        await #expect(throws: PageConflictError.self) {
+            try await PageCommand.run(add, in: store, linter: nil)
+        }
+        #expect(try store.workspacePageBody(workspaceID: workspace, pageID: page.id) == "staged")
+        #expect(try store.pageHeadVersionID(pageID: page.id) == mainHead)
     }
 
     @Test func pageUpsertWorkspaceWritesToWorkspaceNotMain() async throws {

@@ -61,9 +61,9 @@ actor DaemonScopedRunLeaseManager: AgentScopedRunLeaseManaging {
                 DaemonRunRegistrationBroker.runsDirectoryName, isDirectory: true).path)
     }
 
-    func issueScopedRun(for wikiID: WikiID) async throws -> AgentScopedRunLease {
+    func issueScopedRun(for wikiID: WikiID, workspaceID: WorkspaceID? = nil) async throws -> AgentScopedRunLease {
         let handle = try await broker.launchScopedRun(
-            scope: DaemonRunScope(wikiID: wikiID),
+            scope: DaemonRunScope(wikiID: wikiID, workspaceID: workspaceID),
             operationClasses: Self.managedRunOperationClasses)
         let lease = AgentScopedRunLease(
             credentials: AgentScopedRunCredentials(

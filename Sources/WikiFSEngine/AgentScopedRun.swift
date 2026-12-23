@@ -108,7 +108,7 @@ public protocol AgentScopedRunLeaseManaging: Sendable {
     /// spawns. Throws when registration, endpoint binding, or activation
     /// fails — the caller must fail the launch (never fall back to an
     /// unscoped child).
-    func issueScopedRun(for wikiID: WikiID) async throws -> AgentScopedRunLease
+    func issueScopedRun(for wikiID: WikiID, workspaceID: WorkspaceID?) async throws -> AgentScopedRunLease
     /// Push the bounded lease's expiry out while the run is live. The
     /// launcher calls this at half-life.
     func renewScopedRun(_ lease: AgentScopedRunLease) async throws

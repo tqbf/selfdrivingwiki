@@ -16,6 +16,7 @@ struct StoreEmissionExhaustivenessTests {
             "public func updatePage(",
             "public func appendPageVersion(",
             "public func workspaceWritePage(",
+            "public func stageWorkspacePage(",
             "public func workspaceRefresh(",
             "public func workspaceResolveConflict(",
             "public func restorePage(",
@@ -44,6 +45,8 @@ struct StoreEmissionExhaustivenessTests {
             // `mutate(event:_:)` seam, so the delegation preserves the
             // contract.
             let routesThroughMutate = implementation.contains("mutate(")
+                || (signature == "public func workspaceWritePage("
+                    && implementation.contains("try stageWorkspacePage("))
                 || implementation.contains("appendDerivedMarkdownInternal(")
                 || (signature == "public func reembedSourceIfNeeded("
                     && implementation.contains("runSourceEmbedding(")

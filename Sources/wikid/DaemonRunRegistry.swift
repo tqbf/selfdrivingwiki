@@ -180,9 +180,11 @@ public enum DaemonRunLeaseState: String, Codable, Sendable {
 /// collection, so a multi-wiki scope is unrepresentable.
 public struct DaemonRunScope: Hashable, Codable, Sendable {
     public let wikiID: WikiID
+    public let workspaceID: WorkspaceID?
 
-    public init(wikiID: WikiID) {
+    public init(wikiID: WikiID, workspaceID: WorkspaceID? = nil) {
         self.wikiID = wikiID
+        self.workspaceID = workspaceID
     }
 }
 

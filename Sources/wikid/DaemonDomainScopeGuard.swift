@@ -346,6 +346,9 @@ struct DaemonScopedRequestGuard: Sendable {
             guard grant.operationClasses.contains(operationClass) else {
                 throw Self.scopeDenied()
             }
+            if let workspaceID = grant.scope.workspaceID {
+                try Self.requireWorkspaceRouting(request, workspaceID: workspaceID, operationClass: operationClass)
+            }
         }
 
         // 4. TARGET SCOPE — the target must be the registered wiki; queue
@@ -374,6 +377,32 @@ struct DaemonScopedRequestGuard: Sendable {
             }
         }
         return grant
+    }
+
+    /// Workspace-bound runs may read the wiki but may only stage page writes
+    /// in the workspace assigned by the trusted host. In particular, the
+    /// child cannot merge the workspace or write directly to main.
+    static func requireWorkspaceRouting(
+        _ request: DaemonDomainRequest,
+        workspaceID: WorkspaceID,
+        operationClass: DaemonRunOperationClass
+    ) throws {
+        guard operationClass != .wikiRead else { return }
+        guard let data = request.payload else { throw scopeDenied() }
+        let target: String?
+        do {
+            switch (request.family, request.operation) {
+            case (.page, DaemonDomainOperation.Page.add):
+                target = try JSONDecoder().decode(DaemonPageAddRequest.self, from: data).workspace
+            case (.log, DaemonDomainOperation.Log.indexSet):
+                target = try JSONDecoder().decode(DaemonIndexSetRequest.self, from: data).workspace
+            default:
+                throw scopeDenied()
+            }
+        } catch {
+            throw scopeDenied()
+        }
+        guard target == workspaceID.rawValue else { throw scopeDenied() }
     }
 
     /// The fixed generic scope-denial reply: no wiki names, no existence

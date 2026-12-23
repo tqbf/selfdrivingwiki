@@ -295,8 +295,7 @@ public enum ArgumentParser {
             // preconditions (page must NOT exist vs. page must exist at the
             // given head), so combining them is a usage error, not a
             // resolution order question. `--create-only` also cannot target
-            // an explicit id (an id IS an existing-page target) or stage into
-            // a workspace (staging resolves absence itself).
+            // an explicit id (an id targets an existing page).
             if createOnly, expectHead != nil {
                 throw Failure.usage(
                     "page add: --create-only and --expect-head are mutually exclusive — "
@@ -308,12 +307,6 @@ public enum ArgumentParser {
                 throw Failure.usage(
                     "page add: --create-only cannot be combined with --id — an explicit "
                     + "id targets an existing page; drop --create-only or --id."
-                )
-            }
-            if createOnly, workspace != nil {
-                throw Failure.usage(
-                    "page add: --create-only cannot be combined with --workspace — "
-                    + "workspace staging resolves page absence itself."
                 )
             }
             let author = options.value("--author")
@@ -1260,10 +1253,10 @@ public enum ArgumentParser {
         let author = env["WIKI_AUTHOR"]
         switch command {
         case .page(.get(let selector, let json, let workspace))
-            where workspace == nil && workspaceID?.isEmpty == false:
+            where workspace == nil && workspaceID != nil:
             return .page(.get(selector, json: json, workspace: workspaceID))
         case .page(.add(let id, let title, let bodySource, let expectHead, let createOnly, let workspace, let existingAuthor, let provenance))
-            where workspace == nil && workspaceID?.isEmpty == false:
+            where workspace == nil && workspaceID != nil:
             return .page(.add(id: id, title: title, body: bodySource,
                              expectHead: expectHead, createOnly: createOnly, workspace: workspaceID,
                              author: existingAuthor ?? author, provenance: provenance))
@@ -1273,7 +1266,7 @@ public enum ArgumentParser {
                              expectHead: expectHead, createOnly: createOnly, workspace: workspace,
                              author: author, provenance: provenance))
         case .indexSet(let bodyFile, let workspace)
-            where workspace == nil && workspaceID?.isEmpty == false:
+            where workspace == nil && workspaceID != nil:
             return .indexSet(bodyFile: bodyFile, workspace: workspaceID)
         case .logAppend(let kind, let title, let note, let source, let existingAuthor)
             where existingAuthor == nil && author?.isEmpty == false:

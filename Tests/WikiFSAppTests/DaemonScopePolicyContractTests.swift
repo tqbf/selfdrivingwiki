@@ -1,6 +1,7 @@
 #if os(macOS)
 import Foundation
 import Testing
+import WikiFSCore
 @testable import WikiDaemonContract
 @testable import wikid
 
@@ -18,6 +19,33 @@ import Testing
 /// failure later).
 @Suite("Daemon scope policy contract", .timeLimit(.minutes(1)))
 struct DaemonScopePolicyContractTests {
+
+    @Test(arguments: [nil, "other", "assigned"] as [String?])
+    func scopedPageAddRequiresAssignedWorkspace(workspace: String?) throws {
+        let payload = DaemonPageAddRequest(
+            wikiID: "wiki", id: nil, title: "Page", body: "Body", expectHead: nil,
+            createOnly: false, workspace: workspace, author: nil, provenance: [])
+        let request = DaemonDomainRequest(
+            requestID: "request", family: .page, operation: DaemonDomainOperation.Page.add,
+            payload: try JSONEncoder().encode(payload))
+        let assigned = WikiFSCore.WorkspaceID(rawValue: "assigned")
+        if workspace == assigned.rawValue {
+            try DaemonScopedRequestGuard.requireWorkspaceRouting(request, workspaceID: assigned, operationClass: .wikiEdit)
+        } else {
+            #expect(throws: DaemonDomainError.self) {
+                try DaemonScopedRequestGuard.requireWorkspaceRouting(request, workspaceID: assigned, operationClass: .wikiEdit)
+            }
+        }
+    }
+
+    @Test func workspaceBoundRunCannotMerge() {
+        let request = DaemonDomainRequest(
+            requestID: "request", family: .workspace, operation: DaemonDomainOperation.Workspace.merge)
+        #expect(throws: DaemonDomainError.self) {
+            try DaemonScopedRequestGuard.requireWorkspaceRouting(
+                request, workspaceID: WikiFSCore.WorkspaceID(rawValue: "assigned"), operationClass: .wikiEdit)
+        }
+    }
 
     // MARK: Source parsing
 

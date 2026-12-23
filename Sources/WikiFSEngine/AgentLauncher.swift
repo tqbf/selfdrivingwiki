@@ -399,13 +399,15 @@ public final class AgentLauncher {
     /// in the caller (so a refused launch never holds authority) and BEFORE
     /// the spawn is composed (§5: the capability is registered before any
     /// child can start).
-    private func issueScopedRunIfConfigured(wikiID: WikiID) async throws -> AgentScopedRunLease? {
+    private func issueScopedRunIfConfigured(
+        wikiID: WikiID, workspaceID: WorkspaceID? = nil
+    ) async throws -> AgentScopedRunLease? {
         guard let manager = scopedRunLeaseManager else { return nil }
         // Any leftover lease from a prior run revokes first (idempotent; a
         // normally-finished run already revoked in finish()).
         teardownScopedRun()
         do {
-            let lease = try await manager.issueScopedRun(for: wikiID)
+            let lease = try await manager.issueScopedRun(for: wikiID, workspaceID: workspaceID)
             activeScopedRunLease = lease
             startScopedRunRenewal(lease)
             DebugLog.agent(
@@ -473,7 +475,8 @@ public final class AgentLauncher {
         wikiID: WikiID,
         wikictlDirectory: String,
         operation: WikiOperation? = nil,
-        scopedRun: AgentScopedRunCredentials? = nil
+        scopedRun: AgentScopedRunCredentials? = nil,
+        workspaceID: WorkspaceID? = nil
     ) async -> AgentRunContext {
         // #1368: keep the RAW login-shell resolution on the context — the
         // ACP spawn seam (`ACPBackend.resolveSpawnConfig`) injects the
@@ -491,7 +494,8 @@ public final class AgentLauncher {
             resolvedLoginShellPATH: resolvedLoginShellPATH,
             stateFilePath: operation?.stateFilePath,
             stagedSourcePaths: operation?.stagedSourcePaths ?? [],
-            scopedRun: scopedRun)
+            scopedRun: scopedRun,
+            workspaceID: workspaceID)
         context.createTempDirectories()
         return context
     }
@@ -1754,7 +1758,7 @@ public final class AgentLauncher {
         // preflight early-return) so a refused launch never holds authority.
         let scopedRunLease: AgentScopedRunLease?
         do {
-            scopedRunLease = try await issueScopedRunIfConfigured(wikiID: wikiID)
+            scopedRunLease = try await issueScopedRunIfConfigured(wikiID: wikiID, workspaceID: workspaceID)
         } catch {
             preflightError = error.localizedDescription
             await finish(status: -1)
@@ -1789,7 +1793,8 @@ public final class AgentLauncher {
             wikiID: wikiID,
             wikictlDirectory: wikictlDirectory,
             operation: operation,
-            scopedRun: scopedRunLease?.credentials)
+            scopedRun: scopedRunLease?.credentials,
+            workspaceID: workspaceID)
 
         // #813 Phase 3: Attempt to resume from a previous ACP session if available
         var resumedSession: SessionHandle? = nil
@@ -1905,9 +1910,6 @@ public final class AgentLauncher {
                 Task { @MainActor [weak self] in self?.ingestStderr(chunk) }
             })
         var providerHints = baseProviderHints
-        if let workspaceID {
-            providerHints[HintKey.env("WIKI_WORKSPACE")] = workspaceID.rawValue
-        }
         // Page provenance is built from the ordered queue payload, not merely
         // from an executor remembering to spell `--source`. The CLI decodes
         // this external-format boundary into typed PageVersionSourceInput values.
@@ -2749,7 +2751,7 @@ public final class AgentLauncher {
                     let session: SessionHandle
                     if let parentHandle = parentHandle, let acp = acp {
                         DebugLog.agent("runACPIngest[\(phaseName)]: attempting fork from parent session")
-                        if let forked = await DebugLog.trying("forkSession", operation: { try await acp.forkSession(from: parentHandle, cwd: workDir, executionAccess: profile.executionAccess) }) {
+                        if let forked = await DebugLog.trying("forkSession", operation: { try await acp.forkSession(from: parentHandle, cwd: workDir, executionAccess: profile.executionAccess, runContext: profile.runContext) }) {
                             DebugLog.agent("runACPIngest[\(phaseName)]: fork succeeded")
                             session = forked
                             // §4.5: apply the executor's stage model with the
@@ -3139,7 +3141,7 @@ public final class AgentLauncher {
             if let parentHandle = forkFrom, let acp = backend as? ACPBackend {
                 DebugLog.agent("runACPIngest[\(phaseName)]: attempting fork from parent session")
                 let workingDir = profile.scratchDirectory?.path
-                if let forked = await DebugLog.trying("forkSession", operation: { try await acp.forkSession(from: parentHandle, cwd: workingDir, executionAccess: profile.executionAccess) }) {
+                if let forked = await DebugLog.trying("forkSession", operation: { try await acp.forkSession(from: parentHandle, cwd: workingDir, executionAccess: profile.executionAccess, runContext: profile.runContext) }) {
                     DebugLog.agent("runACPIngest[\(phaseName)]: fork succeeded, using forked session")
                     session = forked
                     // §4.5: apply the executor's stage model with the planner's

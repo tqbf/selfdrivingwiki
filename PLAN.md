@@ -1,5 +1,7 @@
 # Self Driving Wiki
 
+- [Workspace isolation for daemon ingestion](plans/daemon-ingestion-workspaces.md)
+
 **What this is.** A native macOS SwiftUI wiki backed by SQLite. An optional
 **File Provider extension** mirrors content read-only onto the filesystem under
 `~/Library/CloudStorage/Self Driving Wiki-<wiki name>` so Unix tools and agents

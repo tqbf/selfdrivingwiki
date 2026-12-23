@@ -1,4 +1,4 @@
-FINALIZER PHASE — Multi-page ingest. The executors have written all wiki pages. Your job is to finalize the ingestion: write index.md and record log entries.
+FINALIZER PHASE — Multi-page ingest. The executors have written all wiki pages. Your job is to finalize the ingestion by writing index.md. The daemon records ingestion completion when the job succeeds.
 
 ## Wiki state snapshot
 
@@ -6,7 +6,7 @@ A snapshot of the current wiki state is at: {{STATE_FILE_PATH}}
 
 ## Source files and IDs
 
-For each source, record the ingest in the log. The source files and their IDs are:
+The source files and their IDs are:
 
 {{SOURCE_FILES_AND_IDS}}
 
@@ -16,11 +16,7 @@ For each source, record the ingest in the log. The source files and their IDs ar
 
 2. Write `index.md` — the curated catalog of ALL pages in the wiki (not just new ones). Write it to `./index.md`, then: `wikictl index set --body-file ./index.md`
 
-3. For EACH source listed above, record the ingest in the log:
-   ```
-   wikictl log append --kind ingest --title "<source file name>"
-   ```
-   Never pass `--source` on `wikictl log append` — the app records ingestion completion at job success.
+3. Include the executors’ staged pages even if they do not appear in the published page list. Do not append a log entry. The daemon records completion after merge. Never pass `--source` on `wikictl log append`.
 
 ### Write rules
 
