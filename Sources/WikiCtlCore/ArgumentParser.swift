@@ -971,6 +971,12 @@ public enum ArgumentParser {
             throw Failure.usage(CLIReference.unknownSubcommandMessage(familyName: "workspace", given: sub))
         }
         let options = try Options(Array(args.dropFirst()), options: CLIReference.options(forFamily: "workspace"))
+        if sub != "conflicts", options.flag("--full") {
+            throw Failure.usage("workspace: --full is only valid with conflicts")
+        }
+        if sub != "resolve", options.flag("--index") || options.value("--revision") != nil {
+            throw Failure.usage("workspace: --index and --revision are only valid with resolve")
+        }
 
         switch sub {
         case "create":
@@ -1005,15 +1011,25 @@ public enum ArgumentParser {
             guard let id = options.value("--id").map({ WorkspaceID(rawValue: $0) }) else {
                 throw Failure.usage("workspace conflicts: --id is required")
             }
-            return .workspace(.conflicts(id: id))
+            return .workspace(.conflicts(id: id, full: options.flag("--full")))
 
         case "resolve":
             guard let id = options.value("--id").map({ WorkspaceID(rawValue: $0) }),
-                  let pageID = options.value("--page").map({ PageID(rawValue: $0) }),
                   let bodyFile = options.value("--body-file") else {
-                throw Failure.usage("workspace resolve: --id, --page, and --body-file are required")
+                throw Failure.usage("workspace resolve: --id and --body-file are required")
             }
-            return .workspace(.resolve(id: id, pageID: pageID, body: .file(bodyFile)))
+            let page = options.value("--page")
+            let index = options.flag("--index")
+            guard (page != nil) != index, page != "" else {
+                throw Failure.usage("workspace resolve: specify exactly one of --page or --index")
+            }
+            let revision = options.value("--revision")
+            guard revision != "", !index || revision != nil else {
+                throw Failure.usage("workspace resolve: --revision requires a token and is required with --index")
+            }
+            return .workspace(.resolve(
+                id: id, pageID: page.map { PageID(rawValue: $0) },
+                body: .file(bodyFile), revision: revision))
 
         case "retry":
             guard let id = options.value("--id").map({ WorkspaceID(rawValue: $0) }) else {

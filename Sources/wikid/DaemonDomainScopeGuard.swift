@@ -177,6 +177,7 @@ enum DaemonScopedOperationPolicy {
             DaemonDomainOperation.Workspace.merge: .allow(.wikiEdit),
             DaemonDomainOperation.Workspace.refresh: .allow(.wikiEdit),
             DaemonDomainOperation.Workspace.resolve: .allow(.wikiEdit),
+            DaemonDomainOperation.Workspace.resolveWithRevision: .allow(.wikiEdit),
             DaemonDomainOperation.Workspace.retry: .allow(.wikiEdit),
             DaemonDomainOperation.Workspace.reap: .allow(.wikiEdit),
         ],

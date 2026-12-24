@@ -1,6 +1,6 @@
 # Self Driving Wiki
 
-- [Workspace isolation and restart recovery for daemon ingestion](plans/daemon-ingestion-workspaces.md)
+- [Workspace isolation, conflict resolution, and restart recovery for daemon ingestion](plans/daemon-ingestion-workspaces.md)
 
 **What this is.** A native macOS SwiftUI wiki backed by SQLite. An optional
 **File Provider extension** mirrors content read-only onto the filesystem under

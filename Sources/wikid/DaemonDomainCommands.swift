@@ -547,7 +547,7 @@ final class DaemonDomainCommands: @unchecked Sendable {
             action = .status(id: WorkspaceID(rawValue: payload.id))
         case DaemonDomainOperation.Workspace.conflicts:
             let payload = try decode(DaemonWorkspaceRequest.self, request)
-            action = .conflicts(id: WorkspaceID(rawValue: payload.id))
+            action = .conflicts(id: WorkspaceID(rawValue: payload.id), full: payload.full ?? false)
         case DaemonDomainOperation.Workspace.create:
             let payload = try decode(DaemonWorkspaceCreateRequest.self, request)
             action = .create(name: payload.name)
@@ -561,14 +561,24 @@ final class DaemonDomainCommands: @unchecked Sendable {
         case DaemonDomainOperation.Workspace.refresh:
             let payload = try decode(DaemonWorkspaceIDRequest.self, request)
             action = .refresh(id: WorkspaceID(rawValue: payload.id))
-        case DaemonDomainOperation.Workspace.resolve:
-            // `content` crossed RESOLVED (the daemon has no caller stdin); the
-            // command layer receives it as an inline body.
+        case DaemonDomainOperation.Workspace.resolve,
+             DaemonDomainOperation.Workspace.resolveWithRevision:
+            // The CLI reads the file or stdin and sends the body inline.
             let payload = try decode(DaemonWorkspaceResolveRequest.self, request)
+            let requiresRevision = request.operation == DaemonDomainOperation.Workspace.resolveWithRevision
+            let isIndex = payload.index == true
+            guard (payload.pageID != nil) != isIndex, payload.pageID != "" else {
+                throw DaemonDomainError(
+                    code: .invalidRequest, message: "workspace resolve requires exactly one of pageID or index")
+            }
+            guard payload.revision != "", !(isIndex || requiresRevision) || payload.revision != nil else {
+                throw DaemonDomainError(
+                    code: .invalidRequest, message: "workspace resolution requires a revision token")
+            }
             action = .resolve(
                 id: WorkspaceID(rawValue: payload.id),
-                pageID: PageID(rawValue: payload.pageID),
-                body: .inline(payload.content))
+                pageID: payload.pageID.map { PageID(rawValue: $0) },
+                body: .inline(payload.content), revision: payload.revision)
         case DaemonDomainOperation.Workspace.retry:
             let payload = try decode(DaemonWorkspaceIDRequest.self, request)
             action = .retry(id: WorkspaceID(rawValue: payload.id))
@@ -585,7 +595,29 @@ final class DaemonDomainCommands: @unchecked Sendable {
         // `wikiID`; resolve + admit before the run.
         let wikiID = try wikiIDFromPayload(request)
         let store = try await storeForWikiID(wikiID)
-        return Self.outcome(try await WorkspaceCommand.run(action, in: store))
+        guard case .retry(let workspace) = action,
+              let sqlite = store as? GRDBWikiStore,
+              let item = try sqlite.ingestionItemID(for: workspace) else {
+            return Self.outcome(try await WorkspaceCommand.run(action, in: store))
+        }
+        let owner = try resolveWikiID(wikiID)
+        // A prior call may have published successfully but lost the queue handoff.
+        if try sqlite.workspaceSummary(id: workspace)?.status != .merged {
+            let result = try await WorkspaceCommand.run(action, in: store)
+            guard try sqlite.workspaceSummary(id: workspace)?.status == .merged else {
+                return Self.outcome(result)
+            }
+        }
+        do {
+            _ = try await daemon.performQueueOperation { engine in
+                try await engine.resumePublishedIngestion(item, wikiID: owner)
+            }
+        } catch {
+            throw DaemonDomainError(code: .operationFailed, message:
+                "Workspace \(workspace.rawValue) merged. Could not resume job \(item.rawValue). Run workspace retry again. \(error)")
+        }
+        return Self.outcome(WorkspaceCommand.Result(
+            output: "retry: \(workspace.rawValue) → merged\njob: \(item.rawValue)", didCommit: true))
     }
 
     // MARK: - strategy (Phase 4)

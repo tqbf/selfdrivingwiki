@@ -556,6 +556,17 @@ public actor QueueEngine {
         await dispatchScan()
     }
 
+    /// Resume bookkeeping only for the failed ingestion linked to a published workspace.
+    /// Do not revive a cancelled job or reset an active or completed attempt.
+    public func resumePublishedIngestion(_ id: QueueItem.ID, wikiID: WikiID) async throws {
+        try requireRunning()
+        guard let item = try store.getItem(id), item.wikiID == wikiID,
+              item.queue == .ingestion, item.payload.lintPageIDs == nil else {
+            throw QueueIngestionError.spawnFailed("No matching ingestion job in this wiki.")
+        }
+        if item.state == .failed { try await retryItem(id) }
+    }
+
     // MARK: - Reorder
 
     /// Move a queued item to a new position in its queue. The item is placed

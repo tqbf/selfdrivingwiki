@@ -71,14 +71,15 @@ event kind=bookmark id=u13 change=created seq=15
 event kind=bookmark id=u20 change=created seq=16
 event kind=bookmark id=u13 change=updated seq=17
 event kind=bookmark id=u20 change=deleted seq=18
-event kind=log id=u21 change=created seq=19
-event kind=strategy id=wiki_strategy change=created seq=20
-event kind=strategy id=wiki_strategy change=deleted seq=21
-event kind=chat id=u16 change=created seq=22
-event kind=chat id=u16 change=updated seq=23
+event kind=page id=u6 change=updated seq=19
+event kind=log id=u21 change=created seq=20
+event kind=strategy id=wiki_strategy change=created seq=21
+event kind=strategy id=wiki_strategy change=deleted seq=22
+event kind=chat id=u16 change=created seq=23
 event kind=chat id=u16 change=updated seq=24
-event kind=chat id=u22 change=created seq=25
-event kind=chat id=u22 change=deleted seq=26
-event kind=wikiIndex id=wiki-index change=updated seq=27
-event kind=log id=u23 change=created seq=28
+event kind=chat id=u16 change=updated seq=25
+event kind=chat id=u22 change=created seq=26
+event kind=chat id=u22 change=deleted seq=27
+event kind=wikiIndex id=wiki-index change=updated seq=28
+event kind=log id=u23 change=created seq=29
 # end

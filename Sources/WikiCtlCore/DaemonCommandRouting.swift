@@ -496,12 +496,12 @@ public enum DaemonCommandRoute {
                 try JSONEncoder().encode(DaemonWorkspaceRequest(
                     wikiID: wikiID, id: id.rawValue))
             }
-        case .conflicts(let id):
+        case .conflicts(let id, let full):
             return DaemonCommandCall(
                 family: .workspace,
                 operation: DaemonDomainOperation.Workspace.conflicts) { wikiID in
                 try JSONEncoder().encode(DaemonWorkspaceRequest(
-                    wikiID: wikiID, id: id.rawValue))
+                    wikiID: wikiID, id: id.rawValue, full: full ? true : nil))
             }
         case .create(let name):
             return DaemonCommandCall(
@@ -532,17 +532,19 @@ public enum DaemonCommandRoute {
                 try JSONEncoder().encode(DaemonWorkspaceIDRequest(
                     wikiID: wikiID, id: id.rawValue))
             }
-        case .resolve(let id, let pageID, let body):
+        case .resolve(let id, let pageID, let body, let revision):
             let wireID = id.rawValue
-            let wirePageID = pageID.rawValue
-            return DaemonCommandCall(
-                family: .workspace,
-                operation: DaemonDomainOperation.Workspace.resolve) { wikiID in
+            let wirePageID = pageID?.rawValue
+            // An older daemon must reject this operation, not ignore the revision.
+            let operation = revision == nil && pageID != nil
+                ? DaemonDomainOperation.Workspace.resolve
+                : DaemonDomainOperation.Workspace.resolveWithRevision
+            return DaemonCommandCall(family: .workspace, operation: operation) { wikiID in
                     // The merge body crosses RESOLVED (`-` = stdin reads HERE).
                     let content = try resolveBodySource(body)
                     return try JSONEncoder().encode(DaemonWorkspaceResolveRequest(
                         wikiID: wikiID, id: wireID, pageID: wirePageID,
-                        content: content))
+                        content: content, revision: revision, index: pageID == nil ? true : nil))
             }
         case .retry(let id):
             return DaemonCommandCall(
