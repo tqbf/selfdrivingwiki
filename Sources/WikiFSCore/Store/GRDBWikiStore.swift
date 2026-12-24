@@ -158,7 +158,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     /// `PRAGMA user_version` up to 37, and this store must recognize them as
     /// already-migratable so the ladder is a no-op on re-open (the proven
     /// `if version < N`)
-    private static let currentSchemaVersion = 60
+    private static let currentSchemaVersion = 61
     /// The current schema version (mirrors the former
     /// `SQLiteWikiStore.currentSchemaVersion`). Public so tests can assert the
     /// migration ladder landed at the expected `user_version`.
@@ -1747,6 +1747,50 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                 return .commit
             }
             version = 60
+        }
+
+        if version < 61 {
+            try db.inTransaction(.immediate) {
+                try Self.createWorkspaceIndexConflicts(in: db)
+                // Older chat-only schemas have no workspace data to backfill.
+                guard try db.tableExists("workspaces") else {
+                    try db.execute(sql: "PRAGMA user_version = 61;")
+                    return .commit
+                }
+                // Older retry code could leave an open workspace with parked conflicts.
+                try db.execute(sql: """
+                    UPDATE workspaces SET status = 'conflicted'
+                    WHERE status = 'open' AND EXISTS (
+                        SELECT 1 FROM workspace_conflicts c WHERE c.workspace_id = workspaces.id
+                    );
+                    """)
+                let main = try Self.workspaceMainIndex(on: db).body
+                let rows = try Row.fetchAll(db, sql: """
+                    SELECT id, index_body, index_base_version FROM workspaces
+                    WHERE status = 'conflicted' AND index_body IS NOT NULL;
+                    """)
+                for row in rows {
+                    let id: String = row["id"]
+                    let proposed: String = row["index_body"]
+                    let base: String? = row["index_base_version"]
+                    let hasPageConflict = try Int.fetchOne(db, sql: """
+                        SELECT 1 FROM workspace_conflicts WHERE workspace_id = ? LIMIT 1;
+                        """, arguments: [id]) != nil
+                    // Old index-only conflicts left no conflict row. Preserve the
+                    // proposal for review even if main has since moved again.
+                    if hasPageConflict {
+                        let baseline = base ?? ""
+                        guard main != baseline,
+                              case .conflict = Diff3.merge(base: baseline, ours: main, theirs: proposed)
+                        else { continue }
+                    }
+                    try db.execute(sql: "INSERT INTO workspace_index_conflicts (workspace_id) VALUES (?);",
+                                   arguments: [id])
+                }
+                try db.execute(sql: "PRAGMA user_version = 61;")
+                return .commit
+            }
+            version = 61
         }
 
         // Catch-all fallback: any DB older than `currentSchemaVersion` whose
@@ -3673,6 +3717,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         """)
         try Self.createSourceEmbeddingStateTableV59(in: db)
         try Self.createIngestionWorkspaces(in: db)
+        try Self.createWorkspaceIndexConflicts(in: db)
 
         // v13 search sidecar (kept as an ordinary table post-#634; Tantivy
         // is the sole BM25 leg, no FTS5 virtual table on top).
@@ -9103,6 +9148,28 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     }
 
 
+    private static func createWorkspaceIndexConflicts(in db: Database) throws {
+        try db.execute(sql: """
+            CREATE TABLE IF NOT EXISTS workspace_index_conflicts (
+                workspace_id TEXT PRIMARY KEY NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE
+            );
+            """)
+    }
+
+    private static func workspaceMainIndex(on db: Database) throws -> (body: String, version: Int64?) {
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT COALESCE(body_markdown, '') AS body, version FROM wiki_index WHERE id = 1;
+            """) else { return (WikiIndex.defaultBody, nil) }
+        return (row["body"], row["version"])
+    }
+
+    public func ingestionItemID(for workspaceID: WorkspaceID) throws -> QueueItem.ID? {
+        try dbWriter.read { db in
+            try String.fetchOne(db, sql: "SELECT item_id FROM ingestion_workspaces WHERE workspace_id = ?;",
+                                arguments: [workspaceID.rawValue]).map(QueueItem.ID.init(rawValue:))
+        }
+    }
+
     private static func createIngestionWorkspaces(in db: Database) throws {
         try db.execute(sql: """
         CREATE TABLE IF NOT EXISTS ingestion_workspaces (
@@ -9468,12 +9535,41 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
 
 
     public func workspaceMerge(workspaceID: WorkspaceID) throws -> [String] {
+        try mergeWorkspace(workspaceID: workspaceID, from: .open)
+    }
+
+    private func mergeWorkspace(workspaceID: WorkspaceID, from status: WorkspaceStatus) throws -> [String] {
         var conflicts: [(pageID: String, base: PageVersionID?, workspaceTarget: WorkspaceConflict.Target, mainVersion: PageVersionID?)] = []
         var hasWikiIndexConflict = false
         var mergedPageIDs: [String] = []
-        do {
-            try mutate(event: { _ in nil }) { db in
-                // 1. Mark workspace as 'merging' (.open → .merging, validated).
+        var createdPageIDs: Set<String> = []
+        var didMergeIndex = false
+        try mutateBatch(events: { _ in
+            var events = mergedPageIDs.map {
+                self.localEvent(.page, id: $0, change: createdPageIDs.contains($0) ? .created : .updated)
+            }
+            if didMergeIndex {
+                events.append(self.localEvent(.wikiIndex, id: "wiki-index", change: .updated))
+            }
+            return events
+        }) { db in
+            if status == .conflicted {
+                let unresolved = try Int.fetchOne(db, sql: """
+                    SELECT 1 FROM workspace_conflicts WHERE workspace_id = ?
+                    UNION ALL
+                    SELECT 1 FROM workspace_index_conflicts WHERE workspace_id = ? LIMIT 1;
+                    """, arguments: [workspaceID.rawValue, workspaceID.rawValue]) != nil
+                guard !unresolved else {
+                    throw WikiStoreError.unexpected("Resolve all workspace conflicts before retrying the merge")
+                }
+            }
+            // Roll back tentative publication without releasing the write transaction.
+            try db.inSavepoint {
+                if status == .conflicted {
+                    try self.transitionWorkspace(
+                        on: db, id: workspaceID, to: .open, allowedFrom: [.conflicted]
+                    )
+                }
                 try self.transitionWorkspace(
                     on: db, id: workspaceID, to: .merging, allowedFrom: [.open]
                 )
@@ -9501,17 +9597,15 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                         guard let stagedHash = blobHash else {
                             throw WikiStoreError.unexpected("workspaceMerge: created page \(pageIDStr) has nil blob_hash")
                         }
-                        // Conflict: a page-content ref already exists on main.
-                        let mainRefExists = try Int.fetchOne(
-                            db, sql: "SELECT 1 FROM refs WHERE kind = 'page-content' AND owner_id = ?;",
+                        let mainPageExists = try Int.fetchOne(
+                            db, sql: "SELECT 1 FROM pages WHERE id = ?;",
                             arguments: [pageIDStr]) != nil
-                        if mainRefExists {
-                            if let mainHead {
-                                conflicts.append((pageIDStr, nil, .stagedBlob(stagedHash), mainHead))
-                            }
+                        if mainPageExists {
+                            conflicts.append((pageIDStr, nil, .stagedBlob(stagedHash), mainHead))
                             continue
                         }
                         try self.mintCreatedPage(db: db, workspaceID: workspaceID, pageID: pageID, blobHash: stagedHash, title: title ?? "")
+                        createdPageIDs.insert(pageIDStr)
                         mergedPageIDs.append(pageIDStr)
                     } else if base == nil {
                         // Old-style created page (pre-v35: version_id set, base nil).
@@ -9556,17 +9650,18 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                 """, arguments: [workspaceID.rawValue]) {
                     if let theirs: String = idxRow["index_body"] {
                         let baseIdx: String = idxRow["index_base_version"] ?? ""
-                        let ours: String
-                        if let mainIdxRow = try Row.fetchOne(db, sql: """
-                        SELECT COALESCE(body_markdown, '') AS body_markdown FROM wiki_index WHERE id = 1;
-                        """) {
-                            ours = mainIdxRow["body_markdown"]
-                        } else {
-                            ours = WikiIndex.defaultBody
-                        }
+                        let ours = try Self.workspaceMainIndex(on: db).body
                         // A fast-forward preserves the staged Markdown byte for byte,
                         // including the final newline that a line merge can strip.
-                        switch ours == baseIdx ? .clean(merged: theirs) : Diff3.merge(base: baseIdx, ours: ours, theirs: theirs) {
+                        let merge: Diff3.Result
+                        if ours.utf8.elementsEqual(baseIdx.utf8) {
+                            merge = .clean(merged: theirs)
+                        } else if theirs.utf8.elementsEqual(baseIdx.utf8) || ours.utf8.elementsEqual(theirs.utf8) {
+                            merge = .clean(merged: ours)
+                        } else {
+                            merge = Diff3.merge(base: baseIdx, ours: ours, theirs: theirs)
+                        }
+                        switch merge {
                         case .clean(let mergedText):
                             try db.execute(sql: """
                             INSERT INTO wiki_index (id, body_markdown, updated_at, version)
@@ -9576,6 +9671,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                                 updated_at = excluded.updated_at,
                                 version = wiki_index.version + 1;
                             """, arguments: [mergedText, Date().timeIntervalSince1970])
+                            didMergeIndex = true
                         case .conflict:
                             hasWikiIndexConflict = true
                         }
@@ -9584,8 +9680,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
 
                 // 3. If any conflicts, abort the transaction.
                 if !conflicts.isEmpty || hasWikiIndexConflict {
-                    let conflictCount = conflicts.count + (hasWikiIndexConflict ? 1 : 0)
-                    throw WikiStoreError.unexpected("workspace \(workspaceID) merge: \(conflictCount) conflict(s)")
+                    return .rollback
                 }
 
                 // Resolve links after every target exists, including pages created
@@ -9604,39 +9699,27 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                 try self.transitionWorkspace(
                     on: db, id: workspaceID, to: .merged, allowedFrom: [.merging]
                 )
+                return .commit
             }
-        } catch {
-            // Only park if there were actual conflicts (not a different error).
             if !conflicts.isEmpty || hasWikiIndexConflict {
-                var descriptions = conflicts.map { c in
-                    "\(c.pageID): base=\(c.base?.rawValue ?? "nil") ws=\(c.workspaceTarget.rawValue) main=\(c.mainVersion?.rawValue ?? "nil")"
+                mergedPageIDs.removeAll()
+                didMergeIndex = false
+                if status == .open {
+                    try self.transitionWorkspace(on: db, id: workspaceID, to: .conflicted, allowedFrom: [.open])
                 }
-                if hasWikiIndexConflict { descriptions.append("wiki-index") }
-                DebugLog.store("workspaceMerge: \(descriptions.count) conflict(s) — \(descriptions.joined(separator: "; "))")
-                // Park in a separate transaction.
-                try mutate(event: { _ in nil }) { db in
-                    let nowTS = Date().timeIntervalSince1970
-                    // The merge savepoint rolled back on the conflict throw, so
-                    // status reverted to .open (the step-1 'merging' write was
-                    // undone) — transition from .open, not .merging.
-                    try self.transitionWorkspace(
-                        on: db, id: workspaceID, to: .conflicted, allowedFrom: [.open]
-                    )
-
+                let nowTS = Date().timeIntervalSince1970
+                for conflict in conflicts {
                     try db.execute(sql: """
-                    DELETE FROM workspace_conflicts WHERE workspace_id = ?;
-                    """, arguments: [workspaceID.rawValue])
-
-                    for c in conflicts {
-                        try db.execute(sql: """
                         INSERT INTO workspace_conflicts (workspace_id, page_id, base_version_id, main_version_id, ws_version_id, created_at)
                         VALUES (?, ?, ?, ?, ?, ?);
-                        """, arguments: [workspaceID.rawValue, c.pageID, c.base?.rawValue, c.mainVersion?.rawValue, c.workspaceTarget.rawValue, nowTS])
-                    }
+                        """, arguments: [workspaceID.rawValue, conflict.pageID, conflict.base?.rawValue,
+                                          conflict.mainVersion?.rawValue, conflict.workspaceTarget.rawValue, nowTS])
                 }
-                return []
+                if hasWikiIndexConflict {
+                    try db.execute(sql: "INSERT INTO workspace_index_conflicts (workspace_id) VALUES (?);",
+                                   arguments: [workspaceID.rawValue])
+                }
             }
-            throw error
         }
 
         // Post-merge: re-embed merged pages + append log entry (best-effort).
@@ -9674,8 +9757,8 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
 
     public func workspaceRefresh(workspaceID: WorkspaceID) throws {
         var conflicts: [(pageID: String, base: PageVersionID?, wsVersion: PageVersionID, mainVersion: PageVersionID?)] = []
-        do {
-            try mutate(event: { _ in nil }) { db in
+        try mutate(event: { _ in nil }) { db in
+            try db.inSavepoint {
                 // Guard: must be open.
                 guard let statusRaw = try String.fetchOne(
                     db, sql: "SELECT status FROM workspaces WHERE id = ?;",
@@ -9699,18 +9782,20 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
 
                     // Created pages (version_id NULL) have no version to diff3;
                     // pages where base is already current have no divergence.
-                    if wsVersion == nil || base == nil || mainHead == base {
+                    guard let wsVersion, let base, mainHead != base else { continue }
+                    guard let mainHead else {
+                        conflicts.append((pageIDStr, base, wsVersion, nil))
                         continue
                     }
 
                     // Attempt diff3: base vs main (ours) vs workspace (theirs).
-                    let baseText = try self.fetchVersionBody(db: db, versionID: base!)
-                    let oursText = try self.fetchVersionBody(db: db, versionID: mainHead!)
-                    let theirText = try self.fetchVersionBody(db: db, versionID: wsVersion!)
+                    let baseText = try self.fetchVersionBody(db: db, versionID: base)
+                    let oursText = try self.fetchVersionBody(db: db, versionID: mainHead)
+                    let theirText = try self.fetchVersionBody(db: db, versionID: wsVersion)
 
                     let result = Diff3.merge(base: baseText, ours: oursText, theirs: theirText)
                     guard case .clean(let mergedText) = result else {
-                        conflicts.append((pageIDStr, base, wsVersion!, mainHead))
+                        conflicts.append((pageIDStr, base, wsVersion, mainHead))
                         continue
                     }
 
@@ -9722,20 +9807,12 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                     let nowTS = now.timeIntervalSince1970
 
                     // Fetch the title from the workspace version.
-                    guard let wsVersion else {
-                        throw WikiStoreError.unexpected("workspaceRefresh: missing workspace version for \(pageIDStr)")
-                    }
                     guard let title: String = try String.fetchOne(
                         db, sql: "SELECT title FROM page_versions WHERE id = ?;",
                         arguments: [wsVersion.rawValue]
                     ) else { continue }
 
-                    let sources: [PageVersionSourceInput]
-                    if let mainHead {
-                        sources = try self.unionPageVersionSourceInputs([mainHead, wsVersion], on: db)
-                    } else {
-                        sources = try self.pageVersionSourceInputs(versionID: wsVersion, on: db)
-                    }
+                    let sources = try self.unionPageVersionSourceInputs([mainHead, wsVersion], on: db)
                     let agentID = try self.workspaceVersionAgentID(db: db, pageID: pageID)
                     _ = try self.createPageVersionWithProvenance(on: db, request: .init(
                         pageID: pageID, head: mainHead, mergeParentID: wsVersion, title: title,
@@ -9746,35 +9823,19 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                     ))
                 }
 
-                if !conflicts.isEmpty {
-                    throw WikiStoreError.unexpected("refresh: \(conflicts.count) conflict(s)")
-                }
+                return conflicts.isEmpty ? .commit : .rollback
             }
-        } catch {
             if !conflicts.isEmpty {
-                try mutate(event: { _ in nil }) { db in
-                    let nowTS = Date().timeIntervalSince1970
-                    // Refresh never wrote status in its savepoint (it only
-                    // read-validated ==.open); that savepoint rolled back on the
-                    // conflict throw, so status is still .open here.
-                    try self.transitionWorkspace(
-                        on: db, id: workspaceID, to: .conflicted, allowedFrom: [.open]
-                    )
-
+                let nowTS = Date().timeIntervalSince1970
+                try self.transitionWorkspace(on: db, id: workspaceID, to: .conflicted, allowedFrom: [.open])
+                for conflict in conflicts {
                     try db.execute(sql: """
-                    DELETE FROM workspace_conflicts WHERE workspace_id = ?;
-                    """, arguments: [workspaceID.rawValue])
-
-                    for c in conflicts {
-                        try db.execute(sql: """
                         INSERT INTO workspace_conflicts (workspace_id, page_id, base_version_id, main_version_id, ws_version_id, created_at)
                         VALUES (?, ?, ?, ?, ?, ?);
-                        """, arguments: [workspaceID.rawValue, c.pageID, c.base?.rawValue, c.mainVersion?.rawValue, c.wsVersion.rawValue, nowTS])
-                    }
+                        """, arguments: [workspaceID.rawValue, conflict.pageID, conflict.base?.rawValue,
+                                          conflict.mainVersion?.rawValue, conflict.wsVersion.rawValue, nowTS])
                 }
-                return
             }
-            throw error
         }
     }
 
@@ -9810,10 +9871,122 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     }
 
 
+    public func workspaceConflictReviews(workspaceID: WorkspaceID) throws -> [WorkspaceConflictReview] {
+        try dbWriter.read { db in
+            var reviews = try String.fetchAll(db, sql: """
+                SELECT page_id FROM workspace_conflicts WHERE workspace_id = ? ORDER BY page_id;
+                """, arguments: [workspaceID.rawValue]).compactMap { rawID in
+                try self.workspaceConflictReview(on: db, workspaceID: workspaceID, pageID: PageID(rawValue: rawID))
+            }
+            if let index = try self.workspaceConflictReview(on: db, workspaceID: workspaceID, pageID: nil) {
+                reviews.append(index)
+            }
+            return reviews
+        }
+    }
+
+    private func workspaceConflictReview(
+        on db: Database, workspaceID: WorkspaceID, pageID: PageID?
+    ) throws -> WorkspaceConflictReview? {
+        let base: String?
+        let main: String?
+        let proposed: String
+        var identity: [String?] = [workspaceID.rawValue, pageID?.rawValue]
+        if let pageID {
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT c.base_version_id, c.ws_version_id, c.created_at,
+                       r.version_id, r.blob_hash, p.version AS main_revision, p.body_markdown
+                FROM workspace_conflicts c
+                JOIN workspaces w ON w.id = c.workspace_id AND w.status = 'conflicted'
+                LEFT JOIN workspace_refs r ON r.workspace_id = c.workspace_id
+                    AND r.kind = 'page-content' AND r.owner_id = c.page_id
+                LEFT JOIN pages p ON p.id = c.page_id
+                WHERE c.workspace_id = ? AND c.page_id = ?;
+                """, arguments: [workspaceID.rawValue, pageID.rawValue]) else { return nil }
+            let baseID: String? = row["base_version_id"]
+            let target: String = row["ws_version_id"]
+            let workspaceVersion: String? = row["version_id"]
+            let stagedBlob: String? = row["blob_hash"]
+            guard (workspaceVersion ?? stagedBlob) == target else {
+                throw WikiStoreError.unexpected("Workspace page proposal changed; cannot review the conflict")
+            }
+            base = try baseID.map { try self.fetchVersionBody(db: db, versionID: PageVersionID(rawValue: $0)) }
+            main = row["body_markdown"]
+            if let workspaceVersion {
+                proposed = try self.fetchVersionBody(db: db, versionID: PageVersionID(rawValue: workspaceVersion))
+            } else {
+                guard let data = try Data.fetchOne(db, sql: "SELECT content FROM blobs WHERE hash = ?;",
+                                                  arguments: [target]) else {
+                    throw WikiStoreError.unexpected("Missing staged body for workspace page \(pageID)")
+                }
+                proposed = String(decoding: data, as: UTF8.self)
+            }
+            let currentHead = try Self.pageHeadVersionIDLocked(pageID: pageID, on: db)
+            let mainRevision: Int64? = row["main_revision"]
+            let createdAt: Double = row["created_at"]
+            identity += [baseID, target, currentHead?.rawValue, mainRevision.map { String($0) }, String(createdAt)]
+        } else {
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT w.index_body, w.index_base_version
+                FROM workspace_index_conflicts c JOIN workspaces w ON w.id = c.workspace_id
+                WHERE w.id = ? AND w.status = 'conflicted';
+                """, arguments: [workspaceID.rawValue]) else { return nil }
+            let currentIndex = try Self.workspaceMainIndex(on: db)
+            base = row["index_base_version"]
+            main = currentIndex.body
+            proposed = row["index_body"]
+            identity.append(currentIndex.version.map { String($0) })
+        }
+        identity += [base, main, proposed]
+        let revision = portableSHA256(try JSONEncoder().encode(identity))
+            .map { String(format: "%02x", $0) }.joined()
+        return WorkspaceConflictReview(pageID: pageID, base: base, main: main, proposed: proposed, revision: revision)
+    }
+
+    public func resolveWorkspaceConflict(
+        workspaceID: WorkspaceID, pageID: PageID?, body: String, revision: String
+    ) throws {
+        try resolveWorkspaceConflictLocked(workspaceID: workspaceID, pageID: pageID, body: body, revision: revision)
+    }
+
     public func workspaceResolveConflict(
         workspaceID: WorkspaceID, pageID: PageID, body: String
     ) throws {
+        try resolveWorkspaceConflictLocked(workspaceID: workspaceID, pageID: pageID, body: body, revision: nil)
+    }
+
+    // No event: resolutions only update the workspace; main changes at merge.
+    private func resolveWorkspaceConflictLocked(
+        workspaceID: WorkspaceID, pageID: PageID?, body: String, revision: String?
+    ) throws {
         try mutate(event: { _ in nil }) { db in
+            guard let review = try self.workspaceConflictReview(on: db, workspaceID: workspaceID, pageID: pageID) else {
+                throw WikiStoreError.unexpected("Workspace conflict no longer exists")
+            }
+            if let revision, review.revision != revision {
+                throw WikiStoreError.unexpected("Workspace conflict changed; review it again before resolving")
+            }
+            guard let pageID else {
+                try db.execute(sql: """
+                    UPDATE workspaces SET index_body = ?, index_base_version = ?, updated_at = ? WHERE id = ?;
+                    """, arguments: [body, review.main, Date().timeIntervalSince1970, workspaceID.rawValue])
+                try db.execute(sql: "DELETE FROM workspace_index_conflicts WHERE workspace_id = ?;",
+                               arguments: [workspaceID.rawValue])
+                return
+            }
+            let mainHead = try Self.pageHeadVersionIDLocked(pageID: pageID, on: db)
+            if revision == nil {
+                let unchanged = try Int.fetchOne(db, sql: """
+                    SELECT 1 FROM workspace_conflicts c
+                    JOIN pages p ON p.id = c.page_id
+                    JOIN page_versions v ON v.id = c.main_version_id
+                    WHERE c.workspace_id = ? AND c.page_id = ? AND c.main_version_id = ?
+                      AND p.updated_at <= c.created_at AND v.saved_at <= c.created_at;
+                    """, arguments: [workspaceID.rawValue, pageID.rawValue, mainHead?.rawValue]) != nil
+                guard unchanged else {
+                    throw WikiStoreError.unexpected("Main changed; use a fresh workspace conflict review to resolve")
+                }
+            }
             let bodyData = Data(body.utf8)
             let hash = portableSHA256( bodyData)
                 .map { String(format: "%02x", $0) }.joined()
@@ -9823,40 +9996,18 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             // New workspace version (parent = workspace's current head).
             let wsHead = try Self.workspacePageVersionLocked(
                 workspaceID: workspaceID, pageID: pageID, on: db)
-            let title: String
-            if let wsHead {
-                title = try String.fetchOne(
-                    db, sql: "SELECT title FROM page_versions WHERE id = ?;",
-                    arguments: [wsHead.rawValue]) ?? ""
-            } else {
-                // Created-page staging: title lives in workspace_refs.title.
-                title = try String.fetchOne(
-                    db, sql: """
-                    SELECT title FROM workspace_refs
-                    WHERE workspace_id = ? AND kind = 'page-content' AND owner_id = ?;
-                    """, arguments: [workspaceID.rawValue, pageID.rawValue]) ?? ""
+            guard let mainHead, let title = try String.fetchOne(
+                db, sql: "SELECT title FROM pages WHERE id = ?;", arguments: [pageID.rawValue]
+            ) else {
+                throw WikiStoreError.unexpected("Cannot resolve a page conflict without a main page and version")
             }
-
-            // 3a. For created-page conflicts, the page may not exist on main yet.
-            let pageExists = try Int.fetchOne(
-                db, sql: "SELECT 1 FROM pages WHERE id = ?;",
-                arguments: [pageID.rawValue]) != nil
-            if !pageExists {
-                let slug = try self.uniqueSlug(from: title, id: pageID, on: db)
-                try db.execute(sql: """
-                INSERT INTO pages (id, title, slug, body_markdown, created_at, updated_at, version)
-                VALUES (?, ?, ?, '', ?, ?, 1);
-                """, arguments: [pageID.rawValue, title, slug, nowTS, nowTS])
-            }
-
-            let mainHead = try Self.pageHeadVersionIDLocked(pageID: pageID, on: db)
             let resolvedSources: [PageVersionSourceInput]
-            if let wsHead, let mainHead {
+            if let wsHead {
                 resolvedSources = try self.unionPageVersionSourceInputs([mainHead, wsHead], on: db)
-            } else if let wsHead {
-                resolvedSources = try self.pageVersionSourceInputs(versionID: wsHead, on: db)
             } else {
-                resolvedSources = try self.workspaceRefSourceInputs(workspaceID: workspaceID, pageID: pageID, on: db)
+                let staged = try self.workspaceRefSourceInputs(workspaceID: workspaceID, pageID: pageID, on: db)
+                let main = try self.pageVersionSourceInputs(versionID: mainHead, on: db)
+                resolvedSources = Array(Set(staged + main))
             }
             let agentID = try self.workspaceVersionAgentID(db: db, pageID: pageID)
             _ = try self.createPageVersionWithProvenance(on: db, request: .init(
@@ -9876,13 +10027,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
 
 
     public func workspaceRetryMerge(workspaceID: WorkspaceID) throws {
-        try mutate(event: { _ in nil }) { db in
-            try self.transitionWorkspace(
-                on: db, id: workspaceID, to: .open, allowedFrom: [.conflicted]
-            )
-        }
-        // Now attempt the merge again.
-        _ = try workspaceMerge(workspaceID: workspaceID)
+        _ = try mergeWorkspace(workspaceID: workspaceID, from: .conflicted)
     }
 
 
@@ -13962,11 +14107,14 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         let now = Date()
         let nowTS = now.timeIntervalSince1970
 
-        // Fetch the title from theirs (workspace version).
-        let title = try String.fetchOne(
-            db, sql: "SELECT title FROM page_versions WHERE id = ?;",
-            arguments: [wsVersionID.rawValue]
-        ) ?? ""
+        // A body-only workspace change must not undo a main title edit.
+        let baseTitle = try String.fetchOne(db, sql: "SELECT title FROM page_versions WHERE id = ?;",
+                                           arguments: [baseVersionID.rawValue])
+        let workspaceTitle = try String.fetchOne(db, sql: "SELECT title FROM page_versions WHERE id = ?;",
+                                                arguments: [wsVersionID.rawValue])
+        let mainTitle = try String.fetchOne(db, sql: "SELECT title FROM pages WHERE id = ?;",
+                                           arguments: [pageID.rawValue])
+        let title = ((workspaceTitle == baseTitle) ? mainTitle : workspaceTitle) ?? ""
 
         let sanitizedTitle = WikiNameRules.sanitized(title)
         let slug = try self.uniqueSlug(from: sanitizedTitle, id: pageID, on: db)

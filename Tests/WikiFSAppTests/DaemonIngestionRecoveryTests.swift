@@ -67,7 +67,6 @@ struct DaemonIngestionRecoveryTests {
         let engine = QueueEngine(store: queue, workerFactory: factory)
         await engine.start()
         let result = await engine.waitForCompletion(of: item.id, deadline: .seconds(10))
-        _ = await engine.shutdownForHandoff()
         let recovered = try #require(try queue.getItem(item.id))
         let record = try #require(try store.ingestionWorkspace(for: item.id))
         #expect(record.id == workspace)
@@ -86,8 +85,25 @@ struct DaemonIngestionRecoveryTests {
             #expect(recovered.state == .failed)
             #expect(record.status == (point == .conflict ? .conflicted : .abandoned))
             #expect(try store.markedSourceIDs().isEmpty)
-            if point == .conflict { #expect(try store.getWikiIndex().body == "human") }
+            if point == .conflict {
+                #expect(try store.getWikiIndex().body == "human")
+                let review = try #require(try store.workspaceConflictReviews(workspaceID: workspace).first)
+                try store.resolveWorkspaceConflict(workspaceID: workspace, pageID: nil,
+                                                   body: "human and agent", revision: review.revision)
+                try store.workspaceRetryMerge(workspaceID: workspace)
+                let linked = try #require(try store.ingestionItemID(for: workspace))
+                #expect(linked == item.id)
+                try await engine.resumePublishedIngestion(linked, wikiID: fixture.wiki.id)
+                try await engine.waitForCompletion(of: linked, deadline: .seconds(10)).get()
+                try await engine.resumePublishedIngestion(linked, wikiID: fixture.wiki.id)
+                let completed = try #require(try queue.getItem(linked))
+                #expect(completed.state == .completed)
+                #expect(completed.attempt == item.attempt + 1)
+                #expect(try store.getWikiIndex().body == "human and agent")
+                #expect(try store.markedSourceIDs() == [item.payload.sourceIDs[0].rawValue])
+            }
         }
+        _ = await engine.shutdownForHandoff()
     }
 }
 #endif

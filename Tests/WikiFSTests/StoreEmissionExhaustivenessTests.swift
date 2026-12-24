@@ -11,6 +11,11 @@ struct StoreEmissionExhaustivenessTests {
             contentsOf: root.appendingPathComponent("Sources/WikiFSCore/Store/GRDBWikiStore.swift"),
             encoding: .utf8)
 
+        let resolver = source.range(of: "private func resolveWorkspaceConflictLocked(").map { start in
+            source[start.lowerBound...].prefix(upTo: source[start.upperBound...]
+                .range(of: "\n    public func ")?.lowerBound ?? source.endIndex)
+        }
+
         for signature in [
             "public func createPage(",
             "public func updatePage(",
@@ -22,6 +27,7 @@ struct StoreEmissionExhaustivenessTests {
             "public func discardCancelledIngestion(",
             "public func workspaceRefresh(",
             "public func workspaceResolveConflict(",
+            "public func resolveWorkspaceConflict(",
             "public func restorePage(",
             "public func revertPage(",
             "public func appendDerivedMarkdown(",
@@ -50,6 +56,10 @@ struct StoreEmissionExhaustivenessTests {
             let routesThroughMutate = implementation.contains("mutate(")
                 || (signature == "public func workspaceWritePage("
                     && implementation.contains("try stageWorkspacePage("))
+                || ((signature == "public func workspaceResolveConflict("
+                    || signature == "public func resolveWorkspaceConflict(")
+                    && implementation.contains("try resolveWorkspaceConflictLocked(")
+                    && resolver?.contains("mutate(") == true)
                 || implementation.contains("appendDerivedMarkdownInternal(")
                 || (signature == "public func reembedSourceIfNeeded("
                     && implementation.contains("runSourceEmbedding(")

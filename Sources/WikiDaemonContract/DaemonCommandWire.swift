@@ -300,10 +300,12 @@ public struct DaemonBookmarkListRequest: Codable, Equatable, Sendable {
 public struct DaemonWorkspaceRequest: Codable, Equatable, Sendable {
     public let wikiID: String
     public let id: String
+    public let full: Bool?
 
-    public init(wikiID: String, id: String) {
+    public init(wikiID: String, id: String, full: Bool? = nil) {
         self.wikiID = wikiID
         self.id = id
+        self.full = full
     }
 }
 
@@ -825,16 +827,21 @@ public struct DaemonWorkspaceIDRequest: Codable, Equatable, Sendable {
 public struct DaemonWorkspaceResolveRequest: Codable, Equatable, Sendable {
     public let wikiID: String
     public let id: String
-    public let pageID: String
+    public let pageID: String?
     public let content: String
+    public let revision: String?
+    public let index: Bool?
 
     public init(
-        wikiID: String, id: String, pageID: String, content: String
+        wikiID: String, id: String, pageID: String?, content: String,
+        revision: String? = nil, index: Bool? = nil
     ) {
         self.wikiID = wikiID
         self.id = id
         self.pageID = pageID
         self.content = content
+        self.revision = revision
+        self.index = index
     }
 }
 

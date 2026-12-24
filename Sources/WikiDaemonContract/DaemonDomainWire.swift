@@ -595,6 +595,7 @@ public enum DaemonDomainOperation {
         public static let merge = "merge"
         public static let refresh = "refresh"
         public static let resolve = "resolve"
+        public static let resolveWithRevision = "resolveWithRevision"
         public static let retry = "retry"
         public static let reap = "reap"
     }

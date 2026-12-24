@@ -615,15 +615,20 @@ public enum CLIReference {
                     commandLine: "refresh --id W",
                     options: [CLIOption("--id <workspace-id>", required: true, summary: "the workspace")]),
                 CLILeaf(
-                    "conflicts", summary: "list per-page conflict details",
-                    commandLine: "conflicts --id W",
-                    options: [CLIOption("--id <workspace-id>", required: true, summary: "the workspace")]),
-                CLILeaf(
-                    "resolve", summary: "resolve a conflict with the given body",
-                    commandLine: "resolve --id W --page P --body-file <path|->",
+                    "conflicts", summary: "list page and index conflicts with revision tokens",
+                    commandLine: "conflicts --id W [--full]",
                     options: [
                         CLIOption("--id <workspace-id>", required: true, summary: "the workspace"),
-                        CLIOption("--page <page-id>", required: true, summary: "the conflicting page"),
+                        CLIOption("--full", summary: "include the base, main, and proposed bodies"),
+                    ]),
+                CLILeaf(
+                    "resolve", summary: "resolve a page or index conflict with the given body",
+                    commandLine: "resolve --id W (--page P | --index) --body-file <path|-> [--revision TOKEN]",
+                    options: [
+                        CLIOption("--id <workspace-id>", required: true, summary: "the workspace"),
+                        CLIOption("--page <page-id>", summary: "resolve the specified page instead of the index"),
+                        CLIOption("--index", summary: "resolve the wiki index instead of a page"),
+                        CLIOption("--revision <token>", summary: "revision from workspace conflicts; required with --index"),
                         CLIOption("--body-file <path|->", required: true, summary: "the resolved body; `-` reads stdin"),
                     ]),
                 CLILeaf(

@@ -22,4 +22,19 @@ Worker cancellation before merge removes the open workspace link when it abandon
 
 Older runs have no link. The migration cannot prove publication from a workspace name. The guarantee applies to runs that create a link under v60.
 
+## Resolve a conflict
+
+Use the workspace ID from the failed ingestion. Select the same wiki for each command.
+
+```sh
+wikictl --wiki "$wiki" workspace conflicts --id "$workspace" --full
+wikictl --wiki "$wiki" workspace resolve --id "$workspace" --page "$page" --revision "$page_revision" --body-file page.md
+wikictl --wiki "$wiki" workspace resolve --id "$workspace" --index --revision "$index_revision" --body-file index.md
+wikictl --wiki "$wiki" workspace retry --id "$workspace"
+```
+
+Review the base, current main, and proposed text for each listed conflict. Write the complete resolved body to a file. Use the revision from that target’s review. Run only the resolution commands for targets that have conflicts. If the revision is stale, inspect the conflict again before you edit the file.
+
+Resolution changes the workspace only. Retry publishes the entire workspace or keeps it for more review. After publication, the daemon requeues the failed ingestion for bookkeeping without a new agent run. If the queue is unavailable after publication, repeat `workspace retry` to resume bookkeeping. The command does not revive cancelled jobs.
+
 Use `DaemonIngestionPublicationTests` for publication outcomes. Use `IngestIsolationTests` for CLI routing. Test live provider environment propagation separately. A scripted result does not prove that a model followed the prompts.

@@ -26,8 +26,8 @@ public enum WorkspaceCommand {
         case abandon(id: WorkspaceID)
         case merge(id: WorkspaceID)
         case refresh(id: WorkspaceID)
-        case conflicts(id: WorkspaceID)
-        case resolve(id: WorkspaceID, pageID: PageID, body: BodySource)
+        case conflicts(id: WorkspaceID, full: Bool = false)
+        case resolve(id: WorkspaceID, pageID: PageID?, body: BodySource, revision: String? = nil)
         case retry(id: WorkspaceID)
         case reap(ttl: TimeInterval)
     }
@@ -54,10 +54,10 @@ public enum WorkspaceCommand {
             return try await merge(id: id, in: store)
         case .refresh(let id):
             return try await refresh(id: id, in: store)
-        case .conflicts(let id):
-            return try await conflicts(id: id, in: store)
-        case .resolve(let id, let pageID, let body):
-            return try await resolve(id: id, pageID: pageID, body: body, in: store)
+        case .conflicts(let id, let full):
+            return try conflicts(id: id, full: full, in: store)
+        case .resolve(let id, let pageID, let body, let revision):
+            return try await resolve(id: id, pageID: pageID, body: body, revision: revision, in: store)
         case .retry(let id):
             return try await retry(id: id, in: store)
         case .reap(let ttl):
@@ -119,8 +119,11 @@ public enum WorkspaceCommand {
 
     // MARK: - conflicts
 
-    private static func conflicts(id: WorkspaceID, in store: WikiStore) async throws -> Result {
-        let conflicts = try await store.workspaceConflicts(workspaceID: id)
+    private static func conflicts(id: WorkspaceID, full: Bool, in store: WikiStore) throws -> Result {
+        guard let localStore = store as? GRDBWikiStore else {
+            throw Failure.message("workspace conflict inspection requires a local wiki store")
+        }
+        let conflicts = try localStore.workspaceConflictReviews(workspaceID: id)
         if conflicts.isEmpty {
             // #1230 (axi.md principle 5): the stdout "(no conflicts)" marker
             // predates the zero-results convention and stays byte-identical;
@@ -130,27 +133,46 @@ public enum WorkspaceCommand {
                 output: "(no conflicts)", didCommit: false,
                 stderrOutput: ZeroResults.note("workspace conflicts \(id.rawValue)"))
         }
-        let lines = conflicts.map { c in
-            let page = c.pageID.rawValue
-            let base = c.baseVersionID?.rawValue ?? "—"
-            let main = c.mainVersionID?.rawValue ?? "—"
-            let ws = c.workspaceTarget.rawValue
-            return "\(page)\tbase=\(base.prefix(12))\tmain=\(main.prefix(12))\tws=\(ws.prefix(12))"
+        let reviews = conflicts.map { conflict in
+            let target = conflict.pageID?.rawValue ?? "index"
+            let header = "\(target)\trevision=\(conflict.revision)"
+            guard full else { return header }
+            return [
+                header,
+                inspectionBody("base", conflict.base),
+                inspectionBody("main", conflict.main),
+                inspectionBody("proposed", conflict.proposed),
+            ].joined(separator: "\n")
         }
-        return Result(output: lines.joined(separator: "\n"), didCommit: false)
+        return Result(output: reviews.joined(separator: full ? "\n\n" : "\n"), didCommit: false)
+    }
+
+    private static func inspectionBody(_ label: String, _ body: String?) -> String {
+        guard let body else { return "--- \(label) (missing) ---" }
+        return "--- \(label) (\(body.utf8.count) bytes) ---\n\(body)"
     }
 
     // MARK: - resolve
 
     private static func resolve(
-        id: WorkspaceID, pageID: PageID, body: BodySource, in store: WikiStore
+        id: WorkspaceID, pageID: PageID?, body: BodySource, revision: String?, in store: WikiStore
     ) async throws -> Result {
-        // The body source resolves HERE (file path or `-` = stdin), the same
-        // deferred read every other body-carrying action performs. The daemon
-        // execution path hands this an `.inline` body (resolved CLI-side).
+        guard revision != "", pageID != nil || revision != nil else {
+            throw Failure.message("workspace resolve: --revision requires a token and is required with --index")
+        }
+        // The daemon receives an inline body; the CLI reads the file or stdin.
         let bodyText = try resolveBodySource(body)
-        try await store.workspaceResolveConflict(workspaceID: id, pageID: pageID, body: bodyText)
-        return Result(output: "resolved \(pageID.rawValue) in \(id.rawValue)", didCommit: true)
+        if let revision {
+            guard let localStore = store as? GRDBWikiStore else {
+                throw Failure.message("revision-checked workspace resolution requires a local wiki store")
+            }
+            try localStore.resolveWorkspaceConflict(
+                workspaceID: id, pageID: pageID, body: bodyText, revision: revision)
+        } else if let pageID {
+            try await store.workspaceResolveConflict(workspaceID: id, pageID: pageID, body: bodyText)
+        }
+        let target = pageID?.rawValue ?? "index"
+        return Result(output: "resolved \(target) in \(id.rawValue)", didCommit: true)
     }
 
     // MARK: - retry
