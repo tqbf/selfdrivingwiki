@@ -158,7 +158,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     /// `PRAGMA user_version` up to 37, and this store must recognize them as
     /// already-migratable so the ladder is a no-op on re-open (the proven
     /// `if version < N`)
-    private static let currentSchemaVersion = 59
+    private static let currentSchemaVersion = 60
     /// The current schema version (mirrors the former
     /// `SQLiteWikiStore.currentSchemaVersion`). Public so tests can assert the
     /// migration ladder landed at the expected `user_version`.
@@ -1738,6 +1738,15 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                 return .commit
             }
             version = 59
+        }
+
+        if version < 60 {
+            try db.inTransaction(.immediate) {
+                try Self.createIngestionWorkspaces(in: db)
+                try db.execute(sql: "PRAGMA user_version = 60;")
+                return .commit
+            }
+            version = 60
         }
 
         // Catch-all fallback: any DB older than `currentSchemaVersion` whose
@@ -3663,6 +3672,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         ) WITHOUT ROWID;
         """)
         try Self.createSourceEmbeddingStateTableV59(in: db)
+        try Self.createIngestionWorkspaces(in: db)
 
         // v13 search sidecar (kept as an ordinary table post-#634; Tantivy
         // is the sole BM25 leg, no FTS5 virtual table on top).
@@ -9093,6 +9103,109 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     }
 
 
+    private static func createIngestionWorkspaces(in db: Database) throws {
+        try db.execute(sql: """
+        CREATE TABLE IF NOT EXISTS ingestion_workspaces (
+            item_id TEXT PRIMARY KEY NOT NULL,
+            attempt INTEGER NOT NULL,
+            workspace_id TEXT NOT NULL UNIQUE REFERENCES workspaces(id),
+            staged_sources BLOB NOT NULL
+        );
+        """)
+    }
+
+    public struct IngestionSource: Codable, Sendable {
+        public let id: SourceID
+        public let version: Int
+        public let name: String
+
+        public init(_ source: SourceSummary) {
+            id = source.id
+            version = source.version
+            name = source.effectiveName
+        }
+    }
+
+    public struct IngestionWorkspace: Sendable {
+        public let id: WorkspaceID
+        public let attempt: Int
+        public let status: WorkspaceStatus
+        public let sources: [IngestionSource]
+    }
+
+    public func ingestionWorkspace(for item: QueueItem.ID) throws -> IngestionWorkspace? {
+        try dbWriter.read { db in try Self.ingestionWorkspace(for: item, on: db) }
+    }
+
+    private static func ingestionWorkspace(for item: QueueItem.ID, on db: Database) throws -> IngestionWorkspace? {
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT i.workspace_id, i.attempt, i.staged_sources, w.status
+            FROM ingestion_workspaces i LEFT JOIN workspaces w ON w.id = i.workspace_id
+            WHERE i.item_id = ?;
+            """, arguments: [item.rawValue]) else { return nil }
+        guard let raw: String = row["status"], let status = WorkspaceStatus(rawValue: raw) else {
+            throw WikiStoreError.unexpected("Cannot verify the ingestion workspace. Check the wiki before you retry.")
+        }
+        return IngestionWorkspace(
+            id: WorkspaceID(rawValue: row["workspace_id"]), attempt: row["attempt"], status: status,
+            sources: try JSONDecoder().decode([IngestionSource].self, from: row["staged_sources"]))
+    }
+
+    /// Replace only the unpublished workspace that the worker inspected before staging.
+    /// The workspace and its queue association commit together. Neither changes main.
+    public func beginIngestionWorkspace(
+        for attempt: QueueAttemptID, sources: [IngestionSource], replacing expected: WorkspaceID?
+    ) throws -> WorkspaceID {
+        let data = try JSONEncoder().encode(sources)
+        return try mutate(event: { _ in nil }) { db in
+            let prior = try Self.ingestionWorkspace(for: attempt.itemID, on: db)
+            guard prior?.id == expected, !sources.isEmpty else {
+                throw WikiStoreError.unexpected("The ingestion workspace changed before launch.")
+            }
+            if let prior {
+                switch prior.status {
+                case .open where prior.attempt <= attempt.attempt:
+                    try self.abandonWorkspace(id: prior.id)
+                case .abandoned where prior.attempt < attempt.attempt:
+                    break // Explicit retry.
+                default:
+                    throw WikiStoreError.unexpected("Cannot replace ingestion workspace \(prior.id.rawValue) (\(prior.status.rawValue)).")
+                }
+            }
+            let id = try self.createWorkspace(name: "Ingestion \(attempt.itemID)", activityID: nil)
+            try db.execute(sql: """
+                INSERT INTO ingestion_workspaces (item_id, attempt, workspace_id, staged_sources)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(item_id) DO UPDATE SET attempt = excluded.attempt,
+                    workspace_id = excluded.workspace_id, staged_sources = excluded.staged_sources;
+                """, arguments: [attempt.itemID.rawValue, attempt.attempt, id.rawValue, data])
+            return id
+        }
+    }
+
+    /// Halt and shutdown cancel the worker but can requeue the same attempt.
+    /// Remove only its open workspace link. A user cancellation stays terminal in the queue.
+    public func discardCancelledIngestion(workspaceID: WorkspaceID) throws {
+        try mutate(event: { _ in nil }) { db in
+            try self.transitionWorkspace(on: db, id: workspaceID, to: .abandoned, allowedFrom: [.open])
+            try db.execute(sql: "DELETE FROM workspace_refs WHERE workspace_id = ?;", arguments: [workspaceID.rawValue])
+            try db.execute(sql: "DELETE FROM ingestion_workspaces WHERE workspace_id = ?;", arguments: [workspaceID.rawValue])
+        }
+    }
+
+    public func markIngestionSource(_ source: IngestionSource) throws {
+        _ = try mutate(event: { (changed: Bool) in
+            changed ? self.localEvent(.source, id: source.id.rawValue, change: .updated) : nil
+        }) { db in
+            let now = Date().timeIntervalSince1970
+            try db.execute(sql: """
+                UPDATE sources SET ingested_at = ?, updated_at = ?
+                WHERE id = ? AND version = ? AND ingested_at IS NULL;
+                """, arguments: [now, now, source.id.rawValue, source.version])
+            return db.changesCount > 0
+        }
+    }
+
     public func createWorkspace(name: String?, activityID: String?) throws -> WorkspaceID {
         let id = WorkspaceID(rawValue: ULID.generate())
         let now = Date().timeIntervalSince1970
@@ -9781,7 +9894,10 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             // Select stale open workspace IDs.
             let staleIDs = try String.fetchAll(
                 db,
-                sql: "SELECT id FROM workspaces WHERE status = 'open' AND updated_at < ?;",
+                sql: """
+                    SELECT id FROM workspaces WHERE status = 'open' AND updated_at < ?
+                    AND NOT EXISTS (SELECT 1 FROM ingestion_workspaces WHERE workspace_id = workspaces.id);
+                    """,
                 arguments: [cutoff]
             )
             // Delete refs + conflicts, then mark abandoned (mirrors

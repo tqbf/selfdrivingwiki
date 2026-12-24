@@ -246,10 +246,11 @@ struct SourceReembeddingTests {
         try fixture.store.reconcileEmbeddingModel(model.adapter.identifier)
         try fixture.append("Legacy Markdown")
         try fixture.store.storeSourceChunks(id: fixture.sourceID, chunks: [Fixture.oldChunk])
-        try fixture.execute("DROP TABLE source_embedding_state; PRAGMA user_version = 58;")
+        try fixture.execute("DROP TABLE ingestion_workspaces; DROP TABLE source_embedding_state; PRAGMA user_version = 58;")
 
         let migrated = try GRDBWikiStore(databaseURL: fixture.databaseURL)
-        #expect(migrated.pragmaValue("user_version") == "59")
+        #expect(migrated.pragmaValue("user_version") == String(GRDBWikiStore.schemaVersion))
+        #expect(try migrated.ingestionWorkspace(for: .init(rawValue: "legacy")) == nil)
         try migrated.reconcileEmbeddingModel(model.adapter.identifier)
         #expect(try fixture.chunks() == [Fixture.oldChunk])
         #expect(try migrated.sourceEmbeddingWork(model: model.adapter, kind: .upgrade, limit: 10).isEmpty)

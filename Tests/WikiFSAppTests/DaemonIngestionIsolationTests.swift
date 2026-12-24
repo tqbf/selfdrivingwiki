@@ -112,9 +112,14 @@ struct DaemonIngestionIsolationTests {
             launcherFactoryResolver: { _ in factory }, queueStore: try QueueStore(databaseURL: fixture.queueDatabase),
             resolveSelectedProvider: { agent }, resolveProviderConfig: { config },
             providerServices: UnavailableAgentProviderServices())
+        let attempt = QueueAttemptID(itemID: .init(rawValue: "fixture"), attempt: 0)
+        let interrupted = try store.beginIngestionWorkspace(for: attempt, sources: [.init(source)], replacing: nil)
+        _ = try await store.workspaceWritePage(workspaceID: interrupted, pageID: .init(rawValue: ULID.generate()),
+                                         title: "Interrupted", body: "partial work")
         // Keep cancellation local to the worker, not the test task.
         let worker = Task {
-            try await provider.runIngestion(wikiID: wiki, sourceIDs: [source.id], queueItemID: .init(rawValue: "fixture"),
+            try await provider.runIngestion(wikiID: wiki, sourceIDs: [source.id],
+                                            attemptID: attempt,
                                             onProgress: { _ in }, onTranscript: nil, onUsage: nil, onLiveUsage: nil,
                                             onLogPaths: nil, onPendingPermission: nil, onReport: nil)
         }
@@ -128,6 +133,10 @@ struct DaemonIngestionIsolationTests {
         }
         let profiles = await backend.startedProfiles
         let workspace = try #require(profiles.first?.runContext?.workspaceID)
+        #expect(try store.workspaceSummary(id: interrupted)?.status == .abandoned)
+        #expect(try store.resolveTitleToID("Interrupted") == nil)
+        let linked = try store.ingestionWorkspace(for: attempt.itemID)
+        #expect(linked?.id == (outcome == .cancelled ? nil : workspace))
         #expect(profiles.allSatisfy { $0.runContext?.workspaceID == workspace })
         #expect(await backend.sendCount == 3)
         #expect(try store.workspaceSummary(id: workspace)?.status == (outcome == .success ? .merged : .abandoned))
