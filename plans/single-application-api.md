@@ -97,8 +97,13 @@ run the same authorization code and the same tests.
   check found queue commands on gRPC in production
   (`GRPCQueueCommandClient`, #1498) and the queue and chat event streams
   on the XPC workload client. Phase 3 moved `StartChat`, `ContinueChat`,
-  and `SendChatMessage` onto the coordinator's gRPC session.
-  `GetChatDiagnostics`, `ResetChatDiagnostics`, and
+  and `SendChatMessage` onto the coordinator's gRPC session. The daemon
+  answers a gRPC `StartChat` request that carries a thinking override
+  with a typed capability mismatch and creates no chat, because the
+  handler rejects non-empty `thinking_options` by design (#1496), where
+  the legacy XPC route accepted the override; no app-side call site
+  constructs `ChatStartRequest` today, so no production path reaches
+  this divergence. `GetChatDiagnostics`, `ResetChatDiagnostics`, and
   `ResolveChatPermission` keep XPC workload wrappers because the daemon
   answers them over gRPC with typed capability-mismatch failures
   (#1496): the schema messages cannot carry the export-reference

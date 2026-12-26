@@ -8,8 +8,13 @@ queue commands also run on gRPC in production (#1498, #1504, #1509).
 Phase 3 moved the chat request surface to the coordinator's gRPC
 session. `SubmitChatTurn`, `StopChat`, `GetChatSessionState`, and
 `SetChatConfigOption` run on gRPC. The coordinator routes `StartChat`,
-`ContinueChat`, and `SendChatMessage` through the gRPC session.
-`GetChatDiagnostics`, `ResetChatDiagnostics`, and `ResolveChatPermission`
+`ContinueChat`, and `SendChatMessage` through the gRPC session. The
+daemon answers a gRPC `StartChat` request that carries a thinking
+override with a typed capability mismatch and creates no chat, because
+the handler rejects non-empty `thinking_options` by design (#1496),
+where the legacy XPC route accepted the override; no app-side call site
+constructs `ChatStartRequest` today, so no production path reaches this
+divergence. `GetChatDiagnostics`, `ResetChatDiagnostics`, and `ResolveChatPermission`
 keep their XPC workload wrappers: the daemon answers them over gRPC with
 typed capability-mismatch failures (#1496), and the schema messages
 cannot carry the engine requirements — the export-reference binding for
