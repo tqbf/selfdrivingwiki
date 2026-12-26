@@ -301,6 +301,15 @@ public final class QueueStore: @unchecked Sendable {
     ///   idempotency key for follow-on operations (the fetch drain's format
     ///   job). `ON CONFLICT(dedupe_key) DO NOTHING` + a same-transaction
     ///   select-by-key make concurrent inserts return one item.
+    /// - v12: the job ledger of the single-application-api plan (decision
+    ///   D7) — nullable `queue_items.job_id` (indexed) linking every import
+    ///   item to its durable `jobs` row, `submission_receipts` (the
+    ///   `SubmitJob` idempotency key: caller + wiki + submission),
+    ///   `job_attempts` (one publication attempt record per job), and
+    ///   `resolution_receipts` (one conflict-resolution decision per job,
+    ///   target, reviewed revision). No foreign keys from the ledger to
+    ///   `queue_items`: jobs and receipts are the durable record and survive
+    ///   queue-item pruning.
     private static let migrator: DatabaseMigrator = {
         var m = DatabaseMigrator()
 
@@ -584,6 +593,73 @@ public final class QueueStore: @unchecked Sendable {
             """)
         }
 
+        // v12: the job ledger (single-application-api Phase 1, decision D7).
+        // Every import queue item is execution detail under a job: enqueue
+        // creates the `jobs` row (state QUEUED) and links it in the same
+        // transaction. The ledger tables carry no foreign keys into
+        // `queue_items` — jobs and receipts are the durable record the wiki
+        // keeps after queue history is pruned. `state` stores the wiki.api.v1
+        // `JobState` names; `intent` stores the `SubmitJob` intent arm names.
+        // Column-existence guard + `IF NOT EXISTS` keep hand-rolled-era
+        // databases and dev databases from an intermediate build safe (same
+        // pattern as v10/v11).
+        m.registerMigration("v12_job_ledger") { db in
+            let existing = Set(try db.columns(in: "queue_items").map(\.name))
+            if !existing.contains("job_id") {
+                try db.execute(sql: """
+                ALTER TABLE queue_items ADD COLUMN job_id TEXT;
+                """)
+            }
+            try db.execute(sql: """
+            CREATE INDEX IF NOT EXISTS idx_queue_items_job_id
+                ON queue_items(job_id) WHERE job_id IS NOT NULL;
+            """)
+            try db.execute(sql: """
+            CREATE TABLE IF NOT EXISTS jobs (
+                id         TEXT PRIMARY KEY,
+                wiki_id    TEXT NOT NULL,
+                state      TEXT NOT NULL,
+                intent     TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            """)
+            try db.execute(sql: """
+            CREATE INDEX IF NOT EXISTS idx_jobs_wiki_id
+                ON jobs(wiki_id, created_at DESC);
+            """)
+            try db.execute(sql: """
+            CREATE TABLE IF NOT EXISTS submission_receipts (
+                caller_id     TEXT NOT NULL,
+                wiki_id       TEXT NOT NULL,
+                submission_id TEXT NOT NULL,
+                job_id        TEXT NOT NULL,
+                created_at    INTEGER NOT NULL,
+                PRIMARY KEY (caller_id, wiki_id, submission_id)
+            ) WITHOUT ROWID;
+            """)
+            try db.execute(sql: """
+            CREATE TABLE IF NOT EXISTS job_attempts (
+                job_id        TEXT NOT NULL,
+                attempt       INTEGER NOT NULL,
+                queue_item_id TEXT,
+                started_at    INTEGER,
+                finished_at   INTEGER,
+                outcome       TEXT,
+                PRIMARY KEY (job_id, attempt)
+            ) WITHOUT ROWID;
+            """)
+            try db.execute(sql: """
+            CREATE TABLE IF NOT EXISTS resolution_receipts (
+                job_id            TEXT NOT NULL,
+                target            TEXT NOT NULL,
+                reviewed_revision TEXT NOT NULL,
+                resolved_at       INTEGER NOT NULL,
+                PRIMARY KEY (job_id, target, reviewed_revision)
+            ) WITHOUT ROWID;
+            """)
+        }
+
         return m
     }()
 
@@ -689,7 +765,7 @@ public final class QueueStore: @unchecked Sendable {
     private static let selectColumns = """
         id, queue, wiki_id, payload, state, ordering_key,
         provider_id, attempt, error, created_at, started_at, finished_at,
-        admission_reason, admission_checked_at
+        admission_reason, admission_checked_at, job_id
     """
 
     /// Decode a stored `queue` raw value into a `QueueKind`.
@@ -750,6 +826,9 @@ public final class QueueStore: @unchecked Sendable {
         // durable admission status (nil when no blocker is recorded).
         let admissionReason: String? = row["admission_reason"]
         let admissionCheckedAt: Int64? = row["admission_checked_at"]
+        // SQL/Row boundary: the raw TEXT column wraps as the linked job's
+        // typed id (nil when the item carries no job).
+        let jobID: JobID? = (row["job_id"] as String?).map { JobID(rawValue: $0) }
 
         let queue = try decodeQueueKind(queueRaw)
         guard let state = QueueItemState(rawValue: stateRaw) else {
@@ -771,7 +850,8 @@ public final class QueueStore: @unchecked Sendable {
             startedAt: startedAt,
             finishedAt: finishedAt,
             admissionReason: admissionReason,
-            admissionCheckedAt: admissionCheckedAt
+            admissionCheckedAt: admissionCheckedAt,
+            jobID: jobID
         )
     }
 
@@ -786,6 +866,59 @@ public final class QueueStore: @unchecked Sendable {
             sql: "SELECT COALESCE(MAX(ordering_key), 0) + 1000 FROM queue_items WHERE queue = ?;",
             arguments: [queue.rawValue]) ?? 0
         return maxKey
+    }
+
+    // MARK: - Job ledger helpers
+
+    /// The wiki.api.v1 intent arm for a queue kind — non-nil exactly for the
+    /// import kinds, which today is every kind the queue has. Extraction
+    /// converts a source (`ConvertIntent`); ingestion publishes the converted
+    /// markdown (`IngestIntent`); the legacy `transcription` raw value
+    /// canonicalizes to extraction. A future non-import kind would return
+    /// `nil` and its items would keep `job_id` NULL. Exhaustive over
+    /// `QueueKind` (no `default`) so adding a kind forces this decision to be
+    /// revisited — the kind-to-value mapping is data, kept in this one table.
+    private static func jobIntent(for queue: QueueKind) -> JobIntent? {
+        switch queue {
+        case .extraction, .transcription: return .convert
+        case .ingestion: return .ingest
+        }
+    }
+
+    /// Create the durable job row for one import item (state `QUEUED`) and
+    /// return its id. Called inside the enqueue transaction so the item and
+    /// its job commit together.
+    private static func insertJob(
+        _ db: Database, wikiID: WikiID, intent: JobIntent, now: Int64
+    ) throws -> JobID {
+        let jobID = JobID(rawValue: ULID.generate())
+        try db.execute(
+            sql: """
+            INSERT INTO jobs (id, wiki_id, state, intent, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?);
+            """,
+            arguments: [
+                jobID.rawValue, wikiID.rawValue,
+                JobState.queued.rawValue, intent.rawValue, now, now,
+            ])
+        return jobID
+    }
+
+    /// Mirror a queue item's state transition onto the state of the job the
+    /// item is linked to (single-application-api Phase 1). A no-op for items
+    /// without a job (a future non-import kind, or rows persisted before
+    /// v12): the subselect yields NULL and the UPDATE matches nothing. Phase
+    /// 2's job operations own the job-side transitions from there on; until
+    /// then the queue item is the execution truth and the job row follows it.
+    private static func mirrorJobState(
+        _ db: Database, itemID: QueueItem.ID, to state: QueueItemState, at now: Int64
+    ) throws {
+        try db.execute(
+            sql: """
+            UPDATE jobs SET state = ?, updated_at = ?
+            WHERE id = (SELECT job_id FROM queue_items WHERE id = ?);
+            """,
+            arguments: [JobState(state).rawValue, now, itemID.rawValue])
     }
 
     // MARK: - Public API: Enqueue
@@ -812,6 +945,11 @@ public final class QueueStore: @unchecked Sendable {
                 let now = Self.nowMillis()
                 let payloadJSON = try Self.encodePayload(request.payload)
 
+                // The job ledger link (single-application-api Phase 1, D7):
+                // every import enqueue commits its durable job row in the
+                // same transaction as the item. The dedupe path links the
+                // job after the insert race resolves, so a lost race leaves
+                // no orphaned job row behind.
                 if let dedupeKey {
                     try db.execute(
                         sql: """
@@ -841,20 +979,43 @@ public final class QueueStore: @unchecked Sendable {
                             code: -1,
                             message: "deduped enqueue inserted no readable row for \(dedupeKey.rawValue)")
                     }
-                    return try Self.readItem(from: row)
+                    var item = try Self.readItem(from: row)
+
+                    // The winner's job: created and linked here when the
+                    // resolved row carries none yet — the insert above just
+                    // landed, or the race was won by a pre-ledger host. A
+                    // row that already carries a job (a current-host race
+                    // winner) is returned untouched.
+                    if item.jobID == nil, let intent = Self.jobIntent(for: item.queue) {
+                        let linked = try Self.insertJob(db, wikiID: item.wikiID, intent: intent, now: now)
+                        try db.execute(
+                            sql: "UPDATE queue_items SET job_id = ? WHERE id = ?;",
+                            arguments: [linked.rawValue, item.id.rawValue])
+                        item.jobID = linked
+                    }
+                    return item
+                }
+
+                let jobID: JobID?
+                if let intent = Self.jobIntent(for: request.queue) {
+                    jobID = try Self.insertJob(db, wikiID: request.wikiID, intent: intent, now: now)
+                } else {
+                    jobID = nil
                 }
 
                 try db.execute(
                     sql: """
                     INSERT INTO queue_items
                         (id, queue, wiki_id, payload, state, ordering_key,
-                         provider_id, attempt, error, created_at, started_at, finished_at)
+                         provider_id, attempt, error, created_at, started_at, finished_at,
+                         job_id)
                     VALUES
-                        (?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?, NULL, NULL);
+                        (?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?, NULL, NULL, ?);
                     """,
                     arguments: [
                         id.rawValue, request.queue.rawValue, request.wikiID.rawValue, payloadJSON,
                         QueueItemState.queued.rawValue, orderingKey, now,
+                        jobID?.rawValue,
                     ])
 
                 return QueueItem(
@@ -869,7 +1030,8 @@ public final class QueueStore: @unchecked Sendable {
                     error: nil,
                     createdAt: now,
                     startedAt: nil,
-                    finishedAt: nil
+                    finishedAt: nil,
+                    jobID: jobID
                 )
             }
         }
@@ -999,6 +1161,282 @@ public final class QueueStore: @unchecked Sendable {
         }
     }
 
+    // MARK: - Public API: Job ledger (single-application-api Phase 1)
+
+    /// Decode one `jobs` row.
+    private static func readJob(from row: Row) throws -> JobRecord {
+        let id = JobID(rawValue: row["id"] as String? ?? "")
+        let wikiID = WikiID(rawValue: row["wiki_id"] as String? ?? "")
+        let stateRaw: String = row["state"]
+        guard let state = JobState(rawValue: stateRaw) else {
+            throw QueueStoreError.sqlite(code: -1, message: "Unknown job state: \(stateRaw)")
+        }
+        let intent = (row["intent"] as String?).flatMap(JobIntent.init(rawValue:))
+        let createdAt: Int64 = row["created_at"]
+        let updatedAt: Int64 = row["updated_at"]
+        return JobRecord(
+            id: id, wikiID: wikiID, state: state, intent: intent,
+            createdAt: createdAt, updatedAt: updatedAt)
+    }
+
+    private static let jobSelectColumns = "id, wiki_id, state, intent, created_at, updated_at"
+
+    /// Read one job by id, or `nil` when no row matches.
+    public func job(for id: JobID) throws -> JobRecord? {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.read { db in
+                let row = try Row.fetchOne(
+                    db,
+                    sql: "SELECT \(Self.jobSelectColumns) FROM jobs WHERE id = ?;",
+                    arguments: [id.rawValue])
+                guard let row else { return nil }
+                return try Self.readJob(from: row)
+            }
+        }
+    }
+
+    /// Read the job linked to a queue item, or `nil` when the item has no
+    /// job (a future non-import kind, or a row persisted before the v12
+    /// migration).
+    public func job(forQueueItemID id: QueueItem.ID) throws -> JobRecord? {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.read { db in
+                let row = try Row.fetchOne(
+                    db,
+                    sql: """
+                    SELECT \(Self.jobSelectColumns)
+                    FROM jobs
+                    WHERE id = (SELECT job_id FROM queue_items WHERE id = ?);
+                    """,
+                    arguments: [id.rawValue])
+                guard let row else { return nil }
+                return try Self.readJob(from: row)
+            }
+        }
+    }
+
+    /// Every job recorded for one wiki, newest first: acceptance time, then
+    /// job id descending (the `ListJobs` order).
+    public func jobs(wikiID: WikiID) throws -> [JobRecord] {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.read { db in
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                    SELECT \(Self.jobSelectColumns)
+                    FROM jobs
+                    WHERE wiki_id = ?
+                    ORDER BY created_at DESC, id DESC;
+                    """,
+                    arguments: [wikiID.rawValue])
+                return try rows.map { try Self.readJob(from: $0) }
+            }
+        }
+    }
+
+    /// Decode one `submission_receipts` row.
+    private static func readSubmissionReceipt(from row: Row) throws -> SubmissionReceipt {
+        SubmissionReceipt(
+            callerID: CallerID(rawValue: row["caller_id"] as String? ?? ""),
+            wikiID: WikiID(rawValue: row["wiki_id"] as String? ?? ""),
+            submissionID: SubmissionID(rawValue: row["submission_id"] as String? ?? ""),
+            jobID: JobID(rawValue: row["job_id"] as String? ?? ""),
+            createdAt: row["created_at"])
+    }
+
+    /// Record the idempotency receipt of one submission acceptance, keyed by
+    /// caller, wiki, and submission id (the `SubmitJob` key). A duplicate key
+    /// is a replay: the FIRST receipt is returned unchanged and no second row
+    /// is created, so a lost reply recovers the original job.
+    @discardableResult
+    public func recordSubmissionReceipt(
+        callerID: CallerID, wikiID: WikiID, submissionID: SubmissionID, jobID: JobID
+    ) throws -> SubmissionReceipt {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.write { db in
+                try db.execute(
+                    sql: """
+                    INSERT INTO submission_receipts
+                        (caller_id, wiki_id, submission_id, job_id, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(caller_id, wiki_id, submission_id) DO NOTHING;
+                    """,
+                    arguments: [
+                        callerID.rawValue, wikiID.rawValue, submissionID.rawValue,
+                        jobID.rawValue, Self.nowMillis(),
+                    ])
+                guard let row = try Row.fetchOne(
+                    db,
+                    sql: """
+                    SELECT caller_id, wiki_id, submission_id, job_id, created_at
+                    FROM submission_receipts
+                    WHERE caller_id = ? AND wiki_id = ? AND submission_id = ?;
+                    """,
+                    arguments: [callerID.rawValue, wikiID.rawValue, submissionID.rawValue]) else {
+                    throw QueueStoreError.sqlite(
+                        code: -1,
+                        message: "submission receipt insert produced no readable row for \(submissionID.rawValue)")
+                }
+                return try Self.readSubmissionReceipt(from: row)
+            }
+        }
+    }
+
+    /// Read one submission receipt by its idempotency key, or `nil` when
+    /// this caller has no submission under that id on this wiki.
+    public func submissionReceipt(
+        callerID: CallerID, wikiID: WikiID, submissionID: SubmissionID
+    ) throws -> SubmissionReceipt? {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.read { db in
+                let row = try Row.fetchOne(
+                    db,
+                    sql: """
+                    SELECT caller_id, wiki_id, submission_id, job_id, created_at
+                    FROM submission_receipts
+                    WHERE caller_id = ? AND wiki_id = ? AND submission_id = ?;
+                    """,
+                    arguments: [callerID.rawValue, wikiID.rawValue, submissionID.rawValue])
+                guard let row else { return nil }
+                return try Self.readSubmissionReceipt(from: row)
+            }
+        }
+    }
+
+    /// Record one publication attempt under a job (the ledger's durable form
+    /// of a `QueueAttemptID`). Re-recording the same `(job, attempt)` updates
+    /// the row in place, so a retried write is idempotent.
+    public func recordJobAttempt(
+        jobID: JobID,
+        attempt: Int,
+        queueItemID: QueueItem.ID?,
+        startedAt: Int64?,
+        finishedAt: Int64?,
+        outcome: String?
+    ) throws {
+        try Self.wrap {
+            let queue = try self.queue()
+            try queue.write { db in
+                try db.execute(
+                    sql: """
+                    INSERT INTO job_attempts
+                        (job_id, attempt, queue_item_id, started_at, finished_at, outcome)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(job_id, attempt) DO UPDATE SET
+                        queue_item_id = excluded.queue_item_id,
+                        started_at = excluded.started_at,
+                        finished_at = excluded.finished_at,
+                        outcome = excluded.outcome;
+                    """,
+                    arguments: [
+                        jobID.rawValue, attempt, queueItemID?.rawValue,
+                        startedAt, finishedAt, outcome,
+                    ])
+            }
+        }
+    }
+
+    /// Decode one `job_attempts` row.
+    private static func readJobAttempt(from row: Row) throws -> JobAttemptRecord {
+        JobAttemptRecord(
+            jobID: JobID(rawValue: row["job_id"] as String? ?? ""),
+            attempt: row["attempt"],
+            queueItemID: (row["queue_item_id"] as String?).map { QueueItemID(rawValue: $0) },
+            startedAt: row["started_at"],
+            finishedAt: row["finished_at"],
+            outcome: row["outcome"])
+    }
+
+    /// Every recorded attempt of one job, attempt number ascending.
+    public func jobAttempts(jobID: JobID) throws -> [JobAttemptRecord] {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.read { db in
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                    SELECT job_id, attempt, queue_item_id, started_at, finished_at, outcome
+                    FROM job_attempts
+                    WHERE job_id = ?
+                    ORDER BY attempt ASC;
+                    """,
+                    arguments: [jobID.rawValue])
+                return try rows.map { try Self.readJobAttempt(from: $0) }
+            }
+        }
+    }
+
+    /// Record one conflict-resolution decision, keyed by job, target, and the
+    /// reviewed revision token the caller echoed. A replay under the same key
+    /// returns the first receipt and creates no second row — the durable form
+    /// of `ResolveJobConflict` replay semantics.
+    @discardableResult
+    public func recordResolutionReceipt(
+        jobID: JobID, target: String, reviewedRevision: String
+    ) throws -> ResolutionReceipt {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.write { db in
+                try db.execute(
+                    sql: """
+                    INSERT INTO resolution_receipts
+                        (job_id, target, reviewed_revision, resolved_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(job_id, target, reviewed_revision) DO NOTHING;
+                    """,
+                    arguments: [jobID.rawValue, target, reviewedRevision, Self.nowMillis()])
+                guard let row = try Row.fetchOne(
+                    db,
+                    sql: """
+                    SELECT job_id, target, reviewed_revision, resolved_at
+                    FROM resolution_receipts
+                    WHERE job_id = ? AND target = ? AND reviewed_revision = ?;
+                    """,
+                    arguments: [jobID.rawValue, target, reviewedRevision]) else {
+                    throw QueueStoreError.sqlite(
+                        code: -1,
+                        message: "resolution receipt insert produced no readable row for \(jobID.rawValue)")
+                }
+                return ResolutionReceipt(
+                    jobID: JobID(rawValue: row["job_id"] as String? ?? ""),
+                    target: row["target"],
+                    reviewedRevision: row["reviewed_revision"],
+                    resolvedAt: row["resolved_at"])
+            }
+        }
+    }
+
+    /// Every recorded resolution receipt of one job, resolution time
+    /// ascending.
+    public func resolutionReceipts(jobID: JobID) throws -> [ResolutionReceipt] {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.read { db in
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                    SELECT job_id, target, reviewed_revision, resolved_at
+                    FROM resolution_receipts
+                    WHERE job_id = ?
+                    ORDER BY resolved_at ASC, target ASC;
+                    """,
+                    arguments: [jobID.rawValue])
+                return rows.map {
+                    ResolutionReceipt(
+                        jobID: JobID(rawValue: $0["job_id"] as String? ?? ""),
+                        target: $0["target"],
+                        reviewedRevision: $0["reviewed_revision"],
+                        resolvedAt: $0["resolved_at"])
+                }
+            }
+        }
+    }
+
     // MARK: - Public API: State transitions
 
     /// Transition an item from `.queued` → `.running`, recording the provider
@@ -1025,6 +1463,7 @@ public final class QueueStore: @unchecked Sendable {
                     try Self.casTransitionFailure(
                         db, id: id, allowedFrom: [.queued], to: .running)
                 }
+                try Self.mirrorJobState(db, itemID: id, to: .running, at: now)
             }
         }
     }
@@ -1048,6 +1487,7 @@ public final class QueueStore: @unchecked Sendable {
                     try Self.casTransitionFailure(
                         db, id: id, allowedFrom: [.running], to: .completed)
                 }
+                try Self.mirrorJobState(db, itemID: id, to: .completed, at: now)
             }
         }
     }
@@ -1072,6 +1512,7 @@ public final class QueueStore: @unchecked Sendable {
                     try Self.casTransitionFailure(
                         db, id: id, allowedFrom: [.running], to: .failed)
                 }
+                try Self.mirrorJobState(db, itemID: id, to: .failed, at: now)
             }
         }
     }
@@ -1096,6 +1537,7 @@ public final class QueueStore: @unchecked Sendable {
                     try Self.casTransitionFailure(
                         db, id: id, allowedFrom: [.queued, .running], to: .cancelled)
                 }
+                try Self.mirrorJobState(db, itemID: id, to: .cancelled, at: now)
             }
         }
     }
@@ -1119,6 +1561,10 @@ public final class QueueStore: @unchecked Sendable {
                     try Self.casTransitionFailure(
                         db, id: id, allowedFrom: [.running], to: .queued)
                 }
+                // The halt path requeues a running item; the job mirrors back
+                // to QUEUED so the ledger matches the item's live state
+                // (Phase 1 mirroring — the queue item is the execution truth).
+                try Self.mirrorJobState(db, itemID: id, to: .queued, at: Self.nowMillis())
             }
         }
     }
@@ -1148,6 +1594,10 @@ public final class QueueStore: @unchecked Sendable {
                     try Self.casTransitionFailure(
                         db, id: id, allowedFrom: [.failed, .cancelled], to: .queued)
                 }
+                // Phase 1 mirroring: a queue-level retry re-queues the same
+                // item, so its job mirrors back to QUEUED. Proper RetryJob
+                // semantics (a new job) arrive with Phase 2.
+                try Self.mirrorJobState(db, itemID: id, to: .queued, at: Self.nowMillis())
 
                 let kind = try Self.fetchQueueKind(db, id: id)
                 let newOrderingKey = try Self.nextOrderingKey(db, for: kind)
@@ -1281,7 +1731,28 @@ public final class QueueStore: @unchecked Sendable {
                 SET state = 'queued', provider_id = NULL, started_at = NULL
                 WHERE state = 'running';
                 """)
-                return db.changesCount
+                let resetCount = db.changesCount
+                // Mirror the crash recovery onto the ledger: the jobs of the
+                // reset items — exactly those whose job state was RUNNING —
+                // go back to QUEUED so the ledger matches the items.
+                if resetCount > 0 {
+                    try db.execute(
+                        sql: """
+                        UPDATE jobs
+                        SET state = ?, updated_at = ?
+                        WHERE state = ?
+                          AND id IN (
+                              SELECT job_id FROM queue_items
+                              WHERE state = 'queued' AND job_id IS NOT NULL
+                          );
+                        """,
+                        arguments: [
+                            JobState(QueueItemState.queued).rawValue,
+                            Self.nowMillis(),
+                            JobState(QueueItemState.running).rawValue,
+                        ])
+                }
+                return resetCount
             }
         }
     }

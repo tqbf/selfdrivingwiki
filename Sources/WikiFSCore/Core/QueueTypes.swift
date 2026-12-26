@@ -252,6 +252,13 @@ public struct QueueItem: Codable, Sendable, Identifiable {
     /// Epoch milliseconds of the last admission check that recorded
     /// `admissionReason`. `nil` together with a `nil` reason.
     public var admissionCheckedAt: Int64?
+    /// The job this item is execution detail under (single-application-api
+    /// Phase 1, decision D7). Set for every import enqueue — both live queue
+    /// kinds are import work; `nil` for a future non-import kind and for
+    /// rows persisted before the ledger migration. Additive + optional:
+    /// rows and wire payloads from before this field decode with `nil`
+    /// (XPC payload compatibility).
+    public var jobID: JobID?
 
     public init(
         id: ID,
@@ -267,7 +274,8 @@ public struct QueueItem: Codable, Sendable, Identifiable {
         startedAt: Int64? = nil,
         finishedAt: Int64? = nil,
         admissionReason: String? = nil,
-        admissionCheckedAt: Int64? = nil
+        admissionCheckedAt: Int64? = nil,
+        jobID: JobID? = nil
     ) {
         self.id = id
         self.queue = queue
@@ -283,6 +291,7 @@ public struct QueueItem: Codable, Sendable, Identifiable {
         self.finishedAt = finishedAt
         self.admissionReason = admissionReason
         self.admissionCheckedAt = admissionCheckedAt
+        self.jobID = jobID
     }
 }
 
