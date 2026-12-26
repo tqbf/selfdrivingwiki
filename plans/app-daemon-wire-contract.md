@@ -1,8 +1,17 @@
 # App–daemon wire contract over gRPC
 
-Status: **first slice implemented, families NOT migrated** (the XPC
-workload route stays production until family parity passes — see
-`plans/daemon-only-access.md` and the step list below).
+Status: **store traffic runs on gRPC in production** (#1490, #1498, #1502,
+#1504, #1505, #1508), with no XPC store selector. The Phase 0
+reconciliation of `plans/single-application-api.md` checked the call
+sites: registry writes, page operations, search, payload transfers, and
+queue commands also run on gRPC in production (#1498, #1504, #1509).
+`SubmitChatTurn`, `StopChat`, `GetChatSessionState`, and
+`SetChatConfigOption` run on gRPC. `RelinquishQueue` and six chat RPCs
+have XPC workload wrappers and no production gRPC call site, and
+`OpenStore`, `CloseStore`, `GetStoreChangeToken`, and `ResolveWiki` have
+no client wrapper. [`plans/single-application-api.md`](single-application-api.md)
+owns the remaining convergence and the family status. See
+`plans/daemon-only-access.md` for the daemon-only steps.
 
 ## What this is
 
@@ -60,7 +69,8 @@ the selected tier — build it first with `make app-daemon-interop`.
 ## Store cutover
 
 The app uses gRPC for all store traffic, with no XPC store selector.
-Registry, admission, and queue and chat workload transports did not change.
+The XPC admission selector still issues the session credential. The
+queue and chat event streams still ride the XPC workload client.
 
 **Signed smoke + paired benchmark.** The AC.1 signed smoke passed on 2026-12-16.
 The owner accepted an AC.6 exception for cold connect (6.685 ms vs. a 2.170 ms budget)

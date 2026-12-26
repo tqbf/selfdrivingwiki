@@ -1,0 +1,288 @@
+# One application API
+
+Status: **Phase 0 (record and gate) is implemented**. Phases 1–5 each
+need their own implementation plan. Decisions D1–D10 were settled in
+planning on 2026-12-26.
+
+## Why this plan exists
+
+Self Driving Wiki has two Protocol Buffers packages:
+
+- `wiki.api.v1` is the application protocol. Remote clients use it: phone,
+  browser, and CLI. The contract is `plans/application-protocol-v1.md`. The
+  schemas are in `Protocol/wiki-api/`.
+- `wikid.appdaemon.v1` is the app–daemon contract. The Mac app uses it to
+  drive the bundled `wikid` daemon over a Unix socket. The contract is
+  `plans/app-daemon-wire-contract.md`. The schemas are in
+  `Protocol/app-daemon/`.
+
+Two contracts with no rule between them drift apart. The app gains a full
+surface. Remote clients get a smaller copy of each feature. This plan stops
+that drift. `wiki.api.v1` becomes the only application API. The app–daemon
+contract becomes internal plumbing.
+
+The operator's position sets the direction: there is one application API, and
+the project makes it as good as possible.
+
+## Decisions
+
+Each decision holds until a later plan changes it here.
+
+**D1. `wiki.api.v1` is the only application API.** A user-facing feature is
+designed there first.
+
+**D2. `wikid.appdaemon.v1` is internal plumbing.** It ships with the app. It
+is not a second API. No remote client receives it.
+
+**D3. The daemon serves `WikiApi` on its Unix socket.** One component
+implements the service. The daemon mounts it on the socket. The application
+server mounts the same component behind the authenticated proxy. The socket
+already admits a local user through `AdmitSession`. That admission is the
+identity check at the transport boundary on the socket.
+
+**D4. One-way rule.** An operation in `wiki.api.v1` is never also served to
+the app through the app–daemon contract. When both contracts have an
+operation, the app uses `wiki.api.v1`. The app–daemon copy retires under the
+breaking-change rules of `plans/app-daemon-wire-contract.md`.
+
+**D5. Every app–daemon RPC carries one tag.** The tag is the comment line
+directly above the `rpc` in
+`Protocol/app-daemon/proto/wikid/appdaemon/v1/service.proto`:
+
+- `// api-scope: internal` means the operation stays on the app–daemon
+  contract.
+- `// api-scope: pending-public(#<issue>)` means `wiki.api.v1` will serve
+  the operation. The issue tracks the move.
+
+`AppDaemonProtoCoverageTests` fails on an untagged RPC, on an unknown tag
+value, and on a `pending-public` tag with no issue number. A retired
+operation takes its tag with it.
+
+**D6. Share tooling, not types.** Both packages use the same pinned
+toolchain, the same check pipeline, and the same conventions. They do not
+share message types. A type shared with a frozen package freezes every field
+the daemon needs. The two error-detail types stay separate because they make
+different promises.
+
+**D7. One record for import work.** The job and submission ledger of
+`wiki.api.v1` is the durable record of the daemon for import work. A queue
+item is execution detail under a `JobId`. The app submits, cancels, and
+retries jobs through `wiki.api.v1`. The app–daemon queue RPCs keep queue
+administration and live observation only.
+
+**D8. The first remote release freezes v1.** No remote client has shipped.
+The use of `wiki.api.v1` on the socket can add wire-compatible changes to v1
+until the first phone or browser release ships. Every change regenerates the
+baseline and updates `WikiAPIContractTests`.
+
+**D9. Identity on the socket.** `GetCapabilitiesReply.principal.login` is the
+name of the local account that runs the daemon. `display_name` is absent.
+The principal can access each wiki on the machine, as the app can today.
+`DaemonSessionStore.SessionContext` carries only a credential and a
+connection ID, so the provider reads the account name in its own process.
+
+**D10. One authorization path.** The socket listener and the proxy listener
+run the same authorization code and the same tests.
+
+## Current state (2026-12-26)
+
+- **Store traffic runs on gRPC in production.** PRs #1490, #1498, #1502,
+  #1504, #1505, and #1508 moved registry writes, lifecycle, store, handshake,
+  and store events to gRPC. `plans/app-daemon-wire-contract.md` states under
+  "Store cutover": "The app uses gRPC for all store traffic, with no XPC
+  store selector."
+- **Admission, capabilities, registry reads, and the event stream have run
+  on gRPC since the first slice** (#1487).
+- **Queue and chat reconciliation happened in Phase 0.** The call-site
+  check found queue commands on gRPC in production
+  (`GRPCQueueCommandClient`, #1498) and the queue and chat event streams
+  on the XPC workload client. `RelinquishQueue` and six chat RPCs have
+  XPC workload wrappers and no production gRPC call site.
+  `OpenStore`, `CloseStore`, `GetStoreChangeToken`, and `ResolveWiki`
+  have no client wrapper.
+- **The coverage test classifies by the reconciled status and enforces the
+  tag gate.** `AppDaemonProtoCoverageTests` carries the production and
+  schema-only sets from the call-site reconciliation. It fails on an
+  untagged RPC, on an unknown tag value, and on a `pending-public` tag
+  with no issue number.
+- **Restart recovery and conflict resolution exist for daemon ingestion**
+  (#1524, #1525, `plans/daemon-ingestion-workspaces.md`). Schema v60 links a
+  queue item to its workspace.
+- **`wiki.api.v1` is schema-only** (#1526). Its generated Swift is
+  messages-only: `run_codegen` in `scripts/app-daemon-proto.sh` runs
+  `protoc-gen-swift` alone for `PROTO_MODULE=wiki-api`. A service target
+  needs `GRPCCore` and `GRPCProtobuf`, as
+  `Protocol/app-daemon/generated/swift/wikid/appdaemon/v1/service.grpc.swift`
+  does.
+- **The listener accepts more than one service.** `DaemonGRPCListener.start()`
+  builds `GRPCServer(transport:services:)` with a services array
+  (`Sources/WikiDaemonGRPC/DaemonGRPCListener.swift`).
+- **Two status sentences were stale.** The status line of
+  `plans/app-daemon-wire-contract.md` and the app–daemon row of `PLAN.md`
+  said that no family had migrated. This plan's documentation pull request
+  corrected both.
+
+## The overlap between the two contracts
+
+`service.proto` declares 54 RPCs. This is the starting classification for
+the tags of D5. Phase 0 applies it.
+
+**`pending-public` (12).** Each has a counterpart in `wiki.api.v1`:
+
+| `wikid.appdaemon.v1` | `wiki.api.v1` |
+| --- | --- |
+| `GetCapabilities` | `GetCapabilities` |
+| `ListWikis` | `ListWikis` |
+| `GetPage`, `ListPages` | `GetPage`, `ListPages` |
+| `ReadPayloadChunk` | `ReadContent` |
+| `BeginPayloadUpload`, `AppendPayloadChunk`, `CommitPayloadUpload` | `BeginUpload`, `WriteUpload`, `FinishUpload` |
+| `EnqueueItem`, `CancelItem`, `RetryItem` | `SubmitJob`, `CancelJob`, `RetryJob` |
+| `SubscribeEvents` | `WatchJobs`, for job events only |
+
+Two items need care. The app binds its session credential to one daemon
+instance. The app–daemon `GetCapabilitiesReply` carries that instance ID.
+Phase 2 decides where the app reads it after it adopts `wiki.api.v1`.
+`SubscribeEvents` also streams registry and store events. That stream stays
+`internal` for those families.
+
+**`internal` (28).** No public counterpart is planned in v1:
+
+- Admission: `AdmitSession`.
+- Registry writes: `CreateWiki`, `DeleteWiki`, `RenameWiki`, `ResolveWiki`.
+- Store session: `OpenStore`, `CloseStore`, `GetStoreChangeToken`,
+  `ResolveStoreOutcome`, `GetStoreSessionBootstrap`, `GetStoreSinkHandshake`.
+- Store operations: `StoreSmall`, `StoreList`, `StoreBlob`, `StoreMutation`.
+- Queue administration and observation: `GetQueueSnapshot`,
+  `CancelAllInFlight`, `PauseQueue`, `ResumeQueue`, `HaltQueue`, `ReorderItem`,
+  `HasActiveWork`, `LoadQueueTranscript`, `LoadQueueActivitySnapshots`,
+  `LoadQueueReport`, `LoadQueueReportSummaries`, `GetQueueOwnershipStatus`,
+  `RelinquishQueue`.
+
+**`internal` until a product decision (14).** Search (`Search`,
+`Autocomplete`, `UpgradeSearchIndex`), page writing (`UpsertPage`), and the
+ten chat RPCs. A tag changes to `pending-public(#issue)` when public search,
+editing, or chat becomes a product decision. A public version is designed
+fresh. It is not a promotion of the internal messages.
+
+## Queue items and jobs
+
+D7 changes what a queue item means. Today a queue item is the record of one
+import.
+
+| Queue concept today | `wiki.api.v1` |
+| --- | --- |
+| `QueueItem` (`Sources/WikiFSCore/Core/QueueTypes.swift`) | `Job` |
+| `QueueItemState`: `queued`, `running`, `completed`, `failed`, `cancelled` | `JobState`, which adds `CANCELLING`, `AWAITING_INPUT`, and `NEEDS_REVIEW` |
+| `QueueAttemptID(itemID, attempt)` | one publication attempt record under a `JobId` |
+| The workspace link of schema v60 and the workspace status | the outcome of a publication attempt |
+| `workspace_conflicts`, `workspace_index_conflicts` | the `Conflict` list of a job in `AWAITING_INPUT` |
+| `wikictl workspace resolve` with a revision | `ResolveJobConflict` |
+| none | a submission receipt keyed by caller, wiki, and `SubmissionId` |
+
+Two behaviors are new for the daemon. Today a conflict marks the queue item
+`failed` and keeps the workspace. Under D7 the job enters `AWAITING_INPUT`.
+Today a resolution replaces the body in the workspace and leaves no receipt.
+Under D7 a resolution is also a durable receipt keyed by job, target, and
+reviewed revision. The contract states both in
+`plans/application-protocol-v1.md`.
+
+The Job ledger is the source of truth from the first day of Phase 1. An
+import queue item without a `JobId` fails a test.
+
+## Phases
+
+### Phase 0 — Record and gate
+
+1. Documentation: this plan, its row in `PLAN.md`, and the two corrected
+   status sentences.
+2. Tag gate: apply the starting classification in `service.proto`. Extend
+   `AppDaemonProtoCoverageTests` with the assertions of D5. Replace the
+   stale two-list classification with the real family status.
+3. Open one tracking issue for each `pending-public` group.
+
+### Phase 1 — One record for import work
+
+1. Design the ledger in the daemon store: jobs, submission receipts,
+   publication attempts, and resolution receipts.
+2. Put a `JobId` on each import queue item.
+3. Move queue administration and observation RPCs to production gRPC.
+4. Keep job-level calls on their current route until Phase 2 serves them.
+   Do not move them to gRPC only to move them again.
+
+### Phase 2 — `WikiApi` on the socket
+
+1. Generate the service stubs for `PROTO_MODULE=wiki-api` into a separate
+   SwiftPM target. `WikiAPIContract` stays messages-only.
+2. Write `WikiApiServiceProvider` as one component that does not know which
+   process runs it. Mount it in `DaemonGRPCListener.start()`.
+3. Serve the reads first: `GetCapabilities`, `ListWikis`, `GetSource`,
+   `GetPage`, `ListPages`, and `ReadContent`. Serve uploads and job
+   operations after Phase 1.
+4. The app adopts each operation through `wiki.api.v1`. Under D4, each
+   adoption retires the app–daemon copy or changes its tag.
+5. Run the conformance scenarios of `plans/application-protocol-v1.md`
+   against the local daemon. The scenarios that name gRPC-Web, a browser, a
+   phone, or a proxy wait for Phase 4.
+
+### Phase 3 — Chat
+
+Chat moves to the app–daemon contract as `plans/app-daemon-wire-contract.md`
+plans. Its RPCs stay `internal`.
+
+### Phase 4 — Application server
+
+Mount the same `WikiApiServiceProvider` behind the authenticated proxy on a
+second listener. Run the remaining scenarios. Under D10, run the
+authorization tests on both listeners.
+
+### Phase 5 — Convergence
+
+Convergence starts when a condition under "Conditions for full convergence"
+is true. The app–daemon contract then keeps only what a local trusted
+process needs: the File Provider, diagnostics, and sandbox plumbing.
+
+## Test plan
+
+| Phase | Test |
+| --- | --- |
+| 0 | `AppDaemonProtoCoverageTests` fails on an untagged RPC, an unknown tag, and a `pending-public` tag with no issue. A mutation test proves each failure. |
+| 1 | A store test writes a job, a receipt, an attempt, and a resolution receipt, and reads them back after a restart. A test fails on an import queue item without a `JobId`. |
+| 2 | The conformance scenarios of `plans/application-protocol-v1.md` run against the local daemon. `contractCheckerRejectsMutations` stays green. |
+| 3 | The chat lifecycle suites of the wire-contract plan. |
+| 4 | The proxy and gRPC-Web scenarios. The authorization suite runs on both listeners. |
+
+Each phase gets its own implementation plan with acceptance criteria.
+
+## Risks
+
+- **The one-way rule is ignored.** A `pending-public` operation never moves.
+  The gate, the issue links, and a review of the open issues are the defense.
+- **Two records disagree during the queue split.** The Job ledger is the
+  source of truth from the first day of Phase 1.
+- **Desktop convenience freezes into the public API.** Add an operation to
+  `wiki.api.v1` only if it also makes sense on a phone.
+- **The socket listener grants more than the network path.** D10 requires one
+  authorization path and the same tests on both listeners.
+- **The app loses its daemon instance binding.** Phase 2 decides where the
+  app reads the instance ID before it adopts `wiki.api.v1` `GetCapabilities`.
+
+## Conditions for full convergence
+
+Full convergence of the two contracts into one schema is correct when any
+condition is true:
+
+- The Mac app must work against a remote server.
+- No `pending-public` operation remains, and public editing, search, and chat
+  exist.
+- The local daemon and the application server are one headless `wikid`
+  binary.
+
+Until then, the app–daemon contract stays as tagged internal plumbing.
+
+## Non-goals
+
+- Shared message types between the two packages (D6).
+- A design for public search, editing, or chat. Each gets its own plan when
+  it becomes a product decision.
+- A wire-incompatible change to `wiki.api.v1`. Additive changes before the
+  freeze follow D8.

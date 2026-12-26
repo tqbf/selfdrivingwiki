@@ -19,6 +19,11 @@
 /// - gRPC retries and hedging are DISABLED end-to-end (no service config
 ///   retry policy is negotiated; clients implement their own bounded
 ///   bootstrap/subscription-recovery backoff only).
+/// - Every RPC carries one api-scope tag in the comment line directly
+///   above it (plans/single-application-api.md, decision D5):
+///   `api-scope: internal` stays on the app–daemon contract;
+///   `api-scope: pending-public(#<issue>)` moves to `wiki.api.v1`, tracked
+///   by the issue. `AppDaemonProtoCoverageTests` enforces the grammar.
 
 // DO NOT EDIT.
 // swift-format-ignore-file
@@ -838,6 +843,7 @@ extension AppDaemonAppDaemon {
         /// > Exchange the XPC-issued bootstrap credential for the session bearer.
         /// > Authenticated with the bootstrap credential in `authorization` metadata.
         /// > Idempotent within the bootstrap window (same bearer returned).
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonAdmitSessionRequest` messages.
@@ -858,6 +864,7 @@ extension AppDaemonAppDaemon {
         /// > The FIRST workload call on a session: version + capability handshake.
         /// > Always authenticated (missing/expired/revoked credential fails here
         /// > before anything else).
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonGetCapabilitiesRequest` messages.
@@ -876,6 +883,7 @@ extension AppDaemonAppDaemon {
         /// > Source IDL Documentation:
         /// >
         /// > The wiki registry, MRU-ordered.
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonListWikisRequest` messages.
@@ -896,6 +904,7 @@ extension AppDaemonAppDaemon {
         /// > Live registry events. Server-streaming. Ends only on client cancel or
         /// > session revocation; daemon-side overflow/epoch change fails the stream
         /// > with RESYNC_REQUIRED and the client resyncs from authoritative state.
+        /// > api-scope: pending-public(#1531)
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonSubscribeEventsRequest` messages.
@@ -911,6 +920,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "CreateWiki" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonCreateWikiRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -924,6 +937,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonCreateWikiReply>
 
         /// Handle the "DeleteWiki" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonDeleteWikiRequest` messages.
@@ -939,6 +956,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "RenameWiki" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonRenameWikiRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -952,6 +973,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonRenameWikiReply>
 
         /// Handle the "ResolveWiki" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonResolveWikiRequest` messages.
@@ -967,6 +992,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "OpenStore" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonOpenStoreRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -980,6 +1009,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonOpenStoreReply>
 
         /// Handle the "CloseStore" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonCloseStoreRequest` messages.
@@ -995,6 +1028,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "GetStoreChangeToken" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonGetStoreChangeTokenRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1008,6 +1045,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonGetStoreChangeTokenReply>
 
         /// Handle the "GetPage" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonGetPageRequest` messages.
@@ -1023,6 +1064,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ListPages" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1528)
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonListPagesRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1036,6 +1081,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonListPagesReply>
 
         /// Handle the "UpsertPage" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonUpsertPageRequest` messages.
@@ -1051,6 +1100,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "StoreSmall" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonStoreSmallRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1064,6 +1117,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonStoreSmallReply>
 
         /// Handle the "StoreList" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonStoreListRequest` messages.
@@ -1079,6 +1136,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "StoreBlob" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonStoreBlobRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1092,6 +1153,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonStoreBlobReply>
 
         /// Handle the "StoreMutation" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonStoreMutationRequest` messages.
@@ -1107,6 +1172,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "BeginPayloadUpload" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1529)
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonBeginPayloadUploadRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1120,6 +1189,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonBeginPayloadUploadReply>
 
         /// Handle the "AppendPayloadChunk" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1529)
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonAppendPayloadChunkRequest` messages.
@@ -1135,6 +1208,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "CommitPayloadUpload" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1529)
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonCommitPayloadUploadRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1148,6 +1225,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonCommitPayloadUploadReply>
 
         /// Handle the "ReadPayloadChunk" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonReadPayloadChunkRequest` messages.
@@ -1163,6 +1244,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ResolveStoreOutcome" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonResolveStoreOutcomeRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1176,6 +1261,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonResolveStoreOutcomeReply>
 
         /// Handle the "GetStoreSessionBootstrap" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonGetStoreSessionBootstrapRequest` messages.
@@ -1191,6 +1280,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "GetStoreSinkHandshake" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonGetStoreSinkHandshakeRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1204,6 +1297,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonGetStoreSinkHandshakeReply>
 
         /// Handle the "Search" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonSearchRequest` messages.
@@ -1219,6 +1316,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "Autocomplete" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonAutocompleteRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1232,6 +1333,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonAutocompleteReply>
 
         /// Handle the "UpgradeSearchIndex" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonUpgradeSearchIndexRequest` messages.
@@ -1247,6 +1352,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "GetQueueSnapshot" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonGetQueueSnapshotRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1260,6 +1369,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonGetQueueSnapshotReply>
 
         /// Handle the "EnqueueItem" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1530)
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonEnqueueItemRequest` messages.
@@ -1275,6 +1388,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "CancelItem" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1530)
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonCancelItemRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1288,6 +1405,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonCancelItemReply>
 
         /// Handle the "CancelAllInFlight" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonCancelAllInFlightRequest` messages.
@@ -1303,6 +1424,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "RetryItem" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1530)
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonRetryItemRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1316,6 +1441,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonRetryItemReply>
 
         /// Handle the "PauseQueue" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonPauseQueueRequest` messages.
@@ -1331,6 +1460,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ResumeQueue" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonResumeQueueRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1344,6 +1477,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonResumeQueueReply>
 
         /// Handle the "HaltQueue" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonHaltQueueRequest` messages.
@@ -1359,6 +1496,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ReorderItem" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonReorderItemRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1372,6 +1513,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonReorderItemReply>
 
         /// Handle the "HasActiveWork" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonHasActiveWorkRequest` messages.
@@ -1387,6 +1532,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "LoadQueueTranscript" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonLoadQueueTranscriptRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1400,6 +1549,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonLoadQueueTranscriptReply>
 
         /// Handle the "LoadQueueActivitySnapshots" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonLoadQueueActivitySnapshotsRequest` messages.
@@ -1415,6 +1568,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "LoadQueueReport" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonLoadQueueReportRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1428,6 +1585,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonLoadQueueReportReply>
 
         /// Handle the "LoadQueueReportSummaries" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonLoadQueueReportSummariesRequest` messages.
@@ -1443,6 +1604,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "GetQueueOwnershipStatus" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonGetQueueOwnershipStatusRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1456,6 +1621,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonGetQueueOwnershipStatusReply>
 
         /// Handle the "RelinquishQueue" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonRelinquishQueueRequest` messages.
@@ -1471,6 +1640,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "StartChat" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonStartChatRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1484,6 +1657,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonStartChatReply>
 
         /// Handle the "SubmitChatTurn" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonSubmitChatTurnRequest` messages.
@@ -1499,6 +1676,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ContinueChat" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonContinueChatRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1512,6 +1693,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonContinueChatReply>
 
         /// Handle the "SendChatMessage" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonSendChatMessageRequest` messages.
@@ -1527,6 +1712,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "StopChat" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonStopChatRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1540,6 +1729,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonStopChatReply>
 
         /// Handle the "GetChatSessionState" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonGetChatSessionStateRequest` messages.
@@ -1555,6 +1748,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "GetChatDiagnostics" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonGetChatDiagnosticsRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1568,6 +1765,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonGetChatDiagnosticsReply>
 
         /// Handle the "ResetChatDiagnostics" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonResetChatDiagnosticsRequest` messages.
@@ -1583,6 +1784,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ResolveChatPermission" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonResolveChatPermissionRequest` messages.
         ///   - context: Context providing information about the RPC.
@@ -1596,6 +1801,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonResolveChatPermissionReply>
 
         /// Handle the "SetChatConfigOption" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonSetChatConfigOptionRequest` messages.
@@ -1630,6 +1839,7 @@ extension AppDaemonAppDaemon {
         /// > Exchange the XPC-issued bootstrap credential for the session bearer.
         /// > Authenticated with the bootstrap credential in `authorization` metadata.
         /// > Idempotent within the bootstrap window (same bearer returned).
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonAdmitSessionRequest` message.
@@ -1650,6 +1860,7 @@ extension AppDaemonAppDaemon {
         /// > The FIRST workload call on a session: version + capability handshake.
         /// > Always authenticated (missing/expired/revoked credential fails here
         /// > before anything else).
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetCapabilitiesRequest` message.
@@ -1668,6 +1879,7 @@ extension AppDaemonAppDaemon {
         /// > Source IDL Documentation:
         /// >
         /// > The wiki registry, MRU-ordered.
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonListWikisRequest` message.
@@ -1688,6 +1900,7 @@ extension AppDaemonAppDaemon {
         /// > Live registry events. Server-streaming. Ends only on client cancel or
         /// > session revocation; daemon-side overflow/epoch change fails the stream
         /// > with RESYNC_REQUIRED and the client resyncs from authoritative state.
+        /// > api-scope: pending-public(#1531)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSubscribeEventsRequest` message.
@@ -1703,6 +1916,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "CreateWiki" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCreateWikiRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -1716,6 +1933,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonCreateWikiReply>
 
         /// Handle the "DeleteWiki" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonDeleteWikiRequest` message.
@@ -1731,6 +1952,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "RenameWiki" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonRenameWikiRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -1744,6 +1969,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonRenameWikiReply>
 
         /// Handle the "ResolveWiki" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonResolveWikiRequest` message.
@@ -1759,6 +1988,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "OpenStore" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonOpenStoreRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -1772,6 +2005,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonOpenStoreReply>
 
         /// Handle the "CloseStore" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCloseStoreRequest` message.
@@ -1787,6 +2024,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "GetStoreChangeToken" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetStoreChangeTokenRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -1800,6 +2041,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonGetStoreChangeTokenReply>
 
         /// Handle the "GetPage" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetPageRequest` message.
@@ -1815,6 +2060,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ListPages" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1528)
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonListPagesRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -1828,6 +2077,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonListPagesReply>
 
         /// Handle the "UpsertPage" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonUpsertPageRequest` message.
@@ -1843,6 +2096,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "StoreSmall" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStoreSmallRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -1856,6 +2113,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonStoreSmallReply>
 
         /// Handle the "StoreList" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStoreListRequest` message.
@@ -1871,6 +2132,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "StoreBlob" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStoreBlobRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -1884,6 +2149,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonStoreBlobReply>
 
         /// Handle the "StoreMutation" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStoreMutationRequest` message.
@@ -1899,6 +2168,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "BeginPayloadUpload" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1529)
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonBeginPayloadUploadRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -1912,6 +2185,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonBeginPayloadUploadReply>
 
         /// Handle the "AppendPayloadChunk" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1529)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonAppendPayloadChunkRequest` message.
@@ -1927,6 +2204,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "CommitPayloadUpload" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1529)
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCommitPayloadUploadRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -1940,6 +2221,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonCommitPayloadUploadReply>
 
         /// Handle the "ReadPayloadChunk" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonReadPayloadChunkRequest` message.
@@ -1955,6 +2240,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ResolveStoreOutcome" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonResolveStoreOutcomeRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -1968,6 +2257,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonResolveStoreOutcomeReply>
 
         /// Handle the "GetStoreSessionBootstrap" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetStoreSessionBootstrapRequest` message.
@@ -1983,6 +2276,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "GetStoreSinkHandshake" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetStoreSinkHandshakeRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -1996,6 +2293,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonGetStoreSinkHandshakeReply>
 
         /// Handle the "Search" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSearchRequest` message.
@@ -2011,6 +2312,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "Autocomplete" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonAutocompleteRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2024,6 +2329,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonAutocompleteReply>
 
         /// Handle the "UpgradeSearchIndex" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonUpgradeSearchIndexRequest` message.
@@ -2039,6 +2348,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "GetQueueSnapshot" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetQueueSnapshotRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2052,6 +2365,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonGetQueueSnapshotReply>
 
         /// Handle the "EnqueueItem" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1530)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonEnqueueItemRequest` message.
@@ -2067,6 +2384,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "CancelItem" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1530)
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCancelItemRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2080,6 +2401,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonCancelItemReply>
 
         /// Handle the "CancelAllInFlight" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCancelAllInFlightRequest` message.
@@ -2095,6 +2420,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "RetryItem" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1530)
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonRetryItemRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2108,6 +2437,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonRetryItemReply>
 
         /// Handle the "PauseQueue" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonPauseQueueRequest` message.
@@ -2123,6 +2456,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ResumeQueue" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonResumeQueueRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2136,6 +2473,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonResumeQueueReply>
 
         /// Handle the "HaltQueue" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonHaltQueueRequest` message.
@@ -2151,6 +2492,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ReorderItem" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonReorderItemRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2164,6 +2509,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonReorderItemReply>
 
         /// Handle the "HasActiveWork" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonHasActiveWorkRequest` message.
@@ -2179,6 +2528,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "LoadQueueTranscript" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonLoadQueueTranscriptRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2192,6 +2545,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonLoadQueueTranscriptReply>
 
         /// Handle the "LoadQueueActivitySnapshots" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonLoadQueueActivitySnapshotsRequest` message.
@@ -2207,6 +2564,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "LoadQueueReport" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonLoadQueueReportRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2220,6 +2581,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonLoadQueueReportReply>
 
         /// Handle the "LoadQueueReportSummaries" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonLoadQueueReportSummariesRequest` message.
@@ -2235,6 +2600,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "GetQueueOwnershipStatus" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetQueueOwnershipStatusRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2248,6 +2617,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonGetQueueOwnershipStatusReply>
 
         /// Handle the "RelinquishQueue" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonRelinquishQueueRequest` message.
@@ -2263,6 +2636,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "StartChat" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStartChatRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2276,6 +2653,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonStartChatReply>
 
         /// Handle the "SubmitChatTurn" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSubmitChatTurnRequest` message.
@@ -2291,6 +2672,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ContinueChat" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonContinueChatRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2304,6 +2689,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonContinueChatReply>
 
         /// Handle the "SendChatMessage" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSendChatMessageRequest` message.
@@ -2319,6 +2708,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "StopChat" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStopChatRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2332,6 +2725,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonStopChatReply>
 
         /// Handle the "GetChatSessionState" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetChatSessionStateRequest` message.
@@ -2347,6 +2744,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "GetChatDiagnostics" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetChatDiagnosticsRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2360,6 +2761,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonGetChatDiagnosticsReply>
 
         /// Handle the "ResetChatDiagnostics" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonResetChatDiagnosticsRequest` message.
@@ -2375,6 +2780,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ResolveChatPermission" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonResolveChatPermissionRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2388,6 +2797,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> GRPCCore.ServerResponse<AppDaemonResolveChatPermissionReply>
 
         /// Handle the "SetChatConfigOption" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSetChatConfigOptionRequest` message.
@@ -2420,6 +2833,7 @@ extension AppDaemonAppDaemon {
         /// > Exchange the XPC-issued bootstrap credential for the session bearer.
         /// > Authenticated with the bootstrap credential in `authorization` metadata.
         /// > Idempotent within the bootstrap window (same bearer returned).
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonAdmitSessionRequest` message.
@@ -2440,6 +2854,7 @@ extension AppDaemonAppDaemon {
         /// > The FIRST workload call on a session: version + capability handshake.
         /// > Always authenticated (missing/expired/revoked credential fails here
         /// > before anything else).
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonGetCapabilitiesRequest` message.
@@ -2458,6 +2873,7 @@ extension AppDaemonAppDaemon {
         /// > Source IDL Documentation:
         /// >
         /// > The wiki registry, MRU-ordered.
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonListWikisRequest` message.
@@ -2478,6 +2894,7 @@ extension AppDaemonAppDaemon {
         /// > Live registry events. Server-streaming. Ends only on client cancel or
         /// > session revocation; daemon-side overflow/epoch change fails the stream
         /// > with RESYNC_REQUIRED and the client resyncs from authoritative state.
+        /// > api-scope: pending-public(#1531)
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonSubscribeEventsRequest` message.
@@ -2494,6 +2911,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "CreateWiki" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonCreateWikiRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2507,6 +2928,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonCreateWikiReply
 
         /// Handle the "DeleteWiki" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonDeleteWikiRequest` message.
@@ -2522,6 +2947,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "RenameWiki" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonRenameWikiRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2535,6 +2964,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonRenameWikiReply
 
         /// Handle the "ResolveWiki" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonResolveWikiRequest` message.
@@ -2550,6 +2983,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "OpenStore" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonOpenStoreRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2563,6 +3000,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonOpenStoreReply
 
         /// Handle the "CloseStore" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonCloseStoreRequest` message.
@@ -2578,6 +3019,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "GetStoreChangeToken" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonGetStoreChangeTokenRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2591,6 +3036,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonGetStoreChangeTokenReply
 
         /// Handle the "GetPage" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonGetPageRequest` message.
@@ -2606,6 +3055,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ListPages" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1528)
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonListPagesRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2619,6 +3072,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonListPagesReply
 
         /// Handle the "UpsertPage" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonUpsertPageRequest` message.
@@ -2634,6 +3091,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "StoreSmall" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonStoreSmallRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2647,6 +3108,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonStoreSmallReply
 
         /// Handle the "StoreList" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonStoreListRequest` message.
@@ -2662,6 +3127,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "StoreBlob" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonStoreBlobRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2675,6 +3144,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonStoreBlobReply
 
         /// Handle the "StoreMutation" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonStoreMutationRequest` message.
@@ -2690,6 +3163,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "BeginPayloadUpload" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1529)
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonBeginPayloadUploadRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2703,6 +3180,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonBeginPayloadUploadReply
 
         /// Handle the "AppendPayloadChunk" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1529)
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonAppendPayloadChunkRequest` message.
@@ -2718,6 +3199,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "CommitPayloadUpload" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1529)
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonCommitPayloadUploadRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2731,6 +3216,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonCommitPayloadUploadReply
 
         /// Handle the "ReadPayloadChunk" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonReadPayloadChunkRequest` message.
@@ -2746,6 +3235,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ResolveStoreOutcome" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonResolveStoreOutcomeRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2759,6 +3252,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonResolveStoreOutcomeReply
 
         /// Handle the "GetStoreSessionBootstrap" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonGetStoreSessionBootstrapRequest` message.
@@ -2774,6 +3271,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "GetStoreSinkHandshake" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonGetStoreSinkHandshakeRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2787,6 +3288,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonGetStoreSinkHandshakeReply
 
         /// Handle the "Search" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonSearchRequest` message.
@@ -2802,6 +3307,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "Autocomplete" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonAutocompleteRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2815,6 +3324,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonAutocompleteReply
 
         /// Handle the "UpgradeSearchIndex" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonUpgradeSearchIndexRequest` message.
@@ -2830,6 +3343,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "GetQueueSnapshot" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonGetQueueSnapshotRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2843,6 +3360,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonGetQueueSnapshotReply
 
         /// Handle the "EnqueueItem" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1530)
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonEnqueueItemRequest` message.
@@ -2858,6 +3379,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "CancelItem" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1530)
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonCancelItemRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2871,6 +3396,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonCancelItemReply
 
         /// Handle the "CancelAllInFlight" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonCancelAllInFlightRequest` message.
@@ -2886,6 +3415,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "RetryItem" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1530)
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonRetryItemRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2899,6 +3432,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonRetryItemReply
 
         /// Handle the "PauseQueue" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonPauseQueueRequest` message.
@@ -2914,6 +3451,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ResumeQueue" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonResumeQueueRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2927,6 +3468,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonResumeQueueReply
 
         /// Handle the "HaltQueue" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonHaltQueueRequest` message.
@@ -2942,6 +3487,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ReorderItem" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonReorderItemRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2955,6 +3504,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonReorderItemReply
 
         /// Handle the "HasActiveWork" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonHasActiveWorkRequest` message.
@@ -2970,6 +3523,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "LoadQueueTranscript" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonLoadQueueTranscriptRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -2983,6 +3540,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonLoadQueueTranscriptReply
 
         /// Handle the "LoadQueueActivitySnapshots" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonLoadQueueActivitySnapshotsRequest` message.
@@ -2998,6 +3559,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "LoadQueueReport" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonLoadQueueReportRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -3011,6 +3576,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonLoadQueueReportReply
 
         /// Handle the "LoadQueueReportSummaries" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonLoadQueueReportSummariesRequest` message.
@@ -3026,6 +3595,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "GetQueueOwnershipStatus" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonGetQueueOwnershipStatusRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -3039,6 +3612,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonGetQueueOwnershipStatusReply
 
         /// Handle the "RelinquishQueue" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonRelinquishQueueRequest` message.
@@ -3054,6 +3631,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "StartChat" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonStartChatRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -3067,6 +3648,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonStartChatReply
 
         /// Handle the "SubmitChatTurn" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonSubmitChatTurnRequest` message.
@@ -3082,6 +3667,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ContinueChat" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonContinueChatRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -3095,6 +3684,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonContinueChatReply
 
         /// Handle the "SendChatMessage" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonSendChatMessageRequest` message.
@@ -3110,6 +3703,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "StopChat" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonStopChatRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -3123,6 +3720,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonStopChatReply
 
         /// Handle the "GetChatSessionState" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonGetChatSessionStateRequest` message.
@@ -3138,6 +3739,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "GetChatDiagnostics" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonGetChatDiagnosticsRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -3151,6 +3756,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonGetChatDiagnosticsReply
 
         /// Handle the "ResetChatDiagnostics" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonResetChatDiagnosticsRequest` message.
@@ -3166,6 +3775,10 @@ extension AppDaemonAppDaemon {
 
         /// Handle the "ResolveChatPermission" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A `AppDaemonResolveChatPermissionRequest` message.
         ///   - context: Context providing information about the RPC.
@@ -3179,6 +3792,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> AppDaemonResolveChatPermissionReply
 
         /// Handle the "SetChatConfigOption" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonSetChatConfigOptionRequest` message.
@@ -5124,6 +5741,7 @@ extension AppDaemonAppDaemon {
         /// > Exchange the XPC-issued bootstrap credential for the session bearer.
         /// > Authenticated with the bootstrap credential in `authorization` metadata.
         /// > Idempotent within the bootstrap window (same bearer returned).
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonAdmitSessionRequest` message.
@@ -5149,6 +5767,7 @@ extension AppDaemonAppDaemon {
         /// > The FIRST workload call on a session: version + capability handshake.
         /// > Always authenticated (missing/expired/revoked credential fails here
         /// > before anything else).
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetCapabilitiesRequest` message.
@@ -5172,6 +5791,7 @@ extension AppDaemonAppDaemon {
         /// > Source IDL Documentation:
         /// >
         /// > The wiki registry, MRU-ordered.
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonListWikisRequest` message.
@@ -5197,6 +5817,7 @@ extension AppDaemonAppDaemon {
         /// > Live registry events. Server-streaming. Ends only on client cancel or
         /// > session revocation; daemon-side overflow/epoch change fails the stream
         /// > with RESYNC_REQUIRED and the client resyncs from authoritative state.
+        /// > api-scope: pending-public(#1531)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSubscribeEventsRequest` message.
@@ -5217,6 +5838,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "CreateWiki" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCreateWikiRequest` message.
         ///   - serializer: A serializer for `AppDaemonCreateWikiRequest` messages.
@@ -5235,6 +5860,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "DeleteWiki" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonDeleteWikiRequest` message.
@@ -5255,6 +5884,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "RenameWiki" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonRenameWikiRequest` message.
         ///   - serializer: A serializer for `AppDaemonRenameWikiRequest` messages.
@@ -5273,6 +5906,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "ResolveWiki" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonResolveWikiRequest` message.
@@ -5293,6 +5930,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "OpenStore" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonOpenStoreRequest` message.
         ///   - serializer: A serializer for `AppDaemonOpenStoreRequest` messages.
@@ -5311,6 +5952,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "CloseStore" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCloseStoreRequest` message.
@@ -5331,6 +5976,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "GetStoreChangeToken" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetStoreChangeTokenRequest` message.
         ///   - serializer: A serializer for `AppDaemonGetStoreChangeTokenRequest` messages.
@@ -5349,6 +5998,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "GetPage" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetPageRequest` message.
@@ -5369,6 +6022,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "ListPages" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1528)
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonListPagesRequest` message.
         ///   - serializer: A serializer for `AppDaemonListPagesRequest` messages.
@@ -5387,6 +6044,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "UpsertPage" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonUpsertPageRequest` message.
@@ -5407,6 +6068,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "StoreSmall" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStoreSmallRequest` message.
         ///   - serializer: A serializer for `AppDaemonStoreSmallRequest` messages.
@@ -5425,6 +6090,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "StoreList" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStoreListRequest` message.
@@ -5445,6 +6114,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "StoreBlob" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStoreBlobRequest` message.
         ///   - serializer: A serializer for `AppDaemonStoreBlobRequest` messages.
@@ -5463,6 +6136,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "StoreMutation" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStoreMutationRequest` message.
@@ -5483,6 +6160,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "BeginPayloadUpload" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1529)
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonBeginPayloadUploadRequest` message.
         ///   - serializer: A serializer for `AppDaemonBeginPayloadUploadRequest` messages.
@@ -5501,6 +6182,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "AppendPayloadChunk" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1529)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonAppendPayloadChunkRequest` message.
@@ -5521,6 +6206,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "CommitPayloadUpload" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1529)
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCommitPayloadUploadRequest` message.
         ///   - serializer: A serializer for `AppDaemonCommitPayloadUploadRequest` messages.
@@ -5539,6 +6228,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "ReadPayloadChunk" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonReadPayloadChunkRequest` message.
@@ -5559,6 +6252,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "ResolveStoreOutcome" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonResolveStoreOutcomeRequest` message.
         ///   - serializer: A serializer for `AppDaemonResolveStoreOutcomeRequest` messages.
@@ -5577,6 +6274,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "GetStoreSessionBootstrap" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetStoreSessionBootstrapRequest` message.
@@ -5597,6 +6298,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "GetStoreSinkHandshake" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetStoreSinkHandshakeRequest` message.
         ///   - serializer: A serializer for `AppDaemonGetStoreSinkHandshakeRequest` messages.
@@ -5615,6 +6320,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "Search" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSearchRequest` message.
@@ -5635,6 +6344,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "Autocomplete" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonAutocompleteRequest` message.
         ///   - serializer: A serializer for `AppDaemonAutocompleteRequest` messages.
@@ -5653,6 +6366,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "UpgradeSearchIndex" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonUpgradeSearchIndexRequest` message.
@@ -5673,6 +6390,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "GetQueueSnapshot" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetQueueSnapshotRequest` message.
         ///   - serializer: A serializer for `AppDaemonGetQueueSnapshotRequest` messages.
@@ -5691,6 +6412,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "EnqueueItem" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1530)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonEnqueueItemRequest` message.
@@ -5711,6 +6436,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "CancelItem" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1530)
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCancelItemRequest` message.
         ///   - serializer: A serializer for `AppDaemonCancelItemRequest` messages.
@@ -5729,6 +6458,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "CancelAllInFlight" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCancelAllInFlightRequest` message.
@@ -5749,6 +6482,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "RetryItem" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1530)
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonRetryItemRequest` message.
         ///   - serializer: A serializer for `AppDaemonRetryItemRequest` messages.
@@ -5767,6 +6504,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "PauseQueue" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonPauseQueueRequest` message.
@@ -5787,6 +6528,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "ResumeQueue" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonResumeQueueRequest` message.
         ///   - serializer: A serializer for `AppDaemonResumeQueueRequest` messages.
@@ -5805,6 +6550,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "HaltQueue" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonHaltQueueRequest` message.
@@ -5825,6 +6574,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "ReorderItem" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonReorderItemRequest` message.
         ///   - serializer: A serializer for `AppDaemonReorderItemRequest` messages.
@@ -5843,6 +6596,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "HasActiveWork" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonHasActiveWorkRequest` message.
@@ -5863,6 +6620,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "LoadQueueTranscript" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonLoadQueueTranscriptRequest` message.
         ///   - serializer: A serializer for `AppDaemonLoadQueueTranscriptRequest` messages.
@@ -5881,6 +6642,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "LoadQueueActivitySnapshots" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonLoadQueueActivitySnapshotsRequest` message.
@@ -5901,6 +6666,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "LoadQueueReport" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonLoadQueueReportRequest` message.
         ///   - serializer: A serializer for `AppDaemonLoadQueueReportRequest` messages.
@@ -5919,6 +6688,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "LoadQueueReportSummaries" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonLoadQueueReportSummariesRequest` message.
@@ -5939,6 +6712,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "GetQueueOwnershipStatus" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetQueueOwnershipStatusRequest` message.
         ///   - serializer: A serializer for `AppDaemonGetQueueOwnershipStatusRequest` messages.
@@ -5957,6 +6734,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "RelinquishQueue" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonRelinquishQueueRequest` message.
@@ -5977,6 +6758,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "StartChat" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStartChatRequest` message.
         ///   - serializer: A serializer for `AppDaemonStartChatRequest` messages.
@@ -5995,6 +6780,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "SubmitChatTurn" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSubmitChatTurnRequest` message.
@@ -6015,6 +6804,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "ContinueChat" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonContinueChatRequest` message.
         ///   - serializer: A serializer for `AppDaemonContinueChatRequest` messages.
@@ -6033,6 +6826,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "SendChatMessage" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSendChatMessageRequest` message.
@@ -6053,6 +6850,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "StopChat" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStopChatRequest` message.
         ///   - serializer: A serializer for `AppDaemonStopChatRequest` messages.
@@ -6071,6 +6872,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "GetChatSessionState" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetChatSessionStateRequest` message.
@@ -6091,6 +6896,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "GetChatDiagnostics" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetChatDiagnosticsRequest` message.
         ///   - serializer: A serializer for `AppDaemonGetChatDiagnosticsRequest` messages.
@@ -6109,6 +6918,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "ResetChatDiagnostics" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonResetChatDiagnosticsRequest` message.
@@ -6129,6 +6942,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "ResolveChatPermission" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonResolveChatPermissionRequest` message.
         ///   - serializer: A serializer for `AppDaemonResolveChatPermissionRequest` messages.
@@ -6147,6 +6964,10 @@ extension AppDaemonAppDaemon {
         ) async throws -> Result where Result: Sendable
 
         /// Call the "SetChatConfigOption" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSetChatConfigOptionRequest` message.
@@ -6194,6 +7015,7 @@ extension AppDaemonAppDaemon {
         /// > Exchange the XPC-issued bootstrap credential for the session bearer.
         /// > Authenticated with the bootstrap credential in `authorization` metadata.
         /// > Idempotent within the bootstrap window (same bearer returned).
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonAdmitSessionRequest` message.
@@ -6230,6 +7052,7 @@ extension AppDaemonAppDaemon {
         /// > The FIRST workload call on a session: version + capability handshake.
         /// > Always authenticated (missing/expired/revoked credential fails here
         /// > before anything else).
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetCapabilitiesRequest` message.
@@ -6264,6 +7087,7 @@ extension AppDaemonAppDaemon {
         /// > Source IDL Documentation:
         /// >
         /// > The wiki registry, MRU-ordered.
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonListWikisRequest` message.
@@ -6300,6 +7124,7 @@ extension AppDaemonAppDaemon {
         /// > Live registry events. Server-streaming. Ends only on client cancel or
         /// > session revocation; daemon-side overflow/epoch change fails the stream
         /// > with RESYNC_REQUIRED and the client resyncs from authoritative state.
+        /// > api-scope: pending-public(#1531)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSubscribeEventsRequest` message.
@@ -6328,6 +7153,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "CreateWiki" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCreateWikiRequest` message.
@@ -6359,6 +7188,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "DeleteWiki" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonDeleteWikiRequest` message.
         ///   - serializer: A serializer for `AppDaemonDeleteWikiRequest` messages.
@@ -6388,6 +7221,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "RenameWiki" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonRenameWikiRequest` message.
@@ -6419,6 +7256,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "ResolveWiki" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonResolveWikiRequest` message.
         ///   - serializer: A serializer for `AppDaemonResolveWikiRequest` messages.
@@ -6448,6 +7289,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "OpenStore" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonOpenStoreRequest` message.
@@ -6479,6 +7324,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "CloseStore" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCloseStoreRequest` message.
         ///   - serializer: A serializer for `AppDaemonCloseStoreRequest` messages.
@@ -6508,6 +7357,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "GetStoreChangeToken" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetStoreChangeTokenRequest` message.
@@ -6539,6 +7392,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "GetPage" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1528)
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetPageRequest` message.
         ///   - serializer: A serializer for `AppDaemonGetPageRequest` messages.
@@ -6568,6 +7425,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "ListPages" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1528)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonListPagesRequest` message.
@@ -6599,6 +7460,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "UpsertPage" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonUpsertPageRequest` message.
         ///   - serializer: A serializer for `AppDaemonUpsertPageRequest` messages.
@@ -6628,6 +7493,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "StoreSmall" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStoreSmallRequest` message.
@@ -6659,6 +7528,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "StoreList" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStoreListRequest` message.
         ///   - serializer: A serializer for `AppDaemonStoreListRequest` messages.
@@ -6688,6 +7561,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "StoreBlob" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStoreBlobRequest` message.
@@ -6719,6 +7596,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "StoreMutation" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStoreMutationRequest` message.
         ///   - serializer: A serializer for `AppDaemonStoreMutationRequest` messages.
@@ -6748,6 +7629,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "BeginPayloadUpload" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1529)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonBeginPayloadUploadRequest` message.
@@ -6779,6 +7664,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "AppendPayloadChunk" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1529)
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonAppendPayloadChunkRequest` message.
         ///   - serializer: A serializer for `AppDaemonAppendPayloadChunkRequest` messages.
@@ -6808,6 +7697,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "CommitPayloadUpload" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1529)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCommitPayloadUploadRequest` message.
@@ -6839,6 +7732,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "ReadPayloadChunk" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1528)
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonReadPayloadChunkRequest` message.
         ///   - serializer: A serializer for `AppDaemonReadPayloadChunkRequest` messages.
@@ -6868,6 +7765,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "ResolveStoreOutcome" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonResolveStoreOutcomeRequest` message.
@@ -6899,6 +7800,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "GetStoreSessionBootstrap" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetStoreSessionBootstrapRequest` message.
         ///   - serializer: A serializer for `AppDaemonGetStoreSessionBootstrapRequest` messages.
@@ -6928,6 +7833,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "GetStoreSinkHandshake" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetStoreSinkHandshakeRequest` message.
@@ -6959,6 +7868,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "Search" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSearchRequest` message.
         ///   - serializer: A serializer for `AppDaemonSearchRequest` messages.
@@ -6988,6 +7901,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "Autocomplete" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonAutocompleteRequest` message.
@@ -7019,6 +7936,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "UpgradeSearchIndex" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonUpgradeSearchIndexRequest` message.
         ///   - serializer: A serializer for `AppDaemonUpgradeSearchIndexRequest` messages.
@@ -7048,6 +7969,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "GetQueueSnapshot" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetQueueSnapshotRequest` message.
@@ -7079,6 +8004,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "EnqueueItem" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1530)
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonEnqueueItemRequest` message.
         ///   - serializer: A serializer for `AppDaemonEnqueueItemRequest` messages.
@@ -7108,6 +8037,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "CancelItem" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1530)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCancelItemRequest` message.
@@ -7139,6 +8072,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "CancelAllInFlight" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCancelAllInFlightRequest` message.
         ///   - serializer: A serializer for `AppDaemonCancelAllInFlightRequest` messages.
@@ -7168,6 +8105,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "RetryItem" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: pending-public(#1530)
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonRetryItemRequest` message.
@@ -7199,6 +8140,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "PauseQueue" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonPauseQueueRequest` message.
         ///   - serializer: A serializer for `AppDaemonPauseQueueRequest` messages.
@@ -7228,6 +8173,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "ResumeQueue" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonResumeQueueRequest` message.
@@ -7259,6 +8208,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "HaltQueue" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonHaltQueueRequest` message.
         ///   - serializer: A serializer for `AppDaemonHaltQueueRequest` messages.
@@ -7288,6 +8241,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "ReorderItem" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonReorderItemRequest` message.
@@ -7319,6 +8276,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "HasActiveWork" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonHasActiveWorkRequest` message.
         ///   - serializer: A serializer for `AppDaemonHasActiveWorkRequest` messages.
@@ -7348,6 +8309,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "LoadQueueTranscript" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonLoadQueueTranscriptRequest` message.
@@ -7379,6 +8344,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "LoadQueueActivitySnapshots" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonLoadQueueActivitySnapshotsRequest` message.
         ///   - serializer: A serializer for `AppDaemonLoadQueueActivitySnapshotsRequest` messages.
@@ -7408,6 +8377,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "LoadQueueReport" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonLoadQueueReportRequest` message.
@@ -7439,6 +8412,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "LoadQueueReportSummaries" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonLoadQueueReportSummariesRequest` message.
         ///   - serializer: A serializer for `AppDaemonLoadQueueReportSummariesRequest` messages.
@@ -7468,6 +8445,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "GetQueueOwnershipStatus" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetQueueOwnershipStatusRequest` message.
@@ -7499,6 +8480,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "RelinquishQueue" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonRelinquishQueueRequest` message.
         ///   - serializer: A serializer for `AppDaemonRelinquishQueueRequest` messages.
@@ -7528,6 +8513,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "StartChat" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStartChatRequest` message.
@@ -7559,6 +8548,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "SubmitChatTurn" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSubmitChatTurnRequest` message.
         ///   - serializer: A serializer for `AppDaemonSubmitChatTurnRequest` messages.
@@ -7588,6 +8581,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "ContinueChat" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonContinueChatRequest` message.
@@ -7619,6 +8616,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "SendChatMessage" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSendChatMessageRequest` message.
         ///   - serializer: A serializer for `AppDaemonSendChatMessageRequest` messages.
@@ -7648,6 +8649,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "StopChat" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonStopChatRequest` message.
@@ -7679,6 +8684,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "GetChatSessionState" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetChatSessionStateRequest` message.
         ///   - serializer: A serializer for `AppDaemonGetChatSessionStateRequest` messages.
@@ -7708,6 +8717,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "GetChatDiagnostics" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetChatDiagnosticsRequest` message.
@@ -7739,6 +8752,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "ResetChatDiagnostics" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonResetChatDiagnosticsRequest` message.
         ///   - serializer: A serializer for `AppDaemonResetChatDiagnosticsRequest` messages.
@@ -7769,6 +8786,10 @@ extension AppDaemonAppDaemon {
 
         /// Call the "ResolveChatPermission" method.
         ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
+        ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonResolveChatPermissionRequest` message.
         ///   - serializer: A serializer for `AppDaemonResolveChatPermissionRequest` messages.
@@ -7798,6 +8819,10 @@ extension AppDaemonAppDaemon {
         }
 
         /// Call the "SetChatConfigOption" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSetChatConfigOptionRequest` message.
@@ -7839,6 +8864,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     /// > Exchange the XPC-issued bootstrap credential for the session bearer.
     /// > Authenticated with the bootstrap credential in `authorization` metadata.
     /// > Idempotent within the bootstrap window (same bearer returned).
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonAdmitSessionRequest` message.
@@ -7870,6 +8896,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     /// > The FIRST workload call on a session: version + capability handshake.
     /// > Always authenticated (missing/expired/revoked credential fails here
     /// > before anything else).
+    /// > api-scope: pending-public(#1528)
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonGetCapabilitiesRequest` message.
@@ -7899,6 +8926,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     /// > Source IDL Documentation:
     /// >
     /// > The wiki registry, MRU-ordered.
+    /// > api-scope: pending-public(#1528)
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonListWikisRequest` message.
@@ -7930,6 +8958,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     /// > Live registry events. Server-streaming. Ends only on client cancel or
     /// > session revocation; daemon-side overflow/epoch change fails the stream
     /// > with RESYNC_REQUIRED and the client resyncs from authoritative state.
+    /// > api-scope: pending-public(#1531)
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonSubscribeEventsRequest` message.
@@ -7953,6 +8982,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "CreateWiki" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonCreateWikiRequest` message.
@@ -7979,6 +9012,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "DeleteWiki" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonDeleteWikiRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8003,6 +9040,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "RenameWiki" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonRenameWikiRequest` message.
@@ -8029,6 +9070,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "ResolveWiki" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonResolveWikiRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8053,6 +9098,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "OpenStore" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonOpenStoreRequest` message.
@@ -8079,6 +9128,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "CloseStore" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonCloseStoreRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8103,6 +9156,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "GetStoreChangeToken" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonGetStoreChangeTokenRequest` message.
@@ -8129,6 +9186,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "GetPage" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1528)
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonGetPageRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8153,6 +9214,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "ListPages" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1528)
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonListPagesRequest` message.
@@ -8179,6 +9244,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "UpsertPage" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonUpsertPageRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8203,6 +9272,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "StoreSmall" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonStoreSmallRequest` message.
@@ -8229,6 +9302,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "StoreList" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonStoreListRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8253,6 +9330,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "StoreBlob" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonStoreBlobRequest` message.
@@ -8279,6 +9360,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "StoreMutation" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonStoreMutationRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8303,6 +9388,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "BeginPayloadUpload" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1529)
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonBeginPayloadUploadRequest` message.
@@ -8329,6 +9418,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "AppendPayloadChunk" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1529)
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonAppendPayloadChunkRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8353,6 +9446,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "CommitPayloadUpload" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1529)
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonCommitPayloadUploadRequest` message.
@@ -8379,6 +9476,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "ReadPayloadChunk" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1528)
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonReadPayloadChunkRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8403,6 +9504,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "ResolveStoreOutcome" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonResolveStoreOutcomeRequest` message.
@@ -8429,6 +9534,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "GetStoreSessionBootstrap" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonGetStoreSessionBootstrapRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8453,6 +9562,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "GetStoreSinkHandshake" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonGetStoreSinkHandshakeRequest` message.
@@ -8479,6 +9592,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "Search" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonSearchRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8503,6 +9620,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "Autocomplete" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonAutocompleteRequest` message.
@@ -8529,6 +9650,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "UpgradeSearchIndex" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonUpgradeSearchIndexRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8553,6 +9678,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "GetQueueSnapshot" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonGetQueueSnapshotRequest` message.
@@ -8579,6 +9708,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "EnqueueItem" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1530)
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonEnqueueItemRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8603,6 +9736,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "CancelItem" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1530)
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonCancelItemRequest` message.
@@ -8629,6 +9766,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "CancelAllInFlight" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonCancelAllInFlightRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8653,6 +9794,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "RetryItem" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1530)
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonRetryItemRequest` message.
@@ -8679,6 +9824,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "PauseQueue" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonPauseQueueRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8703,6 +9852,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "ResumeQueue" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonResumeQueueRequest` message.
@@ -8729,6 +9882,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "HaltQueue" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonHaltQueueRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8753,6 +9910,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "ReorderItem" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonReorderItemRequest` message.
@@ -8779,6 +9940,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "HasActiveWork" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonHasActiveWorkRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8803,6 +9968,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "LoadQueueTranscript" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonLoadQueueTranscriptRequest` message.
@@ -8829,6 +9998,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "LoadQueueActivitySnapshots" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonLoadQueueActivitySnapshotsRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8853,6 +10026,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "LoadQueueReport" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonLoadQueueReportRequest` message.
@@ -8879,6 +10056,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "LoadQueueReportSummaries" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonLoadQueueReportSummariesRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8903,6 +10084,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "GetQueueOwnershipStatus" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonGetQueueOwnershipStatusRequest` message.
@@ -8929,6 +10114,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "RelinquishQueue" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonRelinquishQueueRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -8953,6 +10142,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "StartChat" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonStartChatRequest` message.
@@ -8979,6 +10172,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "SubmitChatTurn" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonSubmitChatTurnRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -9003,6 +10200,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "ContinueChat" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonContinueChatRequest` message.
@@ -9029,6 +10230,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "SendChatMessage" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonSendChatMessageRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -9053,6 +10258,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "StopChat" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonStopChatRequest` message.
@@ -9079,6 +10288,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "GetChatSessionState" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonGetChatSessionStateRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -9103,6 +10316,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "GetChatDiagnostics" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonGetChatDiagnosticsRequest` message.
@@ -9129,6 +10346,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "ResetChatDiagnostics" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonResetChatDiagnosticsRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -9154,6 +10375,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "ResolveChatPermission" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonResolveChatPermissionRequest` message.
     ///   - options: Options to apply to this RPC.
@@ -9178,6 +10403,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "SetChatConfigOption" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonSetChatConfigOptionRequest` message.
@@ -9213,6 +10442,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     /// > Exchange the XPC-issued bootstrap credential for the session bearer.
     /// > Authenticated with the bootstrap credential in `authorization` metadata.
     /// > Idempotent within the bootstrap window (same bearer returned).
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -9248,6 +10478,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     /// > The FIRST workload call on a session: version + capability handshake.
     /// > Always authenticated (missing/expired/revoked credential fails here
     /// > before anything else).
+    /// > api-scope: pending-public(#1528)
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -9281,6 +10512,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     /// > Source IDL Documentation:
     /// >
     /// > The wiki registry, MRU-ordered.
+    /// > api-scope: pending-public(#1528)
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -9316,6 +10548,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     /// > Live registry events. Server-streaming. Ends only on client cancel or
     /// > session revocation; daemon-side overflow/epoch change fails the stream
     /// > with RESYNC_REQUIRED and the client resyncs from authoritative state.
+    /// > api-scope: pending-public(#1531)
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -9343,6 +10576,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "CreateWiki" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -9373,6 +10610,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "DeleteWiki" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -9401,6 +10642,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "RenameWiki" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -9431,6 +10676,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "ResolveWiki" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -9459,6 +10708,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "OpenStore" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -9489,6 +10742,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "CloseStore" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -9517,6 +10774,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "GetStoreChangeToken" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -9547,6 +10808,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "GetPage" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1528)
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -9575,6 +10840,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "ListPages" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1528)
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -9605,6 +10874,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "UpsertPage" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -9633,6 +10906,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "StoreSmall" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -9663,6 +10940,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "StoreList" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -9691,6 +10972,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "StoreBlob" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -9721,6 +11006,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "StoreMutation" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -9749,6 +11038,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "BeginPayloadUpload" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1529)
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -9779,6 +11072,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "AppendPayloadChunk" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1529)
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -9807,6 +11104,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "CommitPayloadUpload" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1529)
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -9837,6 +11138,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "ReadPayloadChunk" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1528)
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -9865,6 +11170,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "ResolveStoreOutcome" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -9895,6 +11204,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "GetStoreSessionBootstrap" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -9923,6 +11236,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "GetStoreSinkHandshake" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -9953,6 +11270,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "Search" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -9981,6 +11302,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "Autocomplete" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -10011,6 +11336,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "UpgradeSearchIndex" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -10039,6 +11368,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "GetQueueSnapshot" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -10069,6 +11402,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "EnqueueItem" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1530)
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -10097,6 +11434,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "CancelItem" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1530)
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -10127,6 +11468,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "CancelAllInFlight" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -10155,6 +11500,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "RetryItem" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: pending-public(#1530)
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -10185,6 +11534,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "PauseQueue" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -10213,6 +11566,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "ResumeQueue" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -10243,6 +11600,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "HaltQueue" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -10271,6 +11632,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "ReorderItem" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -10301,6 +11666,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "HasActiveWork" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -10329,6 +11698,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "LoadQueueTranscript" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -10359,6 +11732,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "LoadQueueActivitySnapshots" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -10387,6 +11764,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "LoadQueueReport" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -10417,6 +11798,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "LoadQueueReportSummaries" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -10445,6 +11830,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "GetQueueOwnershipStatus" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -10475,6 +11864,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "RelinquishQueue" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -10503,6 +11896,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "StartChat" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -10533,6 +11930,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "SubmitChatTurn" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -10561,6 +11962,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "ContinueChat" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -10591,6 +11996,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "SendChatMessage" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -10619,6 +12028,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "StopChat" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -10649,6 +12062,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "GetChatSessionState" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -10677,6 +12094,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "GetChatDiagnostics" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -10707,6 +12128,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "ResetChatDiagnostics" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -10736,6 +12161,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
 
     /// Call the "ResolveChatPermission" method.
     ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
+    ///
     /// - Parameters:
     ///   - message: request message to send.
     ///   - metadata: Additional metadata to send, defaults to empty.
@@ -10764,6 +12193,10 @@ extension AppDaemonAppDaemon.ClientProtocol {
     }
 
     /// Call the "SetChatConfigOption" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.

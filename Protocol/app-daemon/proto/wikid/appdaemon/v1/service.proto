@@ -19,6 +19,11 @@
 // - gRPC retries and hedging are DISABLED end-to-end (no service config
 //   retry policy is negotiated; clients implement their own bounded
 //   bootstrap/subscription-recovery backoff only).
+// - Every RPC carries one api-scope tag in the comment line directly
+//   above it (plans/single-application-api.md, decision D5):
+//   `api-scope: internal` stays on the app–daemon contract;
+//   `api-scope: pending-public(#<issue>)` moves to `wiki.api.v1`, tracked
+//   by the issue. `AppDaemonProtoCoverageTests` enforces the grammar.
 syntax = "proto3";
 
 package wikid.appdaemon.v1;
@@ -40,98 +45,152 @@ service AppDaemon {
   // Exchange the XPC-issued bootstrap credential for the session bearer.
   // Authenticated with the bootstrap credential in `authorization` metadata.
   // Idempotent within the bootstrap window (same bearer returned).
+  // api-scope: internal
   rpc AdmitSession(AdmitSessionRequest) returns (AdmitSessionReply);
 
   // The FIRST workload call on a session: version + capability handshake.
   // Always authenticated (missing/expired/revoked credential fails here
   // before anything else).
+  // api-scope: pending-public(#1528)
   rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesReply);
 
   // The wiki registry, MRU-ordered.
+  // api-scope: pending-public(#1528)
   rpc ListWikis(ListWikisRequest) returns (ListWikisReply);
 
   // Live registry events. Server-streaming. Ends only on client cancel or
   // session revocation; daemon-side overflow/epoch change fails the stream
   // with RESYNC_REQUIRED and the client resyncs from authoritative state.
+  // api-scope: pending-public(#1531)
   rpc SubscribeEvents(SubscribeEventsRequest) returns (stream DaemonEvent);
 
   // --- Registry mutations (step 2) ---
 
+  // api-scope: internal
   rpc CreateWiki(CreateWikiRequest) returns (CreateWikiReply);
+  // api-scope: internal
   rpc DeleteWiki(DeleteWikiRequest) returns (DeleteWikiReply);
+  // api-scope: internal
   rpc RenameWiki(RenameWikiRequest) returns (RenameWikiReply);
+  // api-scope: internal
   rpc ResolveWiki(ResolveWikiRequest) returns (ResolveWikiReply);
 
   // --- Store lifecycle (step 2) ---
 
+  // api-scope: internal
   rpc OpenStore(OpenStoreRequest) returns (OpenStoreReply);
+  // api-scope: internal
   rpc CloseStore(CloseStoreRequest) returns (CloseStoreReply);
+  // api-scope: internal
   rpc GetStoreChangeToken(GetStoreChangeTokenRequest) returns (GetStoreChangeTokenReply);
 
   // --- Store hot path (step 2) ---
 
+  // api-scope: pending-public(#1528)
   rpc GetPage(GetPageRequest) returns (GetPageReply);
+  // api-scope: pending-public(#1528)
   rpc ListPages(ListPagesRequest) returns (ListPagesReply);
+  // api-scope: internal
   rpc UpsertPage(UpsertPageRequest) returns (UpsertPageReply);
 
   // --- Store envelopes (step 2) ---
 
+  // api-scope: internal
   rpc StoreSmall(StoreSmallRequest) returns (StoreSmallReply);
+  // api-scope: internal
   rpc StoreList(StoreListRequest) returns (StoreListReply);
+  // api-scope: internal
   rpc StoreBlob(StoreBlobRequest) returns (StoreBlobReply);
+  // api-scope: internal
   rpc StoreMutation(StoreMutationRequest) returns (StoreMutationReply);
 
   // --- Staged payload handles (step 2) ---
 
+  // api-scope: pending-public(#1529)
   rpc BeginPayloadUpload(BeginPayloadUploadRequest) returns (BeginPayloadUploadReply);
+  // api-scope: pending-public(#1529)
   rpc AppendPayloadChunk(AppendPayloadChunkRequest) returns (AppendPayloadChunkReply);
+  // api-scope: pending-public(#1529)
   rpc CommitPayloadUpload(CommitPayloadUploadRequest) returns (CommitPayloadUploadReply);
+  // api-scope: pending-public(#1528)
   rpc ReadPayloadChunk(ReadPayloadChunkRequest) returns (ReadPayloadChunkReply);
 
   // --- Mutation outcome resolution (step 2) ---
 
+  // api-scope: internal
   rpc ResolveStoreOutcome(ResolveStoreOutcomeRequest) returns (ResolveStoreOutcomeReply);
 
   // --- Store session bootstrap (step 2) ---
 
+  // api-scope: internal
   rpc GetStoreSessionBootstrap(GetStoreSessionBootstrapRequest) returns (GetStoreSessionBootstrapReply);
+  // api-scope: internal
   rpc GetStoreSinkHandshake(GetStoreSinkHandshakeRequest) returns (GetStoreSinkHandshakeReply);
 
   // --- Search (step 2) ---
 
+  // api-scope: internal
   rpc Search(SearchRequest) returns (SearchReply);
+  // api-scope: internal
   rpc Autocomplete(AutocompleteRequest) returns (AutocompleteReply);
+  // api-scope: internal
   rpc UpgradeSearchIndex(UpgradeSearchIndexRequest) returns (UpgradeSearchIndexReply);
 
   // --- Queue (step 2) ---
 
+  // api-scope: internal
   rpc GetQueueSnapshot(GetQueueSnapshotRequest) returns (GetQueueSnapshotReply);
+  // api-scope: pending-public(#1530)
   rpc EnqueueItem(EnqueueItemRequest) returns (EnqueueItemReply);
+  // api-scope: pending-public(#1530)
   rpc CancelItem(CancelItemRequest) returns (CancelItemReply);
+  // api-scope: internal
   rpc CancelAllInFlight(CancelAllInFlightRequest) returns (CancelAllInFlightReply);
+  // api-scope: pending-public(#1530)
   rpc RetryItem(RetryItemRequest) returns (RetryItemReply);
+  // api-scope: internal
   rpc PauseQueue(PauseQueueRequest) returns (PauseQueueReply);
+  // api-scope: internal
   rpc ResumeQueue(ResumeQueueRequest) returns (ResumeQueueReply);
+  // api-scope: internal
   rpc HaltQueue(HaltQueueRequest) returns (HaltQueueReply);
+  // api-scope: internal
   rpc ReorderItem(ReorderItemRequest) returns (ReorderItemReply);
+  // api-scope: internal
   rpc HasActiveWork(HasActiveWorkRequest) returns (HasActiveWorkReply);
+  // api-scope: internal
   rpc LoadQueueTranscript(LoadQueueTranscriptRequest) returns (LoadQueueTranscriptReply);
+  // api-scope: internal
   rpc LoadQueueActivitySnapshots(LoadQueueActivitySnapshotsRequest) returns (LoadQueueActivitySnapshotsReply);
+  // api-scope: internal
   rpc LoadQueueReport(LoadQueueReportRequest) returns (LoadQueueReportReply);
+  // api-scope: internal
   rpc LoadQueueReportSummaries(LoadQueueReportSummariesRequest) returns (LoadQueueReportSummariesReply);
+  // api-scope: internal
   rpc GetQueueOwnershipStatus(GetQueueOwnershipStatusRequest) returns (GetQueueOwnershipStatusReply);
+  // api-scope: internal
   rpc RelinquishQueue(RelinquishQueueRequest) returns (RelinquishQueueReply);
 
   // --- Chat (step 2) ---
 
+  // api-scope: internal
   rpc StartChat(StartChatRequest) returns (StartChatReply);
+  // api-scope: internal
   rpc SubmitChatTurn(SubmitChatTurnRequest) returns (SubmitChatTurnReply);
+  // api-scope: internal
   rpc ContinueChat(ContinueChatRequest) returns (ContinueChatReply);
+  // api-scope: internal
   rpc SendChatMessage(SendChatMessageRequest) returns (SendChatMessageReply);
+  // api-scope: internal
   rpc StopChat(StopChatRequest) returns (StopChatReply);
+  // api-scope: internal
   rpc GetChatSessionState(GetChatSessionStateRequest) returns (GetChatSessionStateReply);
+  // api-scope: internal
   rpc GetChatDiagnostics(GetChatDiagnosticsRequest) returns (GetChatDiagnosticsReply);
+  // api-scope: internal
   rpc ResetChatDiagnostics(ResetChatDiagnosticsRequest) returns (ResetChatDiagnosticsReply);
+  // api-scope: internal
   rpc ResolveChatPermission(ResolveChatPermissionRequest) returns (ResolveChatPermissionReply);
+  // api-scope: internal
   rpc SetChatConfigOption(SetChatConfigOptionRequest) returns (SetChatConfigOptionReply);
 }

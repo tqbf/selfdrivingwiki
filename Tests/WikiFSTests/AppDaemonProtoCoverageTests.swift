@@ -49,25 +49,22 @@ struct AppDaemonProtoCoverageTests {
     /// The RPC method names declared in the schema, parsed from the
     /// `rpc <Name>(...)` declarations.
     static func schemaRPCs(from source: String) -> [String] {
-        source.matches(of: /rpc\s+([A-Za-z][A-Za-z0-9]*)\(/)
+        source.matches(of: /rpc\s+([A-Za-z][A-Za-z0-9]*)\s*\(/)
             .compactMap { match in
                 String(match.output.1)
             }
     }
 
-    /// First-slice RPCs: these have production provider handlers and
-    /// client-side session paths in this slice.
-    static let firstSliceRPCs: Set<String> = [
+    /// Production RPCs: a provider handler and a typed client wrapper
+    /// exist, and production call sites route them through the gRPC
+    /// session. Reconciled against the call sites in Phase 0 of
+    /// `plans/single-application-api.md`: the first slice (#1487), the
+    /// registry, store, page, search, payload, and queue-command families
+    /// (#1490, #1498, #1502, #1504, #1505, #1508, #1509), and the chat
+    /// command RPCs the app coordinator wires to gRPC (#1498).
+    static let productionRPCs: Set<String> = [
         "AdmitSession", "GetCapabilities", "ListWikis", "SubscribeEvents",
-    ]
-
-    /// Step-2 RPCs: schema + generated bindings exist, but the runtime
-    /// provider handlers and client session paths land in the family
-    /// migration (step 3). The test verifies schema presence only for
-    /// these — provider/client assertions are deferred, not erased.
-    static let step2SchemaOnlyRPCs: Set<String> = [
-        "CreateWiki", "DeleteWiki", "RenameWiki", "ResolveWiki",
-        "OpenStore", "CloseStore", "GetStoreChangeToken",
+        "CreateWiki", "DeleteWiki", "RenameWiki",
         "GetPage", "ListPages", "UpsertPage",
         "StoreSmall", "StoreList", "StoreBlob", "StoreMutation",
         "BeginPayloadUpload", "AppendPayloadChunk", "CommitPayloadUpload", "ReadPayloadChunk",
@@ -77,13 +74,70 @@ struct AppDaemonProtoCoverageTests {
         "RetryItem", "PauseQueue", "ResumeQueue", "HaltQueue", "ReorderItem",
         "HasActiveWork", "LoadQueueTranscript", "LoadQueueActivitySnapshots",
         "LoadQueueReport", "LoadQueueReportSummaries", "GetQueueOwnershipStatus",
-        "RelinquishQueue",
-        "StartChat", "SubmitChatTurn", "ContinueChat", "SendChatMessage",
-        "StopChat", "GetChatSessionState", "GetChatDiagnostics",
-        "ResetChatDiagnostics", "ResolveChatPermission", "SetChatConfigOption",
+        "SubmitChatTurn", "StopChat", "GetChatSessionState", "SetChatConfigOption",
     ]
 
-    @Test("every schema RPC is classified and the first slice has both sides")
+    /// Schema-only RPCs: schema, generated bindings, and provider slots
+    /// exist, but production has no gRPC call site. `OpenStore`,
+    /// `CloseStore`, `GetStoreChangeToken`, and `ResolveWiki` have no
+    /// client wrapper. `RelinquishQueue` and the six remaining chat RPCs
+    /// have XPC workload wrappers and no production gRPC call site.
+    static let schemaOnlyRPCs: Set<String> = [
+        "OpenStore", "CloseStore", "GetStoreChangeToken", "ResolveWiki",
+        "RelinquishQueue",
+        "StartChat", "ContinueChat", "SendChatMessage",
+        "GetChatDiagnostics", "ResetChatDiagnostics", "ResolveChatPermission",
+    ]
+
+    /// First-slice RPCs: the production RPCs with corpus families.
+    static let firstSliceRPCs: Set<String> = [
+        "AdmitSession", "GetCapabilities", "ListWikis", "SubscribeEvents",
+    ]
+
+    /// The starting `pending-public` classification of
+    /// `plans/single-application-api.md`. Each tag names the tracking
+    /// issue for the move to `wiki.api.v1`.
+    static let pendingPublicRPCs: Set<String> = [
+        "GetCapabilities", "ListWikis", "GetPage", "ListPages", "ReadPayloadChunk",
+        "BeginPayloadUpload", "AppendPayloadChunk", "CommitPayloadUpload",
+        "EnqueueItem", "CancelItem", "RetryItem", "SubscribeEvents",
+    ]
+
+    /// The api-scope tag carried by the comment line directly above each
+    /// `rpc` declaration (decision D5 of `plans/single-application-api.md`).
+    /// `tag` is nil when that line carries no tag; a blank line between the
+    /// tag and the rpc breaks the adjacency, so the rpc reads as untagged.
+    /// `extraTagLines` is 1 when another `api-scope:` comment sits in the
+    /// adjacent comment block, so the gate can reject a second tag.
+    static func apiScopeTags(from source: String) -> [(rpc: String, tag: String?, extraTagLines: Int)] {
+        let lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var tags: [(rpc: String, tag: String?, extraTagLines: Int)] = []
+        for (index, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("rpc "),
+                  let name = trimmed.firstMatch(of: /^rpc\s+([A-Za-z][A-Za-z0-9]*)\s*\(/) else { continue }
+            // The contiguous comment block that ends on the line directly
+            // above the rpc. A blank line or a non-comment line ends it.
+            // Lines above the tag line (if any) carry no second tag.
+            var blockHasOtherTagLine = false
+            var walk = index - 1
+            while walk >= 0, lines[walk].trimmingCharacters(in: .whitespaces).hasPrefix("//") {
+                if walk < index - 1,
+                   lines[walk].trimmingCharacters(in: .whitespaces).contains("api-scope:") {
+                    blockHasOtherTagLine = true
+                }
+                walk -= 1
+            }
+            let previous = index > 0
+                ? lines[index - 1].trimmingCharacters(in: .whitespaces)
+                : ""
+            let tag = previous.firstMatch(of: /^\/\/ api-scope: (.+)$/).map { String($0.1) }
+            tags.append((rpc: String(name.1), tag: tag, extraTagLines: blockHasOtherTagLine ? 1 : 0))
+        }
+        return tags
+    }
+
+    @Test("every schema RPC is classified and production RPCs have both sides")
     func everyRPCHasBothSides() throws {
         let rpcs = AppDaemonProtoCoverageTests.schemaRPCs(from: try AppDaemonProtoCoverageTests.protoSource())
         #expect(!rpcs.isEmpty)
@@ -93,13 +147,16 @@ struct AppDaemonProtoCoverageTests {
 
         // Exact set equality: no unclassified RPCs, no missing RPCs.
         let rpcSet = Set(rpcs)
-        let classified = AppDaemonProtoCoverageTests.firstSliceRPCs
-            .union(AppDaemonProtoCoverageTests.step2SchemaOnlyRPCs)
+        let classified = AppDaemonProtoCoverageTests.productionRPCs
+            .union(AppDaemonProtoCoverageTests.schemaOnlyRPCs)
         #expect(
             rpcSet == classified,
             "unclassified schema RPCs: \(rpcSet.symmetricDifference(classified).sorted())")
+        #expect(
+            AppDaemonProtoCoverageTests.productionRPCs.isDisjoint(
+                with: AppDaemonProtoCoverageTests.schemaOnlyRPCs))
 
-        for rpc in rpcs where AppDaemonProtoCoverageTests.firstSliceRPCs.contains(rpc) {
+        for rpc in rpcs where AppDaemonProtoCoverageTests.productionRPCs.contains(rpc) {
             // Provider handler: lowerCamel func in the service provider.
             let handler = rpc.prefix(1).lowercased() + rpc.dropFirst()
             #expect(
@@ -110,8 +167,11 @@ struct AppDaemonProtoCoverageTests {
             #expect(
                 client.contains("stub.\(handler)") || rpc == "AdmitSession",
                 "client session must route \(rpc) through the typed stub")
-            // Corpus family: admission/capabilities ride the live round
-            // trip; registry read and events have explicit corpus cases.
+        }
+
+        // Corpus family: admission/capabilities ride the live round trip;
+        // registry read and events have explicit corpus cases.
+        for rpc in rpcs where AppDaemonProtoCoverageTests.firstSliceRPCs.contains(rpc) {
             switch rpc {
             case "ListWikis":
                 #expect(corpus.contains("list-wikis-basic"), "ListWikis needs a corpus case")
@@ -126,6 +186,98 @@ struct AppDaemonProtoCoverageTests {
                 Issue.record("unclassified first-slice RPC \(rpc) has no corpus family")
             }
         }
+    }
+
+    @Test("every RPC carries one valid api-scope tag (D5)")
+    func everyRPCCarriesOneAPIScopeTag() throws {
+        let source = try AppDaemonProtoCoverageTests.protoSource()
+        let rpcs = AppDaemonProtoCoverageTests.schemaRPCs(from: source)
+        #expect(!rpcs.isEmpty)
+        let tags = AppDaemonProtoCoverageTests.apiScopeTags(from: source)
+        #expect(tags.count == rpcs.count, "one tag entry per declared RPC")
+
+        var taggedAsPendingPublic: Set<String> = []
+        for (rpc, tag, extraTagLines) in tags {
+            if extraTagLines > 0 {
+                Issue.record(
+                    "rpc \(rpc) carries another api-scope comment in its adjacent comment block; D5 allows exactly one tag, on the comment line directly above the rpc")
+            }
+            guard let tag else {
+                Issue.record(
+                    "untagged rpc \(rpc): the comment line directly above it must carry `// api-scope: internal` or `// api-scope: pending-public(#<issue>)`")
+                continue
+            }
+            if tag == "internal" { continue }
+            guard tag.hasPrefix("pending-public(#"), tag.hasSuffix(")") else {
+                Issue.record("unknown api-scope tag value for \(rpc): \(tag)")
+                continue
+            }
+            let issue = tag.dropFirst("pending-public(#".count).dropLast()
+            guard !issue.isEmpty, issue.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+                Issue.record("pending-public tag for \(rpc) carries no issue number: \(tag)")
+                continue
+            }
+            taggedAsPendingPublic.insert(rpc)
+        }
+
+        // The starting classification of plans/single-application-api.md:
+        // the pending-public set is exactly these twelve RPCs. A tag that
+        // moves to or from pending-public updates that plan's overlap
+        // table and this set together.
+        #expect(
+            taggedAsPendingPublic == AppDaemonProtoCoverageTests.pendingPublicRPCs,
+            "pending-public set drifted from the starting classification: \(taggedAsPendingPublic.symmetricDifference(AppDaemonProtoCoverageTests.pendingPublicRPCs).sorted())")
+    }
+
+    @Test("apiScopeTags parses the D5 grammar, including its failure shapes")
+    func apiScopeTagGrammarCases() throws {
+        let source = """
+        syntax = "proto3";
+
+        service Example {
+          // api-scope: internal
+          rpc Internal(Req) returns (Rep);
+
+          // api-scope: pending-public(#1528)
+          rpc Pending(Req) returns (Rep);
+
+          rpc Untagged(Req) returns (Rep);
+
+          // api-scope: public
+          rpc UnknownValue(Req) returns (Rep);
+
+          // api-scope: pending-public(#)
+          rpc NoIssueNumber(Req) returns (Rep);
+
+          // api-scope: pending-public(#12Ⅻ)
+          rpc NonASCIIIssue(Req) returns (Rep);
+
+          // api-scope: internal
+          // api-scope: pending-public(#1528)
+          rpc Duplicated(Req) returns (Rep);
+
+          // api-scope: internal
+
+          rpc DetachedByBlankLine(Req) returns (Rep);
+
+          // api-scope: pending-public(#1528)
+          rpc SpacedDeclaration (Req) returns (Rep);
+        }
+        """
+        let tags = AppDaemonProtoCoverageTests.apiScopeTags(from: source)
+        #expect(tags.count == 9, "one entry per declared rpc, including spaced declarations")
+        let byName = Dictionary(uniqueKeysWithValues: tags.map { ($0.rpc, $0) })
+
+        #expect(byName["Internal"]?.tag == "internal")
+        #expect(byName["Internal"]?.extraTagLines == 0)
+        #expect(byName["Pending"]?.tag == "pending-public(#1528)")
+        #expect(byName["Untagged"]?.tag == nil)
+        #expect(byName["UnknownValue"]?.tag == "public", "the parser reports the value; the gate rejects it")
+        #expect(byName["NoIssueNumber"]?.tag == "pending-public(#)")
+        #expect(byName["NonASCIIIssue"]?.tag == "pending-public(#12Ⅻ)")
+        #expect(byName["Duplicated"]?.extraTagLines == 1, "a second api-scope line in the block is flagged")
+        #expect(byName["DetachedByBlankLine"]?.tag == nil, "a blank line breaks D5 adjacency")
+        #expect(byName["SpacedDeclaration"]?.tag == "pending-public(#1528)", "legal spacing before the parenthesis still parses")
     }
 
     @Test("first-slice event families beyond registry are reserved, not served")
