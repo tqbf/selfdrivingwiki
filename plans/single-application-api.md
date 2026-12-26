@@ -95,8 +95,9 @@ run the same authorization code and the same tests.
   on gRPC since the first slice** (#1487).
 - **Queue and chat reconciliation happened in Phase 0.** The call-site
   check found queue commands on gRPC in production
-  (`GRPCQueueCommandClient`, #1498) and the queue and chat event streams,
-  `RelinquishQueue`, and six chat RPCs still on the XPC workload client.
+  (`GRPCQueueCommandClient`, #1498) and the queue and chat event streams
+  on the XPC workload client. `RelinquishQueue` and six chat RPCs have
+  XPC workload wrappers and no production gRPC call site.
   `OpenStore`, `CloseStore`, `GetStoreChangeToken`, and `ResolveWiki`
   have no client wrapper.
 - **The coverage test classifies by the reconciled status and enforces the

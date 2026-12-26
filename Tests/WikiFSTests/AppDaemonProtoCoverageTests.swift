@@ -49,7 +49,7 @@ struct AppDaemonProtoCoverageTests {
     /// The RPC method names declared in the schema, parsed from the
     /// `rpc <Name>(...)` declarations.
     static func schemaRPCs(from source: String) -> [String] {
-        source.matches(of: /rpc\s+([A-Za-z][A-Za-z0-9]*)\(/)
+        source.matches(of: /rpc\s+([A-Za-z][A-Za-z0-9]*)\s*\(/)
             .compactMap { match in
                 String(match.output.1)
             }
@@ -81,7 +81,7 @@ struct AppDaemonProtoCoverageTests {
     /// exist, but production has no gRPC call site. `OpenStore`,
     /// `CloseStore`, `GetStoreChangeToken`, and `ResolveWiki` have no
     /// client wrapper. `RelinquishQueue` and the six remaining chat RPCs
-    /// still route through the XPC workload client.
+    /// have XPC workload wrappers and no production gRPC call site.
     static let schemaOnlyRPCs: Set<String> = [
         "OpenStore", "CloseStore", "GetStoreChangeToken", "ResolveWiki",
         "RelinquishQueue",
@@ -105,19 +105,34 @@ struct AppDaemonProtoCoverageTests {
 
     /// The api-scope tag carried by the comment line directly above each
     /// `rpc` declaration (decision D5 of `plans/single-application-api.md`).
-    /// `tag` is nil when that line carries no tag.
-    static func apiScopeTags(from source: String) -> [(rpc: String, tag: String?)] {
+    /// `tag` is nil when that line carries no tag; a blank line between the
+    /// tag and the rpc breaks the adjacency, so the rpc reads as untagged.
+    /// `extraTagLines` is 1 when another `api-scope:` comment sits in the
+    /// adjacent comment block, so the gate can reject a second tag.
+    static func apiScopeTags(from source: String) -> [(rpc: String, tag: String?, extraTagLines: Int)] {
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var tags: [(rpc: String, tag: String?)] = []
+        var tags: [(rpc: String, tag: String?, extraTagLines: Int)] = []
         for (index, line) in lines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard trimmed.hasPrefix("rpc "),
-                  let name = trimmed.firstMatch(of: /^rpc\s+([A-Za-z][A-Za-z0-9]*)\(/) else { continue }
+                  let name = trimmed.firstMatch(of: /^rpc\s+([A-Za-z][A-Za-z0-9]*)\s*\(/) else { continue }
+            // The contiguous comment block that ends on the line directly
+            // above the rpc. A blank line or a non-comment line ends it.
+            // Lines above the tag line (if any) carry no second tag.
+            var blockHasOtherTagLine = false
+            var walk = index - 1
+            while walk >= 0, lines[walk].trimmingCharacters(in: .whitespaces).hasPrefix("//") {
+                if walk < index - 1,
+                   lines[walk].trimmingCharacters(in: .whitespaces).contains("api-scope:") {
+                    blockHasOtherTagLine = true
+                }
+                walk -= 1
+            }
             let previous = index > 0
                 ? lines[index - 1].trimmingCharacters(in: .whitespaces)
                 : ""
             let tag = previous.firstMatch(of: /^\/\/ api-scope: (.+)$/).map { String($0.1) }
-            tags.append((rpc: String(name.1), tag: tag))
+            tags.append((rpc: String(name.1), tag: tag, extraTagLines: blockHasOtherTagLine ? 1 : 0))
         }
         return tags
     }
@@ -182,7 +197,11 @@ struct AppDaemonProtoCoverageTests {
         #expect(tags.count == rpcs.count, "one tag entry per declared RPC")
 
         var taggedAsPendingPublic: Set<String> = []
-        for (rpc, tag) in tags {
+        for (rpc, tag, extraTagLines) in tags {
+            if extraTagLines > 0 {
+                Issue.record(
+                    "rpc \(rpc) carries another api-scope comment in its adjacent comment block; D5 allows exactly one tag, on the comment line directly above the rpc")
+            }
             guard let tag else {
                 Issue.record(
                     "untagged rpc \(rpc): the comment line directly above it must carry `// api-scope: internal` or `// api-scope: pending-public(#<issue>)`")
@@ -194,7 +213,7 @@ struct AppDaemonProtoCoverageTests {
                 continue
             }
             let issue = tag.dropFirst("pending-public(#".count).dropLast()
-            guard !issue.isEmpty, issue.allSatisfy(\.isNumber) else {
+            guard !issue.isEmpty, issue.allSatisfy({ $0.isASCII && $0.isNumber }) else {
                 Issue.record("pending-public tag for \(rpc) carries no issue number: \(tag)")
                 continue
             }
@@ -208,6 +227,57 @@ struct AppDaemonProtoCoverageTests {
         #expect(
             taggedAsPendingPublic == AppDaemonProtoCoverageTests.pendingPublicRPCs,
             "pending-public set drifted from the starting classification: \(taggedAsPendingPublic.symmetricDifference(AppDaemonProtoCoverageTests.pendingPublicRPCs).sorted())")
+    }
+
+    @Test("apiScopeTags parses the D5 grammar, including its failure shapes")
+    func apiScopeTagGrammarCases() throws {
+        let source = """
+        syntax = "proto3";
+
+        service Example {
+          // api-scope: internal
+          rpc Internal(Req) returns (Rep);
+
+          // api-scope: pending-public(#1528)
+          rpc Pending(Req) returns (Rep);
+
+          rpc Untagged(Req) returns (Rep);
+
+          // api-scope: public
+          rpc UnknownValue(Req) returns (Rep);
+
+          // api-scope: pending-public(#)
+          rpc NoIssueNumber(Req) returns (Rep);
+
+          // api-scope: pending-public(#12Ⅻ)
+          rpc NonASCIIIssue(Req) returns (Rep);
+
+          // api-scope: internal
+          // api-scope: pending-public(#1528)
+          rpc Duplicated(Req) returns (Rep);
+
+          // api-scope: internal
+
+          rpc DetachedByBlankLine(Req) returns (Rep);
+
+          // api-scope: pending-public(#1528)
+          rpc SpacedDeclaration (Req) returns (Rep);
+        }
+        """
+        let tags = AppDaemonProtoCoverageTests.apiScopeTags(from: source)
+        #expect(tags.count == 9, "one entry per declared rpc, including spaced declarations")
+        let byName = Dictionary(uniqueKeysWithValues: tags.map { ($0.rpc, $0) })
+
+        #expect(byName["Internal"]?.tag == "internal")
+        #expect(byName["Internal"]?.extraTagLines == 0)
+        #expect(byName["Pending"]?.tag == "pending-public(#1528)")
+        #expect(byName["Untagged"]?.tag == nil)
+        #expect(byName["UnknownValue"]?.tag == "public", "the parser reports the value; the gate rejects it")
+        #expect(byName["NoIssueNumber"]?.tag == "pending-public(#)")
+        #expect(byName["NonASCIIIssue"]?.tag == "pending-public(#12Ⅻ)")
+        #expect(byName["Duplicated"]?.extraTagLines == 1, "a second api-scope line in the block is flagged")
+        #expect(byName["DetachedByBlankLine"]?.tag == nil, "a blank line breaks D5 adjacency")
+        #expect(byName["SpacedDeclaration"]?.tag == "pending-public(#1528)", "legal spacing before the parenthesis still parses")
     }
 
     @Test("first-slice event families beyond registry are reserved, not served")
