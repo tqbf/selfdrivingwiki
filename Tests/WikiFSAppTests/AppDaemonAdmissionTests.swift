@@ -26,6 +26,10 @@ struct AppDaemonAdmissionTests {
             _ = try DaemonGRPCListener(
                 containerDirectory: harness.container,
                 provider: harness.makeReplacementProvider(),
+                wikiAPIProvider: WikiApiServiceProvider(
+                    authorizer: SessionAuthorizer(store: DaemonSessionStore()),
+                    principal: { WikiApiServiceProvider.Principal(login: NSUserName()) },
+                    reads: .init()),
                 onShutdown: {})
         } throws: { error in
             error is DaemonGRPCSocketError
@@ -294,6 +298,10 @@ private struct TestHarness {
         let listener = try DaemonGRPCListener(
             containerDirectory: resolved,
             provider: provider,
+            wikiAPIProvider: WikiApiServiceProvider(
+                authorizer: SessionAuthorizer(store: store),
+                principal: { WikiApiServiceProvider.Principal(login: NSUserName()) },
+                reads: .init()),
             onShutdown: { store.revokeAll(); hub.closeAll() })
         try listener.start()
         try await listener.waitUntilServing(timeout: .seconds(10))

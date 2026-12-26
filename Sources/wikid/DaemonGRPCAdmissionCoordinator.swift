@@ -45,18 +45,25 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
 
     /// Build and START the listener. Throws on guard/ownership failure (a
     /// second live listener must surface here, not vanish into a log).
+    /// `wikiAPISourceReads` overrides the WikiApi provider's source seams
+    /// (`getSource`, `readContent`); page and registry seams always reuse
+    /// the app–daemon read handlers, and the authorization goes through the
+    /// ONE shared check (D10) over this coordinator's session store.
     init(
         containerDirectory: URL,
         listWikisHandler: @escaping @Sendable () async throws -> AppDaemonListWikisReply,
-        registryMutations: AppDaemonServiceProvider.Handlers? = nil
+        registryMutations: AppDaemonServiceProvider.Handlers? = nil,
+        wikiAPISourceReads: ((inout WikiApiServiceProvider.Reads) -> Void)? = nil
     ) throws {
         let store = DaemonSessionStore()
         let hub = DaemonRegistryEventHub()
-        let provider = Self.makeProvider(
-            store: store, hub: hub, listWikisHandler: listWikisHandler, registryMutations: registryMutations)
+        let providers = Self.makeProviders(
+            store: store, hub: hub, listWikisHandler: listWikisHandler,
+            registryMutations: registryMutations, wikiAPISourceReads: wikiAPISourceReads)
         let listener = try DaemonGRPCListener(
             containerDirectory: containerDirectory,
-            provider: provider,
+            provider: providers.appDaemon,
+            wikiAPIProvider: providers.wikiAPI,
             onShutdown: { [hub, store] in
                 // Revocation first (no new calls, streams terminated), then
                 // the hub (every remaining subscriber ends). The listener
@@ -66,7 +73,8 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
             })
         self.store = store
         self.hub = hub
-        self.provider = provider
+        self.provider = providers.appDaemon
+        self.wikiAPIProvider = providers.wikiAPI
         self.listener = listener
         try listener.start()
         readinessTask = Task { [weak self, listener] in
@@ -82,14 +90,44 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         }
     }
 
-    static func makeProvider(
+    let wikiAPIProvider: WikiApiServiceProvider
+
+    static func makeProviders(
         store: DaemonSessionStore, hub: DaemonRegistryEventHub,
         listWikisHandler: @escaping @Sendable () async throws -> AppDaemonListWikisReply,
-        registryMutations: AppDaemonServiceProvider.Handlers?
-    ) -> AppDaemonServiceProvider {
+        registryMutations: AppDaemonServiceProvider.Handlers?,
+        wikiAPISourceReads: ((inout WikiApiServiceProvider.Reads) -> Void)?
+    ) -> (appDaemon: AppDaemonServiceProvider, wikiAPI: WikiApiServiceProvider) {
         var handlers = registryMutations ?? AppDaemonServiceProvider.Handlers(listWikis: listWikisHandler)
         handlers.listWikis = listWikisHandler
-        return AppDaemonServiceProvider(store: store, hub: hub, handlers: handlers)
+        let appDaemon = AppDaemonServiceProvider(store: store, hub: hub, handlers: handlers)
+        let wikiAPI = makeWikiAPIProvider(
+            store: store, listWikisHandler: listWikisHandler,
+            handlers: handlers, sourceReads: wikiAPISourceReads)
+        return (appDaemon, wikiAPI)
+    }
+
+    /// The WikiApi provider mount (D3 + D9): on the socket the principal is
+    /// the local account that runs the daemon (`NSUserName()`, no display
+    /// name), the authorization is the shared check over the socket's own
+    /// session store, and the page/registry seams reuse the same app–daemon
+    /// read handlers.
+    static func makeWikiAPIProvider(
+        store: DaemonSessionStore,
+        listWikisHandler: @escaping @Sendable () async throws -> AppDaemonListWikisReply,
+        handlers: AppDaemonServiceProvider.Handlers,
+        sourceReads: ((inout WikiApiServiceProvider.Reads) -> Void)?
+    ) -> WikiApiServiceProvider {
+        var reads = WikiApiServiceProvider.Reads(
+            listWikis: { _ in try await listWikisHandler() },
+            getPage: { session, request in try await handlers.getPage(session, request) },
+            listPages: { session, request in try await handlers.listPages(session, request) })
+        sourceReads?(&reads)
+        return WikiApiServiceProvider(
+            authorizer: SessionAuthorizer(store: store),
+            principal: { WikiApiServiceProvider.Principal(login: NSUserName()) },
+            reads: reads,
+            serverInstanceID: store.daemonInstanceID)
     }
 
     private var readinessTask: Task<Void, Never>?

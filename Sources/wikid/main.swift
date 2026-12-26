@@ -1052,7 +1052,65 @@ private func makeGRPCAdmissionCoordinator(
     try DaemonGRPCAdmissionCoordinator(
         containerDirectory: containerDirectory,
         listWikisHandler: { try GRPCRegistryMapping.listWikisReply(fromJSON: daemon.listWikis()) },
-        registryMutations: makeGRPCStoreHandlers(daemon: daemon))
+        registryMutations: makeGRPCStoreHandlers(daemon: daemon),
+        wikiAPISourceReads: makeWikiAPISourceReads(daemon: daemon))
+}
+
+/// The WikiApi socket source seams (GetSource, ReadContent source arms),
+/// routed through the daemon's prepared stores — the same store reads the
+/// projection serves. Page and registry reads are wired from the app–daemon
+/// handlers inside the coordinator. A read failure the store raises is
+/// logged and answered as nil (the typed not-found): a missing row IS the
+/// not-found case, and no production client holds a reference this build
+/// cannot resolve.
+func makeWikiAPISourceReads(
+    daemon: WikiDaemon
+) -> ((inout WikiApiServiceProvider.Reads) -> Void) {
+    return { reads in
+        @Sendable func preparedStore(wikiID: String) throws -> GRDBWikiStore {
+            guard let store = daemon.wikiAPIStoreIfPrepared(wikiID: WikiID(rawValue: wikiID)) else {
+                throw WikiApiFailure.notFound(
+                    reason: .wikiNotFound,
+                    message: "No open store for wiki \(wikiID)")
+            }
+            return store
+        }
+
+        reads.getSource = { _, wikiID, sourceID in
+            let store = try preparedStore(wikiID: wikiID)
+            do {
+                let summary = try store.getSource(id: SourceID(rawValue: sourceID))
+                return WikiApiServiceProvider.SourceRecord(
+                    displayName: summary.effectiveName,
+                    mediaType: summary.mimeType,
+                    byteSize: UInt64(summary.byteSize),
+                    createdAt: summary.createdAt)
+            } catch {
+                // A missing source row is the typed not-found answer; the
+                // failure stays visible in the log.
+                DebugLog.store("wikiapi: getSource \(sourceID) failed: \(error)")
+                return nil
+            }
+        }
+
+        reads.readContent = { _, wikiID, target in
+            guard case .sourceContent(let sourceID, nil) = target else {
+                // This build publishes no version ids and serves no page
+                // body through ReadContent, so no other reference is
+                // producible: nil is the typed not-found for all of them.
+                return nil
+            }
+            let store = try preparedStore(wikiID: wikiID)
+            do {
+                let bytes = try store.sourceContent(id: SourceID(rawValue: sourceID))
+                return WikiApiServiceProvider.ContentBytes(
+                    data: bytes, totalSize: UInt64(bytes.count))
+            } catch {
+                DebugLog.store("wikiapi: sourceContent \(sourceID) failed: \(error)")
+                return nil
+            }
+        }
+    }
 }
 
 func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handlers {

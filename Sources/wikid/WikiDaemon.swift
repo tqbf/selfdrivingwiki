@@ -1632,6 +1632,13 @@ final class WikiDaemon: @unchecked Sendable {
         }
     }
 
+    /// The prepared store for one wiki when one is open, for the WikiApi
+    /// socket source reads (GetSource, ReadContent source arms). nil when
+    /// the wiki's store is not open; the seam answers the typed not-found.
+    func wikiAPIStoreIfPrepared(wikiID: WikiID) -> GRDBWikiStore? {
+        preparedStoreIfAvailable(wikiID: wikiID)
+    }
+
     private func prepareInjectedStore(wikiID: WikiID) throws {
         try queue.sync {
             guard !deletingWikiIDs.contains(wikiID) else {
