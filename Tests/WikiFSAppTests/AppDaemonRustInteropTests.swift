@@ -448,7 +448,7 @@ private struct InteropHarness {
             provider: provider,
             wikiAPIProvider: WikiApiServiceProvider(
                 authorizer: SessionAuthorizer(store: store),
-                principal: { WikiApiServiceProvider.Principal(login: NSUserName()) },
+                principal: { _ in WikiApiServiceProvider.Principal(login: NSUserName()) },
                 reads: .init()),
             onShutdown: { store.revokeAll(); hub.closeAll() })
         try listener.start()

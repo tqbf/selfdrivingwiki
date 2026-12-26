@@ -28,7 +28,7 @@ struct AppDaemonAdmissionTests {
                 provider: harness.makeReplacementProvider(),
                 wikiAPIProvider: WikiApiServiceProvider(
                     authorizer: SessionAuthorizer(store: DaemonSessionStore()),
-                    principal: { WikiApiServiceProvider.Principal(login: NSUserName()) },
+                    principal: { _ in WikiApiServiceProvider.Principal(login: NSUserName()) },
                     reads: .init()),
                 onShutdown: {})
         } throws: { error in
@@ -300,7 +300,7 @@ private struct TestHarness {
             provider: provider,
             wikiAPIProvider: WikiApiServiceProvider(
                 authorizer: SessionAuthorizer(store: store),
-                principal: { WikiApiServiceProvider.Principal(login: NSUserName()) },
+                principal: { _ in WikiApiServiceProvider.Principal(login: NSUserName()) },
                 reads: .init()),
             onShutdown: { store.revokeAll(); hub.closeAll() })
         try listener.start()
