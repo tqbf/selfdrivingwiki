@@ -1,6 +1,7 @@
 # One application API
 
-Status: **planned — no implementation yet**. Decisions D1–D10 were settled in
+Status: **Phase 0 (record and gate) is implemented**. Phases 1–5 each
+need their own implementation plan. Decisions D1–D10 were settled in
 planning on 2026-12-26.
 
 ## Why this plan exists
@@ -92,14 +93,17 @@ run the same authorization code and the same tests.
   store selector."
 - **Admission, capabilities, registry reads, and the event stream have run
   on gRPC since the first slice** (#1487).
-- **Queue and chat are not recorded as cut over.** The same document says
-  their workload transports did not change. Typed gRPC wrappers and provider
-  handler slots exist for them (`AppDaemonSessionClient.swift:202` and
-  `:238`, and `AppDaemonServiceProvider.swift:60–80`). Phase 0 reconciles
-  the family status against the call sites.
-- **The coverage test classifies by a stale list.**
-  `AppDaemonProtoCoverageTests` lists four first-slice RPCs and fifty
-  schema-only RPCs. The store cutover landed after that list was written.
+- **Queue and chat reconciliation happened in Phase 0.** The call-site
+  check found queue commands on gRPC in production
+  (`GRPCQueueCommandClient`, #1498) and the queue and chat event streams,
+  `RelinquishQueue`, and six chat RPCs still on the XPC workload client.
+  `OpenStore`, `CloseStore`, `GetStoreChangeToken`, and `ResolveWiki`
+  have no client wrapper.
+- **The coverage test classifies by the reconciled status and enforces the
+  tag gate.** `AppDaemonProtoCoverageTests` carries the production and
+  schema-only sets from the call-site reconciliation. It fails on an
+  untagged RPC, on an unknown tag value, and on a `pending-public` tag
+  with no issue number.
 - **Restart recovery and conflict resolution exist for daemon ingestion**
   (#1524, #1525, `plans/daemon-ingestion-workspaces.md`). Schema v60 links a
   queue item to its workspace.
