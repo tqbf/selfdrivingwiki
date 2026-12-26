@@ -1,0 +1,194 @@
+// wiki.api.v1 — the application protocol of Self Driving Wiki: the contract
+// between a client (Mac app, phone, browser, CLI) and the application
+// server. This file holds the shared identifiers, intents, and content
+// references. Operations live in service.proto; the contract document is
+// plans/application-protocol-v1.md.
+//
+// The version is the LAST package segment. A wire-incompatible change mints
+// `wiki.api.v2` (and so on); additive, wire-compatible changes stay inside
+// v1.
+//
+// Semantic rules (apply to every file in this package):
+// - No request carries caller identity. Every request is authenticated at
+//   the transport boundary (an authenticated proxy); no request message has
+//   a principal, login, or identity field at any nesting depth.
+// - Every request that names an upload, job, source, page, or content
+//   reference also names its WikiId. The server checks that the resource
+//   belongs to that wiki and that the caller may access it; a resource of
+//   another wiki or caller is reported as not found.
+// - IDs are wrapper messages, never bare strings: a `JobId` cannot be
+//   assigned where an `UploadId` is expected. Values are opaque and never
+//   substitute for one another.
+// - Time is `google.protobuf.Timestamp` (UTC). Durations are
+//   `google.protobuf.Duration`.
+// - A singular scalar the server may omit is `optional`, so both encoders
+//   emit explicit presence. Absence is never a "" or 0 sentinel.
+// - Every enum value name is prefixed with its enum name in
+//   UPPER_SNAKE_CASE (for example `JOB_STATE_QUEUED`), and enum value names
+//   are unique across the package. Enum value 0 is UNSPECIFIED; senders
+//   never send 0 deliberately, and receivers treat an unrecognized numeric
+//   value as unknown rather than guessing. Values append only and are never
+//   renumbered.
+// - Every unary operation has its own request and reply message.
+// - Field numbers are assigned in the pull request that introduces them and
+//   are frozen when the operator approves it. Fields are numbered from 1 in
+//   declaration order. An intentionally empty message reserves 1 to 16.
+// - A removed field reserves both the number and the name in the same edit.
+//   Never renumber a field, never change a field's type, never change a
+//   field's label between singular and repeated.
+// - Oneofs evolve by adding variants only. Dispatch over a oneof MUST be
+//   exhaustive at the boundary (unknown case -> typed failure).
+// - Bounds: display names, titles, slugs, and media types are at most 1024
+//   UTF-8 bytes; `safe_summary` is at most 4096 bytes. The server truncates
+//   a longer value before it stores or returns it, so one list row always
+//   fits in one message. Every encoded message is at most 4 MiB. Senders
+//   chunk above a bound; receivers reject with REASON_TOO_LARGE.
+// - No write is retried automatically, by the server or the client. Replays
+//   happen only through the contract's explicit rules (same submission ID,
+//   same recorded command; same upload request ID and metadata).
+syntax = "proto3";
+
+package wiki.api.v1;
+
+// `WikiAPI` keeps generated types out of the global namespace: every message
+// becomes WikiAPI<Name> (WikiAPIJobId, WikiAPIErrorDetail, ...) and can
+// never collide with domain types like WikiFSCore.WikiID or the app-daemon
+// contract's AppDaemon* types.
+option swift_prefix = "WikiAPI";
+
+// A wiki identity: the stable ULID. Its own namespace, never interchangeable
+// with any other id wrapper.
+message WikiId {
+  string value = 1;
+}
+
+// A job identity: one accepted submission's durable record.
+message JobId {
+  string value = 1;
+}
+
+// A submission identity: client-generated, unique per caller and wiki. The
+// key that makes SubmitJob and RetryJob safely replayable.
+message SubmissionId {
+  string value = 1;
+}
+
+// An upload identity: one temporary staged input owned by one caller and
+// one wiki.
+message UploadId {
+  string value = 1;
+}
+
+// A source identity (rows in `sources`): one ingested document.
+message SourceId {
+  string value = 1;
+}
+
+// A page identity (rows in `pages`): one published wiki page.
+message PageId {
+  string value = 1;
+}
+
+// One stored revision of a page.
+message PageVersionId {
+  string value = 1;
+}
+
+// One stored revision of a source's original content.
+message SourceContentVersionId {
+  string value = 1;
+}
+
+// One stored revision of a source's converted Markdown.
+message SourceMarkdownVersionId {
+  string value = 1;
+}
+
+// The wiki index singleton: an explicit marker for "the wiki's index page"
+// where a PageId cannot be used. Never carries fields; v1 models the index
+// as one document with numbered versions (see WikiIndexVersion).
+message WikiIndex {
+  reserved 1 to 16;
+}
+
+// What the client wants the server to do with the input. The server selects
+// packages, providers, and the next step from its registrations; the request
+// names none of them.
+enum IntentKind {
+  INTENT_KIND_UNSPECIFIED = 0;
+  // Convert the input to Markdown and store it. No wiki pages change.
+  INTENT_KIND_CONVERT = 1;
+  // Convert the input and publish the result into the wiki.
+  INTENT_KIND_INGEST = 2;
+}
+
+// Which side of a merge conflict a conflict text represents.
+enum ConflictTextRole {
+  CONFLICT_TEXT_ROLE_UNSPECIFIED = 0;
+  // The common ancestor of the user's text and the proposal. Absent when
+  // there is no common ancestor.
+  CONFLICT_TEXT_ROLE_BASE = 1;
+  // The text currently on main.
+  CONFLICT_TEXT_ROLE_CURRENT = 2;
+  // The text the agent proposed.
+  CONFLICT_TEXT_ROLE_PROPOSED = 3;
+}
+
+// Which document a job change or conflict applies to: one page, or the wiki
+// index singleton.
+message ConflictTarget {
+  oneof target {
+    PageId page = 1;
+    WikiIndex wiki_index = 2;
+  }
+}
+
+// One stored revision of a source's original content.
+message SourceContent {
+  SourceId source_id = 1;
+  SourceContentVersionId version_id = 2;
+}
+
+// One stored revision of a source's converted Markdown.
+message SourceMarkdown {
+  SourceId source_id = 1;
+  SourceMarkdownVersionId version_id = 2;
+}
+
+// One stored revision of a page.
+message PageVersion {
+  PageId page_id = 1;
+  PageVersionId version_id = 2;
+}
+
+// One committed version of the wiki index. It stays readable while the job
+// that produced it is retained. v1 has no reference to the current index:
+// an offset read of a mutable text could mix two versions, so a client
+// always reads a numbered version.
+message WikiIndexVersion {
+  int64 version = 1;
+}
+
+// One text of one merge conflict, at the revision the client reviewed. The
+// `revision` token is opaque: it covers everything the user reviewed plus a
+// per-target conflict generation, so a conflict that recurs with identical
+// text still gets a new token. A resolution names the revision it reviewed,
+// and the server rejects a stale one with REASON_CONFLICT_CHANGED.
+message ConflictText {
+  JobId job_id = 1;
+  ConflictTarget target = 2;
+  ConflictTextRole role = 3;
+  bytes revision = 4;
+}
+
+// A stable, readable handle to one stored text. Every text is read through
+// ReadContent — content is never inlined in a reply.
+message ContentRef {
+  oneof reference {
+    SourceContent source_content = 1;
+    SourceMarkdown source_markdown = 2;
+    PageVersion page_version = 3;
+    WikiIndexVersion wiki_index_version = 4;
+    ConflictText conflict_text = 5;
+  }
+}

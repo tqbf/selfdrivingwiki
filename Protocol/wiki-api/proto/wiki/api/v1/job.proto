@@ -1,0 +1,496 @@
+// wiki.api.v1 — jobs: submissions, the job model, job operations, and
+// merge-conflict resolution.
+//
+// One job is one accepted submission's durable record. The server selects
+// packages, providers, and the next step from its registrations; the
+// request names none of them. A merge conflict is not a failure: the job
+// enters JOB_STATE_AWAITING_INPUT and continues after a decision.
+// JOB_STATE_NEEDS_REVIEW stays separate, for an outcome the server cannot
+// prove.
+//
+// Job state transitions (terminal states set finished_at on entry):
+//   QUEUED          -> RUNNING, CANCELLED
+//   RUNNING         -> SUCCEEDED, FAILED, AWAITING_INPUT, NEEDS_REVIEW,
+//                      CANCELLING
+//   CANCELLING      -> CANCELLED, SUCCEEDED, NEEDS_REVIEW
+//   AWAITING_INPUT  -> QUEUED, CANCELLED
+//   NEEDS_REVIEW    -> CANCELLED
+// SUCCEEDED, FAILED, and CANCELLED never reopen.
+//
+// Permitted actions by state:
+//   QUEUED, RUNNING    -> CANCEL
+//   CANCELLING         -> none
+//   AWAITING_INPUT     -> RESOLVE_CONFLICT, CANCEL
+//   NEEDS_REVIEW       -> CANCEL
+//   FAILED             -> RETRY only when the server permits it
+//   SUCCEEDED,CANCELLED-> none
+//
+// Restart recovery reads the recorded state in a fixed order and stops at
+// the first row that applies; a settled state is never reopened. The full
+// rules are the contract document (plans/application-protocol-v1.md).
+//
+// Shared rules (full text in common.proto): the version is the LAST package
+// segment and a wire-incompatible change mints wiki.api.v2; IDs are wrapper
+// messages with opaque, non-interchangeable values; time is
+// google.protobuf.Timestamp and durations google.protobuf.Duration; a
+// singular scalar the server may omit is `optional`, and absence is never a
+// ""/0 sentinel; every enum value is prefixed with its enum name, 0 is
+// UNSPECIFIED, values append only; every unary operation has its own
+// request and reply message; field numbers are frozen when the operator
+// approves the pull request, and a removed field reserves number and name;
+// no request carries caller identity, and every resource-scoped request
+// names its WikiId; display names, titles, slugs, and media types are at
+// most 1024 UTF-8 bytes and safe_summary 4096; every message is at most
+// 4 MiB; no write is retried automatically.
+syntax = "proto3";
+
+package wiki.api.v1;
+
+import "google/protobuf/timestamp.proto";
+import "wiki/api/v1/common.proto";
+import "wiki/api/v1/events.proto";
+
+option swift_prefix = "WikiAPI";
+
+// ---- job lifecycle enums ------------------------------------------------
+
+enum JobState {
+  JOB_STATE_UNSPECIFIED = 0;
+  JOB_STATE_QUEUED = 1;
+  JOB_STATE_RUNNING = 2;
+  // A cancellation was recorded against a running job; no publication is
+  // attempted from here.
+  JOB_STATE_CANCELLING = 3;
+  // A merge conflict blocks publication; the server continues after a
+  // resolution decision.
+  JOB_STATE_AWAITING_INPUT = 4;
+  // The server cannot prove what an interrupted step did. Recovery is
+  // cancel, then a new submission from the retained source version.
+  JOB_STATE_NEEDS_REVIEW = 5;
+  JOB_STATE_SUCCEEDED = 6;
+  JOB_STATE_FAILED = 7;
+  JOB_STATE_CANCELLED = 8;
+}
+
+enum StageKind {
+  STAGE_KIND_UNSPECIFIED = 0;
+  STAGE_KIND_CONVERSION = 1;
+  STAGE_KIND_INGESTION = 2;
+}
+
+enum StageState {
+  STAGE_STATE_UNSPECIFIED = 0;
+  STAGE_STATE_PENDING = 1;
+  STAGE_STATE_RUNNING = 2;
+  STAGE_STATE_SUCCEEDED = 3;
+  STAGE_STATE_FAILED = 4;
+  // Not run, because the job ended before reaching the stage.
+  STAGE_STATE_SKIPPED = 5;
+  STAGE_STATE_CANCELLED = 6;
+}
+
+enum JobAction {
+  JOB_ACTION_UNSPECIFIED = 0;
+  JOB_ACTION_CANCEL = 1;
+  JOB_ACTION_RETRY = 2;
+  JOB_ACTION_RESOLVE_CONFLICT = 3;
+}
+
+enum FailureReason {
+  FAILURE_REASON_UNSPECIFIED = 0;
+  // The converter package failed on this input.
+  FAILURE_REASON_CONVERTER_FAILED = 1;
+  // No registered converter accepts the input.
+  FAILURE_REASON_INPUT_UNSUPPORTED = 2;
+  // The ingestion/publication step failed.
+  FAILURE_REASON_INGESTION_FAILED = 3;
+  // A configured provider is unreachable or declined the work.
+  FAILURE_REASON_PROVIDER_UNAVAILABLE = 4;
+  // The step was interrupted without a provable outcome.
+  FAILURE_REASON_INTERRUPTED = 5;
+  FAILURE_REASON_INTERNAL = 6;
+}
+
+// ---- job model ----------------------------------------------------------
+
+// One accepted submission's durable record. A client never infers success
+// from a missing field or an unknown enum value: read `state` and
+// `permitted_actions`.
+message Job {
+  JobId job_id = 1;
+  WikiId wiki_id = 2;
+  SubmissionId submission_id = 3;
+  google.protobuf.Timestamp accepted_at = 4;
+  // Set exactly when the job enters a terminal state.
+  optional google.protobuf.Timestamp finished_at = 5;
+  // Increases on every change to this job. Events carry it so a client can
+  // ignore stale hints.
+  uint64 revision = 6;
+  JobState state = 7;
+  JobInput input = 8;
+  // In execution order.
+  repeated JobStage stages = 9;
+  JobOutputs outputs = 10;
+  // Set only in AWAITING_INPUT.
+  optional AwaitingInput awaiting_input = 11;
+  // Set in NEEDS_REVIEW, and kept as a persistent warning after a cancel
+  // from NEEDS_REVIEW.
+  optional ReviewRequired review_required = 12;
+  // Set only in FAILED.
+  optional JobFailure failure = 13;
+  // Set on jobs created by RetryJob.
+  optional RetryInfo retry_of = 14;
+  // The actions that can still change this job.
+  repeated JobAction permitted_actions = 15;
+}
+
+// What the job consumed. The server computes the digest; a display name and
+// media type are recorded facts, not identity.
+message JobInput {
+  string display_name = 1;
+  optional string media_type = 2;
+  uint64 byte_size = 3;
+  // SHA-256 of the input bytes, computed or verified by the server. The
+  // same bytes sent inline and by upload have the same identity.
+  bytes sha256 = 4;
+  // Set when the input came from an already-stored source version.
+  optional SourceId existing_source = 5;
+}
+
+message JobStage {
+  StageKind kind = 1;
+  StageState state = 2;
+  optional google.protobuf.Timestamp started_at = 3;
+  optional google.protobuf.Timestamp finished_at = 4;
+  optional StageFailure failure = 5;
+}
+
+// Safe for display; never parsed. The failure reason is the machine
+// signal.
+message StageFailure {
+  FailureReason reason = 1;
+  string safe_summary = 2;
+}
+
+// One ingestion is a private proposal set; the server publishes only after
+// the whole request succeeds. The source and the converted Markdown commit
+// separately from page publication and stay readable in every state.
+message JobOutputs {
+  optional SourceRef source = 1;
+  optional SourceRef markdown = 2;
+}
+
+// Where a job's stored text lives. Read it through ReadContent.
+message SourceRef {
+  SourceId source_id = 1;
+  SourceContentVersionId content_version = 2;
+  optional SourceMarkdownVersionId markdown_version = 3;
+}
+
+// Set only while the job is in AWAITING_INPUT.
+message AwaitingInput {
+  MergeConflictSummary merge_conflict = 1;
+}
+
+message MergeConflictSummary {
+  uint32 unresolved = 1;
+  uint32 resolved = 2;
+}
+
+// The server cannot prove what this step did. Safe for display; never
+// parsed.
+message ReviewRequired {
+  StageKind stage = 1;
+  string safe_summary = 2;
+}
+
+// Set only in FAILED. Safe for display; never parsed.
+message JobFailure {
+  StageKind stage = 1;
+  FailureReason reason = 2;
+  string safe_summary = 3;
+}
+
+message RetryInfo {
+  // The failed job this retry was created from.
+  JobId original_job_id = 1;
+  // True when the wiki strategy changed since the original job.
+  bool strategy_changed = 2;
+}
+
+// ---- submissions --------------------------------------------------------
+
+// Submit one input for conversion or ingestion. Acceptance is keyed by
+// caller, wiki, and SubmissionId: the same key with the same recorded
+// command returns the same job; a different command is
+// REASON_SUBMISSION_CONFLICT naming the existing job. A lost reply is
+// recovered by repeating the identical command under the same ID, or by
+// FindSubmission. The client never generates a new ID on its own.
+message SubmitJobRequest {
+  WikiId wiki_id = 1;
+  SubmissionId submission_id = 2;
+  oneof input {
+    // Content in the request itself, up to max_inline_bytes.
+    InlineInput inline = 3;
+    // A sealed upload. At first acceptance the server checks that the
+    // upload's verified digest equals `sha256`
+    // (REASON_UPLOAD_DIGEST_MISMATCH); an upload that has expired or does
+    // not exist is REASON_UPLOAD_EXPIRED / REASON_UPLOAD_NOT_FOUND.
+    UploadInput upload = 4;
+    // An already-stored source version; the server re-reads it instead of
+    // re-uploading bytes.
+    SourceInput source = 5;
+  }
+  oneof intent {
+    // Empty in v1: all conversion options come from server registrations.
+    ConvertIntent convert = 6;
+    // Empty in v1: all ingestion options come from server registrations.
+    IngestIntent ingest = 7;
+  }
+}
+
+message InlineInput {
+  // At most 1024 UTF-8 bytes; the first accepted name is kept.
+  string display_name = 1;
+  // At most 1024 UTF-8 bytes. The server may refine it during conversion.
+  string media_type = 2;
+  // At most max_inline_bytes (REASON_TOO_LARGE above it).
+  bytes data = 3;
+}
+
+message UploadInput {
+  UploadId upload_id = 1;
+  // SHA-256 of the content bytes; the server compares it with the upload's
+  // verified digest. The input identity is the digest either way.
+  bytes sha256 = 2;
+}
+
+message SourceInput {
+  SourceId source_id = 1;
+  SourceContentVersionId content_version_id = 2;
+}
+
+// Empty in v1; arms may grow under new field numbers.
+message ConvertIntent {
+  reserved 1 to 16;
+}
+
+// Empty in v1; arms may grow under new field numbers.
+message IngestIntent {
+  reserved 1 to 16;
+}
+
+message SubmitJobReply {
+  Job job = 1;
+}
+
+// Read-only lookup of a submission's job. It never starts work, so a
+// client may call it freely after a lost reply.
+message FindSubmissionRequest {
+  WikiId wiki_id = 1;
+  SubmissionId submission_id = 2;
+}
+
+message FindSubmissionReply {
+  // Absent when this caller has no submission under that ID. A missing
+  // record does not rule out an in-flight request.
+  optional Job job = 1;
+}
+
+// ---- job operations -----------------------------------------------------
+
+message ListJobsRequest {
+  WikiId wiki_id = 1;
+  // Empty = every state. Values may repeat; membership check, not order.
+  repeated JobState states = 2;
+  // 0 = server default (default_page_size); above max_page_size clamps.
+  uint32 page_size = 3;
+  // Opaque continuation from a previous reply's next_page_cursor.
+  optional string page_cursor = 4;
+}
+
+message ListJobsReply {
+  // Acceptance time newest first, then JobId bytes descending.
+  repeated Job jobs = 1;
+  // Absent on the last page. A short page is not the end; only absence is.
+  optional string next_page_cursor = 2;
+  // Present only when the server advertises the "job_watch" feature: the
+  // log position taken immediately before the first page was read,
+  // identical on every page of the listing. A client that reads every page
+  // of an unfiltered listing and then subscribes with this cursor misses
+  // no change between listing and replay.
+  optional JobEventCursor snapshot_cursor = 3;
+}
+
+message GetJobRequest {
+  WikiId wiki_id = 1;
+  JobId job_id = 2;
+}
+
+message GetJobReply {
+  Job job = 1;
+}
+
+// Always safe to call. Idempotent: a cancel on a finished job returns that
+// finished job and is not an error. A cancel from AWAITING_INPUT discards
+// the proposals; a cancel from NEEDS_REVIEW keeps review_required as a
+// persistent warning.
+message CancelJobRequest {
+  WikiId wiki_id = 1;
+  JobId job_id = 2;
+}
+
+message CancelJobReply {
+  Job job = 1;
+}
+
+// Retry a failed job. Creates a NEW job whose retry_of.original_job_id is
+// the failed job; it reuses proven outputs and never repeats an uncertain
+// write. Idempotent by caller, wiki, and SubmissionId, with the same rules
+// as SubmitJob: a replay that matches a recorded receipt returns that job
+// before eligibility is checked. Any other state than FAILED with RETRY
+// permitted is REASON_ACTION_NOT_PERMITTED.
+message RetryJobRequest {
+  WikiId wiki_id = 1;
+  // The failed job to retry.
+  JobId job_id = 2;
+  // Client-generated idempotency key for THIS retry.
+  SubmissionId submission_id = 3;
+}
+
+message RetryJobReply {
+  Job job = 1;
+}
+
+// What a job's publication actually committed. A publication writes the
+// whole page set or none: the list shows all targets or none. A target
+// resolved with KeepCurrent commits no version and is absent.
+message ListJobChangesRequest {
+  WikiId wiki_id = 1;
+  JobId job_id = 2;
+  // 0 = server default (default_page_size); above max_page_size clamps.
+  uint32 page_size = 3;
+  // Opaque continuation from a previous reply's next_page_cursor.
+  optional string page_cursor = 4;
+}
+
+message ListJobChangesReply {
+  // Pages by PageId ascending, then the index.
+  repeated JobChange changes = 1;
+  // Absent on the last page. A short page is not the end; only absence is.
+  optional string next_page_cursor = 2;
+}
+
+// One committed version for one target. At most one version per target per
+// publication.
+message JobChange {
+  oneof target {
+    PageId page = 1;
+    WikiIndex wiki_index = 2;
+  }
+  // The new page version; set only for a page. Read it through ReadContent
+  // or GetPage(version:).
+  PageVersionId page_version = 3;
+  // The new index version as a ContentRef; set only for the index. It is a
+  // numbered WikiIndexVersion, so a later publication cannot change the
+  // text a client reads.
+  ContentRef index_content = 4;
+}
+
+// ---- conflict resolution ------------------------------------------------
+
+message ListJobConflictsRequest {
+  WikiId wiki_id = 1;
+  JobId job_id = 2;
+  // 0 = server default (default_page_size); above max_page_size clamps.
+  uint32 page_size = 3;
+  // Opaque continuation from a previous reply's next_page_cursor.
+  optional string page_cursor = 4;
+}
+
+message ListJobConflictsReply {
+  // Pages by PageId ascending, then the index.
+  repeated Conflict conflicts = 1;
+  // Absent on the last page. A short page is not the end; only absence is.
+  optional string next_page_cursor = 2;
+}
+
+// One unresolved merge conflict. Every reference carries the same
+// `revision` token, and every text is read through ReadContent with that
+// token embedded in its ConflictText reference, so a read cannot mix two
+// versions of a conflict.
+message Conflict {
+  ConflictTarget target = 1;
+  // At most 1024 UTF-8 bytes; absent when the target has no title.
+  optional string title = 2;
+  // The opaque token a resolution must echo. Covers everything the user
+  // reviewed plus a per-target conflict generation that increases each
+  // time the target re-enters conflict after a republish — a conflict that
+  // recurs with identical text still gets a new token.
+  bytes revision = 3;
+  // The common ancestor's text. Absent when there is none.
+  optional ContentRef base = 4;
+  // The text currently on main. Absent when the page does not exist on
+  // main.
+  optional ContentRef current = 5;
+  // The agent's proposed text. Always present.
+  ContentRef proposed = 6;
+  // A size is present exactly when its reference is; 0 is an empty text.
+  optional uint64 base_bytes = 7;
+  optional uint64 current_bytes = 8;
+  uint64 proposed_bytes = 9;
+}
+
+// Resolve one conflict of one job. Allowed only in AWAITING_INPUT
+// (REASON_ACTION_NOT_PERMITTED otherwise), with one exception: a replay
+// that matches a recorded resolution returns the current Job and changes
+// nothing, after the job has left AWAITING_INPUT. Send the `revision` the
+// client reviewed; a mismatch — including one caused by an edit on main
+// between review and commit — is REASON_CONFLICT_CHANGED and changes
+// nothing, and no upload is consumed.
+message ResolveJobConflictRequest {
+  WikiId wiki_id = 1;
+  JobId job_id = 2;
+  ConflictTarget target = 3;
+  // The token from the Conflict the client reviewed.
+  bytes revision = 4;
+  oneof resolution {
+    // The user's text stays; the server drops the target from the proposal
+    // set and nothing is published for it. Holds also when `current` is
+    // absent because the page does not exist on main.
+    KeepCurrent keep_current = 5;
+    // The agent's text replaces the current text.
+    AcceptProposed accept_proposed = 6;
+    // Supplied UTF-8 Markdown replaces the current text. Inline is limited
+    // to max_inline_bytes; an upload must be sealed and belong to the same
+    // caller and wiki.
+    MergedBody merged_body = 7;
+  }
+}
+
+// Empty marker; arms may grow under new field numbers.
+message KeepCurrent {
+  reserved 1 to 16;
+}
+
+// Empty marker; arms may grow under new field numbers.
+message AcceptProposed {
+  reserved 1 to 16;
+}
+
+message MergedBody {
+  oneof body {
+    bytes inline = 1;
+    UploadBody upload = 2;
+  }
+
+  message UploadBody {
+    UploadId upload_id = 1;
+    // SHA-256 of the body bytes; must match the upload's verified digest.
+    bytes sha256 = 2;
+  }
+}
+
+message ResolveJobConflictReply {
+  Job job = 1;
+}

@@ -1,0 +1,210 @@
+// wiki.api.v1 — capabilities, wikis, sources, pages, and content reads.
+// GetCapabilities is every client's first call: it carries the contract
+// version, the resolved caller, the server's bounds, and the advertised
+// feature names. Clients reject a contract_version they do not serve
+// before any other call.
+//
+// Shared rules (full text in common.proto): the version is the LAST package
+// segment and a wire-incompatible change mints wiki.api.v2; IDs are wrapper
+// messages with opaque, non-interchangeable values; time is
+// google.protobuf.Timestamp and durations google.protobuf.Duration; a
+// singular scalar the server may omit is `optional`, and absence is never a
+// ""/0 sentinel; every enum value is prefixed with its enum name, 0 is
+// UNSPECIFIED, values append only; every unary operation has its own
+// request and reply message; field numbers are frozen when the operator
+// approves the pull request, and a removed field reserves number and name;
+// no request carries caller identity, and every resource-scoped request
+// names its WikiId; display names, titles, slugs, and media types are at
+// most 1024 UTF-8 bytes and safe_summary 4096; every message is at most
+// 4 MiB; no write is retried automatically.
+syntax = "proto3";
+
+package wiki.api.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "wiki/api/v1/common.proto";
+
+option swift_prefix = "WikiAPI";
+
+message GetCapabilitiesRequest {
+  // Intentionally empty: identity is resolved at the transport boundary,
+  // and every bound the client needs arrives in the reply. Future revisions
+  // may add requested-capability lists under new field numbers.
+  reserved 1 to 16;
+}
+
+// The caller as the server resolved it at the transport boundary.
+message Principal {
+  // The authenticated login (for example a Tailscale login). Stable
+  // identifier for display and access decisions on the server.
+  string login = 1;
+  // A human-readable name, when the transport provides one.
+  optional string display_name = 2;
+}
+
+message GetCapabilitiesReply {
+  // The wiki.api package version this server serves (1 for wiki.api.v1).
+  // A client that does not serve this version stops before any other call.
+  uint32 contract_version = 1;
+
+  // The caller the transport boundary resolved for this request.
+  Principal principal = 2;
+
+  // Intents the server can accept on SubmitJob. Membership check, not
+  // order.
+  repeated IntentKind supported_intents = 3;
+
+  // Transport and payload bounds (bytes):
+  // - max_message_bytes: every encoded request and reply (4 MiB default).
+  // - max_inline_bytes: the largest content bytes allowed inside a request
+  //   (InlineInput.data, MergedBody inline).
+  // - max_upload_bytes: the largest staged upload (BeginUpload total_bytes).
+  // - max_chunk_bytes: the largest WriteUpload data chunk.
+  // - max_read_bytes: the largest ReadContent chunk (limit bound).
+  uint64 max_message_bytes = 4;
+  uint64 max_inline_bytes = 5;
+  uint64 max_upload_bytes = 6;
+  uint32 max_chunk_bytes = 7;
+  uint32 max_read_bytes = 8;
+
+  // List paging bounds: page_size 0 means default_page_size; a larger
+  // page_size is clamped to max_page_size.
+  uint32 default_page_size = 9;
+  uint32 max_page_size = 10;
+
+  // Upload lifetimes:
+  // - upload_idle_expiry: an incomplete (unsealed) upload expires after
+  //   this much idle time.
+  // - finished_upload_ttl: a sealed upload expires this long after it was
+  //   sealed, whether or not a job accepted it. A job that accepted an
+  //   upload owns its input bytes durably; the upload's later expiry never
+  //   affects that job.
+  google.protobuf.Duration upload_idle_expiry = 11;
+  google.protobuf.Duration finished_upload_ttl = 12;
+
+  // Optional features this server serves, as stable dotted names. v1
+  // defines exactly one: "job_watch" (the WatchJobs stream and the
+  // snapshot_cursor on ListJobsReply). A server without a feature fails
+  // the feature's calls with REASON_NOT_IMPLEMENTED. Clients check
+  // membership, not order.
+  repeated string features = 13;
+
+  // When this reply was produced. Informational.
+  google.protobuf.Timestamp served_at = 14;
+}
+
+message ListWikisRequest {
+  // 0 = server default (default_page_size); above max_page_size clamps.
+  uint32 page_size = 1;
+  // Opaque continuation from a previous reply's next_page_cursor. Pass it
+  // back unchanged, with the same request shape.
+  optional string page_cursor = 2;
+}
+
+// One wiki the caller may access.
+message Wiki {
+  WikiId wiki_id = 1;
+  // At most 1024 UTF-8 bytes; the server truncates a longer stored name.
+  string display_name = 2;
+}
+
+message ListWikisReply {
+  repeated Wiki wikis = 1;
+  // Absent on the last page. A short page is not the end; only absence is.
+  optional string next_page_cursor = 2;
+}
+
+message GetSourceRequest {
+  WikiId wiki_id = 1;
+  SourceId source_id = 2;
+}
+
+// One ingested source: the stored original content, plus the converted
+// Markdown when conversion succeeded.
+message Source {
+  SourceId source_id = 1;
+  // At most 1024 UTF-8 bytes; the server truncates a longer stored name.
+  string display_name = 2;
+  optional string media_type = 3;
+  uint64 byte_size = 4;
+  // The current original-content version; read it through ReadContent.
+  SourceContentVersionId content_version = 5;
+  // The current converted-Markdown version, when one exists.
+  optional SourceMarkdownVersionId markdown_version = 6;
+  google.protobuf.Timestamp created_at = 7;
+}
+
+message GetSourceReply {
+  Source source = 1;
+}
+
+message GetPageRequest {
+  WikiId wiki_id = 1;
+  PageId page_id = 2;
+  // Absent = the current head version.
+  optional PageVersionId version = 3;
+}
+
+// One wiki page at one version. Content is read through ReadContent with
+// the `content` reference.
+message Page {
+  PageId page_id = 1;
+  // At most 1024 UTF-8 bytes; the server truncates a longer stored title.
+  string title = 2;
+  // At most 1024 UTF-8 bytes; the server truncates a longer stored slug.
+  string slug = 3;
+  PageVersionId version_id = 4;
+  int64 version_number = 5;
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Timestamp updated_at = 7;
+  ContentRef content = 8;
+}
+
+message GetPageReply {
+  Page page = 1;
+}
+
+message ListPagesRequest {
+  WikiId wiki_id = 1;
+  // 0 = server default (default_page_size); above max_page_size clamps.
+  uint32 page_size = 2;
+  // Opaque continuation from a previous reply's next_page_cursor.
+  optional string page_cursor = 3;
+}
+
+// One row of the page listing.
+message PageSummary {
+  PageId page_id = 1;
+  string title = 2;
+  string slug = 3;
+  google.protobuf.Timestamp updated_at = 4;
+}
+
+message ListPagesReply {
+  repeated PageSummary pages = 1;
+  // Absent on the last page. A short page is not the end; only absence is.
+  optional string next_page_cursor = 2;
+}
+
+// The only way to read content. Works on every ContentRef arm: a source's
+// original bytes, a source's Markdown, a page version, a numbered wiki
+// index version, or one text of a merge conflict.
+message ReadContentRequest {
+  WikiId wiki_id = 1;
+  ContentRef reference = 2;
+  // Byte offset. May equal total_size (returns empty data); a larger
+  // offset is REASON_INVALID_REQUEST.
+  uint64 offset = 3;
+  // 1 to max_read_bytes. 0 is REASON_INVALID_REQUEST; above max_read_bytes
+  // is REASON_TOO_LARGE.
+  uint32 limit = 4;
+}
+
+message ReadContentReply {
+  // The bytes read; empty only when offset == total_size.
+  bytes data = 1;
+  // Offset of the next chunk. Content ends when next_offset == total_size.
+  uint64 next_offset = 2;
+  uint64 total_size = 3;
+}

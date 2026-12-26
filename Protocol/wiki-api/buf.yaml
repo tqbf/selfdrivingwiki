@@ -1,0 +1,22 @@
+version: v2
+modules:
+  - path: proto
+lint:
+  use:
+    - STANDARD
+  except:
+    # The service is THE application surface; `WikiApi` (not
+    # `WikiApiService`) matches the contract's name and every client
+    # reference. Wire-visible only as the method path prefix, accepted as
+    # the reviewed baseline.
+    - SERVICE_SUFFIX
+    # Reply names mirror the wiki's domain vocabulary (GetJobReply,
+    # ListWikisReply) rather than the Response-suffix convention; same
+    # reviewed-baseline rationale.
+    - RPC_RESPONSE_STANDARD_NAME
+breaking:
+  # Wire-compatible checks against the committed baseline descriptor image
+  # (Protocol/wiki-api/baseline/image.binpb). Regenerate the baseline ONLY
+  # after a compatibility review (make update-wiki-api-proto-baseline).
+  use:
+    - FILE

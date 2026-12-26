@@ -309,6 +309,24 @@ let package = Package(
             path: "Protocol/app-daemon/generated/swift",
             swiftSettings: []
         ),
+        // Generated Protocol Buffers messages for the wiki.api.v1
+        // application protocol (plans/application-protocol-v1.md): the
+        // contract between remote clients (Mac app, phone, browser, CLI)
+        // and the application server. Schemas: Protocol/wiki-api/proto.
+        // Messages only — no service codegen — so the target depends on
+        // SwiftProtobuf alone and adds no macOS-only edge. The generated
+        // Swift is COMMITTED so ordinary `swift build` never needs protoc;
+        // `make check-wiki-api-proto` regenerates and fails on drift.
+        // Deliberately NOT strictSwiftSettings — generated code may carry
+        // warnings the hand-written sources must not.
+        .target(
+            name: "WikiAPIContract",
+            dependencies: [
+                .product(name: "SwiftProtobuf", package: "swift-protobuf"),
+            ],
+            path: "Protocol/wiki-api/generated/swift",
+            swiftSettings: []
+        ),
         // Hand-written gRPC runtime for the app↔daemon contract: the daemon's
         // Unix-domain-socket listener (flock-guarded, mode-0700 directory,
         // no TCP), the XPC-admission session-credential store, the typed
@@ -778,6 +796,14 @@ let package = Package(
                            .target(name: "WikiDaemonGRPC",
                                    condition: .when(platforms: [.macOS])),
                            .target(name: "WikiDaemonGRPCContract",
+                                   condition: .when(platforms: [.macOS])),
+                           // The wiki.api.v1 application protocol's
+                           // descriptor-level contract suites
+                           // (plans/application-protocol-v1.md). The
+                           // generated messages are portable, so the
+                           // suite compiles on macOS only like the rest
+                           // of this target's macOS-conditional edges.
+                           .target(name: "WikiAPIContract",
                                    condition: .when(platforms: [.macOS])),
                            // On Linux, several test files do `import SQLite3`
                            // to call sqlite3_* directly. The SDK's Swift module
