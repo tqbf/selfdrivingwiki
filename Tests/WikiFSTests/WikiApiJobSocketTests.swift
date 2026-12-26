@@ -32,7 +32,27 @@ struct WikiApiJobSocketTests {
 
     static let fixtureWikiID = "01HZY4WXQ8PJ7RKP3GV9X8QW2T"
     static let fixtureCaller = "fixture-user"
+    static let secondCaller = "other-user"
     static let inlineBytes = Data("Inline submission content, stored as a source.".utf8)
+
+    /// The transport-resolved principal, switchable per call — the test's
+    /// control knob for caller isolation (production resolves the caller
+    /// from the session once per request; this box lets one harness speak
+    /// as two callers against the same ledger).
+    private final class CallerBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var login: String
+
+        init(_ login: String) { self.login = login }
+
+        func switchTo(_ newLogin: String) {
+            lock.withLock { login = newLogin }
+        }
+
+        var current: String {
+            lock.withLock { login }
+        }
+    }
 
     /// The created sources and their bytes, shared between the engine's
     /// createSource seam and the readContent fixture — the same seam shape
@@ -68,6 +88,7 @@ struct WikiApiJobSocketTests {
         let store: DaemonSessionStore
         let queueStore: QueueStore
         let sources: SourceBox
+        let caller: CallerBox
 
         static func make() async throws -> Harness {
             let suffix = String(format: "%08llx", UInt64.random(in: 0 ..< UInt64.max))
@@ -112,9 +133,12 @@ struct WikiApiJobSocketTests {
                       let bytes = sources.bytes(for: sourceID) else { return nil }
                 return .init(data: bytes, totalSize: UInt64(bytes.count))
             }
+            let callerBox = CallerBox(WikiApiJobSocketTests.fixtureCaller)
             let wikiAPI = WikiApiServiceProvider(
                 authorizer: SessionAuthorizer(store: store),
-                principal: { WikiApiServiceProvider.Principal(login: WikiApiJobSocketTests.fixtureCaller) },
+                principal: {
+                    WikiApiServiceProvider.Principal(login: callerBox.current)
+                },
                 reads: reads,
                 uploads: .sessions(uploadSessions),
                 jobs: WikiApiJobOperations.jobs(
@@ -129,7 +153,7 @@ struct WikiApiJobSocketTests {
             try await listener.waitUntilServing(timeout: .seconds(10))
             return Harness(
                 container: base, listener: listener, store: store,
-                queueStore: queueStore, sources: sources)
+                queueStore: queueStore, sources: sources, caller: callerBox)
         }
 
         func validBearer(connectionID: String) throws -> String {
@@ -153,7 +177,10 @@ struct WikiApiJobSocketTests {
     }
 
     /// A raw WikiApi client over the socket, upload + job operations.
-    private final class JobClient {
+    /// `@unchecked Sendable`: the underlying gRPC client supports
+    /// concurrent unary calls (its own state is isolated), so a test task
+    /// group may share one client.
+    private final class JobClient: @unchecked Sendable {
         private let client: GRPCClient<HTTP2ClientTransport.Posix>
         private let stub: WikiAPIWikiApi.Client<HTTP2ClientTransport.Posix>
         private let runTask: Task<Void, Never>
@@ -249,13 +276,14 @@ struct WikiApiJobSocketTests {
         }
 
         func listJobs(
-            states: [WikiAPIJobState] = [], bearer: String
+            states: [WikiAPIJobState] = [], cursor: String? = nil, bearer: String
         ) async throws -> WikiAPIListJobsReply {
             try await stub.listJobs(
                 request: ClientRequest(
                     message: WikiAPIListJobsRequest.with {
                         $0.wikiID = .with { $0.value = WikiApiJobSocketTests.fixtureWikiID }
                         $0.states = states
+                        if let cursor { $0.pageCursor = cursor }
                     },
                     metadata: Self.authorization(bearer)),
                 options: Self.callOptions())
@@ -599,7 +627,7 @@ struct WikiApiJobSocketTests {
         #expect(again.job.state == .cancelled)
     }
 
-    @Test("RetryJob returns the cancelled job to QUEUED; a queued job refuses retry")
+    @Test("RetryJob returns a FAILED job to QUEUED; queued and cancelled refuse retry")
     func retryTransitionsAndRefuses() async throws {
         let harness = try await Harness.make()
         defer { Task { await harness.stop() } }
@@ -629,19 +657,178 @@ struct WikiApiJobSocketTests {
             #expect(context.permitted == [.cancel])
         }
 
-        // Cancel, then retry: the job mirrors back to QUEUED.
-        _ = try await client.cancelJob(jobID, bearer: bearer)
+        // A FAILED job is retriable: the engine runs then fails the item
+        // (the mirror writes FAILED); retry returns the job to QUEUED and
+        // is idempotent under its own submission id.
+        let item = try #require(try harness.queueStore.item(forJobID: JobID(rawValue: jobID)))
+        try harness.queueStore.markRunning(
+            id: item.id, providerID: ProviderID(rawValue: "fixture-engine"))
+        try harness.queueStore.markFailed(id: item.id, error: "engine failure")
+        let failed = try await client.getJob(jobID, bearer: bearer)
+        #expect(failed.job.state == .failed)
+        #expect(failed.job.permittedActions == [.retry])
+
         let retried = try await client.retryJob(
             jobID, submissionID: "01JSUBMISSION00000000000010", bearer: bearer)
         #expect(retried.job.state == .queued)
         #expect(retried.job.permittedActions == [.cancel])
         #expect(!retried.job.hasFinishedAt)
 
-        // The retry is idempotent under its own submission id.
         let replay = try await client.retryJob(
             jobID, submissionID: "01JSUBMISSION00000000000010", bearer: bearer)
         #expect(replay.job.jobID.value == jobID)
         #expect(replay.job.state == .queued)
+
+        // Cancel, then retry: CANCELLED has no permitted actions, so the
+        // same typed failure refuses it (the contract permits a retry only
+        // from FAILED) — permitted_actions and the retry gate agree.
+        _ = try await client.cancelJob(jobID, bearer: bearer)
+        do {
+            _ = try await client.retryJob(
+                jobID, submissionID: "01JSUBMISSION00000000000011", bearer: bearer)
+            Issue.record("retrying a cancelled job must fail")
+        } catch {
+            let detail = try Self.requireDetail(
+                error, code: .failedPrecondition, reason: .actionNotPermitted)
+            guard case .notPermitted(let context) = detail.context else {
+                Issue.record("the detail must carry not_permitted, got \(detail.context)")
+                return
+            }
+            #expect(context.state == .cancelled)
+            #expect(context.permitted.isEmpty)
+        }
+    }
+
+    // MARK: - Caller isolation
+
+    @Test("A job submitted by caller A is not found for caller B on the same wiki")
+    func callerIsolationNotFoundForOtherCaller() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-isolation")
+
+        // Caller A submits and can read its own job.
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000012",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = submitted.job.jobID.value
+        let own = try await client.getJob(jobID, bearer: bearer)
+        #expect(own.job.jobID.value == jobID)
+
+        // Caller B (same wiki): the job is not found — GetJob, CancelJob,
+        // and RetryJob each answer NOT_FOUND, and FindSubmission carries no
+        // job. The probing rule: B cannot even tell the job exists.
+        harness.caller.switchTo(WikiApiJobSocketTests.secondCaller)
+
+        do {
+            _ = try await client.getJob(jobID, bearer: bearer)
+            Issue.record("another caller's job must not be readable")
+        } catch {
+            _ = try Self.requireDetail(error, code: .notFound, reason: .jobNotFound)
+        }
+        do {
+            _ = try await client.cancelJob(jobID, bearer: bearer)
+            Issue.record("another caller's job must not be cancellable")
+        } catch {
+            _ = try Self.requireDetail(error, code: .notFound, reason: .jobNotFound)
+        }
+        do {
+            _ = try await client.retryJob(
+                jobID, submissionID: "01JSUBMISSION00000000000013", bearer: bearer)
+            Issue.record("another caller's job must not be retriable")
+        } catch {
+            _ = try Self.requireDetail(error, code: .notFound, reason: .jobNotFound)
+        }
+        let found = try await client.findSubmission(
+            submissionID: "01JSUBMISSION00000000000012", bearer: bearer)
+        #expect(!found.hasJob)
+
+        // Caller A still sees the job unchanged.
+        harness.caller.switchTo(WikiApiJobSocketTests.fixtureCaller)
+        let again = try await client.getJob(jobID, bearer: bearer)
+        #expect(again.job.state == .queued)
+    }
+
+    // MARK: - Concurrent duplicate submissions
+
+    @Test("Two concurrent SubmitJob calls with the same key converge on one job")
+    func concurrentDuplicateSubmitConverges() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-concurrent")
+        let submissionID = "01JSUBMISSION00000000000014"
+
+        // Both calls run concurrently over the live socket: both miss the
+        // receipt, both enqueue under the same dedupe key (the store's
+        // idempotent insert converges on ONE item), and both record the
+        // receipt first-wins.
+        let replies = try await withThrowingTaskGroup(
+            of: WikiAPISubmitJobReply.self
+        ) { group -> [WikiAPISubmitJobReply] in
+            for _ in 0 ..< 2 {
+                group.addTask {
+                    try await client.submitInline(
+                        submissionID: submissionID,
+                        data: Self.inlineBytes, bearer: bearer)
+                }
+            }
+            var collected: [WikiAPISubmitJobReply] = []
+            for try await reply in group { collected.append(reply) }
+            return collected
+        }
+
+        #expect(replies.count == 2)
+        let jobIDs = Set(replies.map { $0.job.jobID.value })
+        #expect(jobIDs.count == 1, "both calls must return the SAME job, got \(jobIDs)")
+
+        // Exactly one job, one queue item, one receipt in the ledger.
+        let wiki = WikiID(rawValue: WikiApiJobSocketTests.fixtureWikiID)
+        let jobs = try harness.queueStore.jobs(wikiID: wiki)
+        #expect(jobs.count == 1)
+        let items = try harness.queueStore.loadItems(wikiID: wiki)
+        #expect(items.count == 1)
+        let caller = CallerID(rawValue: WikiApiJobSocketTests.fixtureCaller)
+        let receipt = try #require(try harness.queueStore.submissionReceipt(
+            callerID: caller, wikiID: wiki,
+            submissionID: SubmissionID(rawValue: submissionID)))
+        #expect(receipt.jobID == JobID(rawValue: jobIDs.first ?? ""))
+    }
+
+    // MARK: - Invalid cursor
+
+    @Test("An invalid ListJobs cursor fails with REASON_INVALID_REQUEST")
+    func invalidCursorFailsInvalidRequest() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-cursor")
+
+        // One job exists so the listing is non-empty; a garbage cursor must
+        // fail, not silently restart the listing.
+        _ = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000015",
+            data: Self.inlineBytes, bearer: bearer)
+
+        for garbage in ["not-a-cursor", "v2:1:x", "v1:not-a-number:abc", "v1"] {
+            do {
+                _ = try await client.listJobs(cursor: garbage, bearer: bearer)
+                Issue.record("cursor \(garbage) must fail")
+            } catch {
+                let detail = try Self.requireDetail(
+                    error, code: .invalidArgument, reason: .invalidRequest)
+                #expect(!detail.message.isEmpty)
+            }
+        }
+
+        // A well-formed cursor the server issued is accepted.
+        let page = try await client.listJobs(bearer: bearer)
+        #expect(page.jobs.count == 1)
+        #expect(!page.hasNextPageCursor)
     }
 
     // MARK: - Not found
