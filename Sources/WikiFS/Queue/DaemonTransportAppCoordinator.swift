@@ -220,14 +220,27 @@ final class DaemonTransportAppCoordinator {
     private func handleInterruption(_ id: DaemonTransportCandidateID) async {
         guard id == connectedCandidateID,
               let connection = await bridge.resolve(id) else { return }
-        DebugLog.store("WikiFSApp: daemon interrupted — reconnecting by re-registering event sink on same connection")
+        DebugLog.store("WikiFSApp: daemon interrupted — rebuilding chat on a fresh gRPC session over the same connection")
         do {
+            let session = try await DaemonGRPCSession.bootstrap(connection: connection)
+            var retained = false
+            defer { if !retained { session.close() } }
+            // Same shape as the reconnect path: session-scoped commands that
+            // re-bootstrap on the same XPC connection when the daemon
+            // revokes the interrupted session.
+            let commands = GRPCQueueSession(client: session) {
+                try await DaemonGRPCSession.bootstrap(connection: connection)
+            }
+            // The XPC workload client stays only for the event-sink
+            // registration and the three chat RPCs the schema cannot carry
+            // (see GRPCChatCommands.workload).
             let workloadClient = try DaemonWorkloadClient(connection: connection)
             let eventSink = DaemonQueueEventSink()
             workloadClient.registerEventSink(eventSink)
             replaceChatCoordinator(ChatDaemonCoordinator(
-                client: workloadClient,
+                client: GRPCChatCommands(session: commands, workload: workloadClient),
                 eventSink: eventSink))
+            retained = true
         } catch {
             replaceChatCoordinator(nil)
             DebugLog.store("WikiFSApp: interrupt re-registration failed: \(error)")
