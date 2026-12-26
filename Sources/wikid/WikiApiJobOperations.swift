@@ -148,6 +148,22 @@ public enum WikiApiJobOperations {
                 receipt: receipt)
         }
 
+        // Crash recovery BEFORE any input work: a previous attempt may have
+        // gotten as far as the enqueue (item + linked job) without the
+        // receipt — a crash between source creation and enqueue must not
+        // repeat the input work. The dedupe key resolves that item in any
+        // state; the linked job is the answer, and the receipt heals here
+        // (first-wins) so later replays short-circuit at the receipt.
+        let dedupeKey = try submissionDedupeKey(
+            caller: command.caller, wikiID: command.wikiID,
+            submissionID: command.submissionID)
+        if let existing = try queueStore.item(forDedupeKey: dedupeKey),
+           let job = try queueStore.job(forQueueItemID: existing.id) {
+            let receipt = try queueStore.recordSubmissionReceipt(
+                callerID: caller, wikiID: wiki, submissionID: submission, jobID: job.id)
+            return record(job, receipt: receipt)
+        }
+
         // Resolve the input to the stored source(s) the queue item names.
         let sourceIDs: [SourceID]
         var displayName: String?
@@ -177,9 +193,6 @@ public enum WikiApiJobOperations {
         let queue: QueueKind = command.intent == .convert ? .extraction : .ingestion
         var payload = QueueItemPayload(sourceIDs: sourceIDs)
         if let displayName { payload.recordedNames = [sourceIDs[0].rawValue: displayName] }
-        let dedupeKey = try submissionDedupeKey(
-            caller: command.caller, wikiID: command.wikiID,
-            submissionID: command.submissionID)
         let itemID = try await engine.enqueue(
             session, QueueItemRequest(queue: queue, wikiID: wiki, payload: payload),
             dedupeKey)
@@ -219,7 +232,7 @@ public enum WikiApiJobOperations {
             all = all.filter { command.states.contains($0.state.rawValue) }
         }
         if let cursor = command.cursor {
-            let boundary = Self.Cursor(cursor)
+            let boundary = try Self.Cursor.parse(cursor)
             all = all.filter { row in
                 row.createdAt < boundary.createdAtMs
                     || (row.createdAt == boundary.createdAtMs
@@ -242,7 +255,7 @@ public enum WikiApiJobOperations {
     /// The opaque keyset continuation: the acceptance boundary of the last
     /// row served. It is bound to one wiki and sort by construction (the
     /// listing is per-wiki, newest first).
-    struct Cursor {
+    struct Cursor: Equatable {
         let createdAtMs: Int64
         let jobID: String
 
@@ -251,18 +264,17 @@ public enum WikiApiJobOperations {
             self.jobID = jobID
         }
 
-        init(_ encoded: String) {
+        /// Parse a client-supplied cursor. Anything that is not this
+        /// build's exact encoding — wrong shape, wrong version tag, or an
+        /// unreadable boundary — is REASON_INVALID_REQUEST (the contract's
+        /// rule for an invalid or expired cursor), never a silent restart
+        /// of the listing.
+        static func parse(_ encoded: String) throws -> Cursor {
             let parts = encoded.split(separator: ":", maxSplits: 2)
-            if parts.count == 3, parts[0] == "v1",
-               let ms = Int64(parts[1]) {
-                self.init(createdAtMs: ms, jobID: String(parts[2]))
-            } else {
-                // An unreadable cursor names no boundary: the listing
-                // restarts from the top (the contract's invalid-cursor rule
-                // is REASON_INVALID_REQUEST, but a stale shape is better
-                // served than failed while the ledger has one cursor form).
-                self.init(createdAtMs: 0, jobID: "")
+            guard parts.count == 3, parts[0] == "v1", let ms = Int64(parts[1]) else {
+                throw WikiApiFailure.invalidRequest("The page cursor is invalid or expired")
             }
+            return Cursor(createdAtMs: ms, jobID: String(parts[2]))
         }
 
         var encoded: String {
@@ -338,11 +350,13 @@ public enum WikiApiJobOperations {
         guard let state = JobState(rawValue: job.state) else {
             throw Self.notPermitted(job)
         }
-        // The queue's retry seam accepts failed and cancelled items (the
-        // Activity window has always offered retry there, #635); every
-        // other state is REASON_ACTION_NOT_PERMITTED with the permitted
-        // actions named.
-        guard state == .failed || state == .cancelled else {
+        // The contract's Retry section: only FAILED with RETRY permitted is
+        // retriable. The queue's own retryItem seam also accepts cancelled
+        // items (the Activity window's affordance, #635), but this surface
+        // must not — permitted_actions for CANCELLED is none, so a
+        // cancelled job is refused with the same typed failure as every
+        // other refused state.
+        guard state == .failed else {
             throw Self.notPermitted(job)
         }
         let jobID = JobID(rawValue: job.id)
