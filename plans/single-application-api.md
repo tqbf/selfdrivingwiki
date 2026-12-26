@@ -1,8 +1,9 @@
 # One application API
 
-Status: **Phase 0 (record and gate) is implemented**. Phases 1–5 each
-need their own implementation plan. Decisions D1–D10 were settled in
-planning on 2026-12-26.
+Status: **Phases 0, 1, and 3 are implemented. Phase 2 is in progress.** The
+daemon serves the `wiki.api.v1` reads on its socket. Uploads, job
+operations, and app adoption remain in Phase 2. Phase 4 and Phase 5
+remain. Decisions D1–D10 were settled in planning on 2026-12-26.
 
 ## Why this plan exists
 
