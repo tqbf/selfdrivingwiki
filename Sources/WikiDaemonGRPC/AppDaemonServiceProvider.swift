@@ -278,6 +278,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
 
     private let store: DaemonSessionStore
     private let hub: DaemonRegistryEventHub
+    /// The ONE shared authorization check (D10): every handler validates the
+    /// bearer credential through it, built over this provider's own store.
+    private let authorizer: SessionAuthorizer
     private let handlers: Handlers
     /// The capabilities reply's contract version. Production uses
     /// ``Self/contractVersion``; the interop fixtures override it to prove
@@ -296,6 +299,7 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
     ) {
         self.store = store
         self.hub = hub
+        self.authorizer = SessionAuthorizer(store: store)
         self.handlers = handlers
         self.servedContractVersion = contractVersion ?? Self.contractVersion
         self.servedInstanceID = daemonInstanceID ?? store.daemonInstanceID
@@ -1018,12 +1022,13 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
 
     /// Validate the bearer credential BEFORE any workload dispatch. Throws
     /// typed UNAUTHENTICATED for missing/unknown/revoked/prior-instance
-    /// credentials.
+    /// credentials. The validation goes through the ONE shared authorizer
+    /// (D10) — the same check WikiApiServiceProvider runs.
     private func authenticate(
         _ metadata: GRPCCore.Metadata
     ) throws -> DaemonSessionStore.SessionContext {
         let bearer = try Self.bearerCredential(from: metadata)
-        guard let session = store.validate(bearerHex: bearer) else {
+        guard let session = authorizer.sessionContext(bearerHex: bearer) else {
             throw AppDaemonFailure(
                 code: .unauthenticated,
                 message: "Missing, expired, or revoked session credential")
