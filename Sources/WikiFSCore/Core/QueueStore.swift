@@ -1217,6 +1217,28 @@ public final class QueueStore: @unchecked Sendable {
         }
     }
 
+    /// Read the queue item executing one job, or `nil` when no item links
+    /// to it (an unknown job id). The job-side reverse of
+    /// ``job(forQueueItemID:)`` — the job operations resolve a job to its
+    /// execution detail through this read.
+    public func item(forJobID id: JobID) throws -> QueueItem? {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.read { db in
+                let row = try Row.fetchOne(
+                    db,
+                    sql: """
+                    SELECT \(Self.selectColumns)
+                    FROM queue_items
+                    WHERE job_id = ?;
+                    """,
+                    arguments: [id.rawValue])
+                guard let row else { return nil }
+                return try Self.readItem(from: row)
+            }
+        }
+    }
+
     /// Every job recorded for one wiki, newest first: acceptance time, then
     /// job id descending (the `ListJobs` order).
     public func jobs(wikiID: WikiID) throws -> [JobRecord] {
@@ -1302,6 +1324,30 @@ public final class QueueStore: @unchecked Sendable {
                     WHERE caller_id = ? AND wiki_id = ? AND submission_id = ?;
                     """,
                     arguments: [callerID.rawValue, wikiID.rawValue, submissionID.rawValue])
+                guard let row else { return nil }
+                return try Self.readSubmissionReceipt(from: row)
+            }
+        }
+    }
+
+    /// Read the first submission receipt naming one job, or `nil` when no
+    /// submission receipt points at it (a job enqueued outside the
+    /// submission path). The job operations use this to answer "does this
+    /// caller own this job?" — a job another caller submitted is not found
+    /// (the contract's probing rule).
+    public func submissionReceipt(forJobID jobID: JobID) throws -> SubmissionReceipt? {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.read { db in
+                let row = try Row.fetchOne(
+                    db,
+                    sql: """
+                    SELECT caller_id, wiki_id, submission_id, job_id, created_at
+                    FROM submission_receipts
+                    WHERE job_id = ?
+                    ORDER BY created_at ASC;
+                    """,
+                    arguments: [jobID.rawValue])
                 guard let row else { return nil }
                 return try Self.readSubmissionReceipt(from: row)
             }

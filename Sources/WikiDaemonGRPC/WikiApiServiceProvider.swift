@@ -24,8 +24,11 @@ import WikiAPIGRPC
 /// enforce the declared message bound.
 ///
 /// This slice serves the six reads (`GetCapabilities`, `ListWikis`,
-/// `GetSource`, `GetPage`, `ListPages`, `ReadContent`); the thirteen upload
-/// and job operations fail with typed UNIMPLEMENTED.
+/// `GetSource`, `GetPage`, `ListPages`, `ReadContent`), the three upload
+/// operations (`BeginUpload`, `WriteUpload`, `FinishUpload`), and the core
+/// job operations (`SubmitJob`, `FindSubmission`, `ListJobs`, `GetJob`,
+/// `CancelJob`, `RetryJob`); the four change/conflict/watch operations fail
+/// with typed UNIMPLEMENTED.
 public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Sendable {
 
     /// The wiki.api package version this provider serves (1 for
@@ -191,6 +194,11 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
     /// name).
     private let principal: @Sendable () -> Principal
     private let reads: Reads
+    /// The upload staging seam (contract § Uploads).
+    private let uploads: Uploads
+    /// The job operation seam backed by the job ledger (contract §
+    /// Submissions).
+    private let jobs: Jobs
     /// The instance id carried by typed failures when the mount has one
     /// (the socket serves the session store's per-process id); optional so
     /// the application server can omit it.
@@ -200,11 +208,17 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         authorizer: SessionAuthorizer,
         principal: @escaping @Sendable () -> Principal,
         reads: Reads,
-        serverInstanceID: String? = nil
+        serverInstanceID: String? = nil,
+        // Appended last (the established default-param order): the seams
+        // this phase's handlers need. Existing mounts compile unchanged.
+        uploads: Uploads = .unwired("Uploads"),
+        jobs: Jobs = .unwired("Jobs")
     ) {
         self.authorizer = authorizer
         self.principal = principal
         self.reads = reads
+        self.uploads = uploads
+        self.jobs = jobs
         self.serverInstanceID = serverInstanceID
     }
 
@@ -239,16 +253,6 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         }
     }
 
-    /// The 13 operations served in a later phase (uploads, the job ledger,
-    /// `FindSubmission`, `WatchJobs`, conflict resolution). Each fails typed
-    /// UNIMPLEMENTED carrying REASON_NOT_IMPLEMENTED — polling `ListJobs`
-    /// still works for every client per the contract.
-    private static func unimplemented(_ operation: String) -> WikiApiFailure {
-        WikiApiFailure(
-            code: .unimplemented, reason: .notImplemented,
-            message: "\(operation) is not served by this server yet")
-    }
-
     // MARK: - GetCapabilities
 
     public func getCapabilities(
@@ -265,14 +269,14 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                         $0.displayName = displayName
                     }
                 }
-                // No intents are accepted yet: job operations arrive in a
-                // later phase, so the advertised intent set is empty.
-                $0.supportedIntents = []
+                // SubmitJob accepts both v1 intent arms.
+                $0.supportedIntents = Self.supportedIntents
                 $0.maxMessageBytes = Self.maxMessageBytes
-                // Upload bounds stay zero while uploads are not served.
-                $0.maxInlineBytes = 0
-                $0.maxUploadBytes = 0
-                $0.maxChunkBytes = 0
+                // The declared upload bounds (contract § Bounds and
+                // defaults); uploads are served, so they are real values.
+                $0.maxInlineBytes = Self.maxInlineBytes
+                $0.maxUploadBytes = Self.maxUploadBytes
+                $0.maxChunkBytes = Self.maxChunkBytes
                 $0.maxReadBytes = Self.maxReadBytes
                 $0.defaultPageSize = Self.defaultPageSize
                 $0.maxPageSize = Self.maxPageSize
@@ -534,69 +538,311 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         }
     }
 
-    // MARK: - Not-yet-served operations
+    // MARK: - Uploads
+
+    /// The caller for one upload or job operation: the transport-resolved
+    /// principal (never a request field — the contract forbids identity
+    /// fields in requests) plus the session's connection id.
+    private func caller(_ session: DaemonSessionStore.SessionContext) -> JobCaller {
+        JobCaller(login: principal().login, connectionID: session.connectionID)
+    }
+
+    /// The 4 MiB transport bound is the listener's job; these are the
+    /// contract's declared upload bounds this provider enforces.
+    public static let maxInlineBytes: UInt64 = 1024 * 1024
+    public static let maxUploadBytes: UInt64 = 256 * 1024 * 1024
+    public static let maxChunkBytes: UInt32 = 1024 * 1024
+    /// The intents SubmitJob accepts; both arms are empty in v1.
+    public static let supportedIntents: [WikiAPIIntentKind] = [.convert, .ingest]
 
     public func beginUpload(
         request: GRPCCore.ServerRequest<WikiAPIBeginUploadRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIBeginUploadReply> {
-        try await wire(request.metadata) { _ in throw Self.unimplemented("BeginUpload") }
+        try await wire(request.metadata) { session in
+            let message = request.message
+            guard !message.wikiID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("BeginUpload requires a wiki id")
+            }
+            guard !message.uploadRequestID.isEmpty else {
+                throw WikiApiFailure.invalidRequest("BeginUpload requires an upload_request_id")
+            }
+            // An exact total size above the declared upload bound is
+            // REASON_TOO_LARGE before any staging happens.
+            guard message.totalBytes <= Self.maxUploadBytes else {
+                throw WikiApiFailure(
+                    code: .resourceExhausted, reason: .tooLarge,
+                    message: "BeginUpload declares \(message.totalBytes) bytes, "
+                        + "above the \(Self.maxUploadBytes)-byte bound")
+            }
+            let result = try await uploads.begin(session, .init(
+                caller: caller(session), wikiID: message.wikiID.value,
+                uploadRequestID: message.uploadRequestID,
+                displayName: message.displayName, mediaType: message.mediaType,
+                totalBytes: message.totalBytes))
+            let reply = WikiAPIBeginUploadReply.with {
+                $0.uploadID = .with { $0.value = result.uploadID }
+                $0.expiresAt = .init(date: result.expiresAt)
+                $0.maxChunkBytes = result.maxChunkBytes
+            }
+            return GRPCCore.ServerResponse(message: reply)
+        }
     }
 
     public func writeUpload(
         request: GRPCCore.ServerRequest<WikiAPIWriteUploadRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIWriteUploadReply> {
-        try await wire(request.metadata) { _ in throw Self.unimplemented("WriteUpload") }
+        try await wire(request.metadata) { session in
+            let message = request.message
+            guard !message.wikiID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("WriteUpload requires a wiki id")
+            }
+            guard !message.uploadID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("WriteUpload requires an upload id")
+            }
+            // A chunk above the declared chunk bound is REASON_TOO_LARGE
+            // (RESOURCE_EXHAUSTED) — the client was told max_chunk_bytes in
+            // the BeginUpload reply. The 4 MiB message bound stays the
+            // transport's check; this is the contract's chunk rule.
+            guard message.data.count <= Int(Self.maxChunkBytes) else {
+                throw WikiApiFailure(
+                    code: .resourceExhausted, reason: .tooLarge,
+                    message: "WriteUpload chunk carries \(message.data.count) bytes, "
+                        + "above max_chunk_bytes \(Self.maxChunkBytes)")
+            }
+            let result = try await uploads.write(session, .init(
+                caller: caller(session), wikiID: message.wikiID.value,
+                uploadID: message.uploadID.value, offset: message.offset,
+                data: message.data))
+            let reply = WikiAPIWriteUploadReply.with {
+                $0.committedOffset = result.committedOffset
+                $0.totalBytes = result.totalBytes
+                $0.expiresAt = .init(date: result.expiresAt)
+            }
+            return GRPCCore.ServerResponse(message: reply)
+        }
     }
 
     public func finishUpload(
         request: GRPCCore.ServerRequest<WikiAPIFinishUploadRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIFinishUploadReply> {
-        try await wire(request.metadata) { _ in throw Self.unimplemented("FinishUpload") }
+        try await wire(request.metadata) { session in
+            let message = request.message
+            guard !message.wikiID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("FinishUpload requires a wiki id")
+            }
+            guard !message.uploadID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("FinishUpload requires an upload id")
+            }
+            guard message.sha256.count == 32 else {
+                throw WikiApiFailure.invalidRequest(
+                    "FinishUpload requires the 32-byte SHA-256 of the whole content")
+            }
+            let result = try await uploads.finish(session, .init(
+                caller: caller(session), wikiID: message.wikiID.value,
+                uploadID: message.uploadID.value, sha256: message.sha256))
+            let reply = WikiAPIFinishUploadReply.with {
+                $0.uploadID = .with { $0.value = result.uploadID }
+                $0.totalBytes = result.totalBytes
+                $0.sha256 = result.sha256
+                $0.expiresAt = .init(date: result.expiresAt)
+            }
+            return GRPCCore.ServerResponse(message: reply)
+        }
     }
+
+    // MARK: - Job operations
 
     public func submitJob(
         request: GRPCCore.ServerRequest<WikiAPISubmitJobRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPISubmitJobReply> {
-        try await wire(request.metadata) { _ in throw Self.unimplemented("SubmitJob") }
+        try await wire(request.metadata) { session in
+            let message = request.message
+            guard !message.wikiID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("SubmitJob requires a wiki id")
+            }
+            guard !message.submissionID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("SubmitJob requires a submission id")
+            }
+            let intent: Jobs.Intent
+            switch message.intent {
+            case .convert: intent = .convert
+            case .ingest: intent = .ingest
+            case nil:
+                throw WikiApiFailure.invalidRequest("SubmitJob requires one intent")
+            }
+            let input: Jobs.Input
+            switch message.input {
+            case .inline(let inline):
+                guard inline.data.count <= Int(Self.maxInlineBytes) else {
+                    throw WikiApiFailure(
+                        code: .resourceExhausted, reason: .tooLarge,
+                        message: "Inline input carries \(inline.data.count) bytes, "
+                            + "above max_inline_bytes \(Self.maxInlineBytes)")
+                }
+                input = .inline(
+                    data: inline.data, displayName: inline.displayName,
+                    mediaType: inline.mediaType)
+            case .upload(let upload):
+                guard upload.sha256.count == 32 else {
+                    throw WikiApiFailure.invalidRequest(
+                        "SubmitJob's upload input requires the 32-byte SHA-256")
+                }
+                input = .upload(uploadID: upload.uploadID.value, sha256: upload.sha256)
+            case .source(let source):
+                input = .source(
+                    sourceID: source.sourceID.value,
+                    contentVersionID: source.hasContentVersionID
+                        ? source.contentVersionID.value : nil)
+            case nil:
+                throw WikiApiFailure.invalidRequest("SubmitJob requires one input")
+            }
+            let record = try await jobs.submit(session, .init(
+                caller: caller(session), wikiID: message.wikiID.value,
+                submissionID: message.submissionID.value,
+                input: input, intent: intent))
+            return GRPCCore.ServerResponse(message: .with { $0.job = Self.wireJob(record) })
+        }
     }
 
     public func findSubmission(
         request: GRPCCore.ServerRequest<WikiAPIFindSubmissionRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIFindSubmissionReply> {
-        try await wire(request.metadata) { _ in throw Self.unimplemented("FindSubmission") }
+        try await wire(request.metadata) { session in
+            let message = request.message
+            guard !message.wikiID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("FindSubmission requires a wiki id")
+            }
+            guard !message.submissionID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("FindSubmission requires a submission id")
+            }
+            // Absent job means no record for this caller — never an error;
+            // a client may call FindSubmission freely after a lost reply.
+            let record = try await jobs.find(session, .init(
+                caller: caller(session), wikiID: message.wikiID.value,
+                submissionID: message.submissionID.value))
+            let reply = WikiAPIFindSubmissionReply.with { reply in
+                if let record { reply.job = Self.wireJob(record) }
+            }
+            return GRPCCore.ServerResponse(message: reply)
+        }
     }
 
     public func listJobs(
         request: GRPCCore.ServerRequest<WikiAPIListJobsRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIListJobsReply> {
-        try await wire(request.metadata) { _ in throw Self.unimplemented("ListJobs") }
+        try await wire(request.metadata) { session in
+            let message = request.message
+            guard !message.wikiID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("ListJobs requires a wiki id")
+            }
+            // The filter names concrete states only (UNSPECIFIED and an
+            // unrecognized value are not a filter).
+            guard message.states.allSatisfy({ state in
+                if case .UNRECOGNIZED = state { return false }
+                return state != .unspecified
+            }) else {
+                throw WikiApiFailure.invalidRequest(
+                    "ListJobs states filter names concrete states only")
+            }
+            // page_size 0 = default; above the max clamps (contract § Lists
+            // and reads).
+            let pageSize = message.pageSize == 0
+                ? Self.defaultPageSize
+                : min(message.pageSize, Self.maxPageSize)
+            let (records, nextCursor) = try await jobs.list(session, .init(
+                caller: caller(session), wikiID: message.wikiID.value,
+                // The guard above rejected the non-concrete values.
+                states: message.states.compactMap { Self.jobStateRawByWire[$0] },
+                pageSize: pageSize,
+                cursor: message.hasPageCursor ? message.pageCursor : nil))
+            let reply = WikiAPIListJobsReply.with {
+                $0.jobs = records.map(Self.wireJob)
+                if let nextCursor { $0.nextPageCursor = nextCursor }
+                // snapshot_cursor rides the job_watch feature, which this
+                // build does not advertise (WatchJobs is not served yet).
+            }
+            return GRPCCore.ServerResponse(message: reply)
+        }
     }
 
     public func getJob(
         request: GRPCCore.ServerRequest<WikiAPIGetJobRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIGetJobReply> {
-        try await wire(request.metadata) { _ in throw Self.unimplemented("GetJob") }
+        try await wire(request.metadata) { session in
+            let message = request.message
+            guard !message.wikiID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("GetJob requires a wiki id")
+            }
+            guard !message.jobID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("GetJob requires a job id")
+            }
+            let record = try await jobs.get(session, .init(
+                caller: caller(session), wikiID: message.wikiID.value,
+                jobID: message.jobID.value))
+            return GRPCCore.ServerResponse(message: .with { $0.job = Self.wireJob(record) })
+        }
     }
 
     public func cancelJob(
         request: GRPCCore.ServerRequest<WikiAPICancelJobRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPICancelJobReply> {
-        try await wire(request.metadata) { _ in throw Self.unimplemented("CancelJob") }
+        try await wire(request.metadata) { session in
+            let message = request.message
+            guard !message.wikiID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("CancelJob requires a wiki id")
+            }
+            guard !message.jobID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("CancelJob requires a job id")
+            }
+            // Always safe to call: the seam returns the finished job for a
+            // finished state instead of an error (contract § Cancellation).
+            let record = try await jobs.cancel(session, .init(
+                caller: caller(session), wikiID: message.wikiID.value,
+                jobID: message.jobID.value))
+            return GRPCCore.ServerResponse(message: .with { $0.job = Self.wireJob(record) })
+        }
     }
 
     public func retryJob(
         request: GRPCCore.ServerRequest<WikiAPIRetryJobRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIRetryJobReply> {
-        try await wire(request.metadata) { _ in throw Self.unimplemented("RetryJob") }
+        try await wire(request.metadata) { session in
+            let message = request.message
+            guard !message.wikiID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("RetryJob requires a wiki id")
+            }
+            guard !message.jobID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("RetryJob requires a job id")
+            }
+            guard !message.submissionID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("RetryJob requires a submission id")
+            }
+            let record = try await jobs.retry(session, .init(
+                caller: caller(session), wikiID: message.wikiID.value,
+                jobID: message.jobID.value, submissionID: message.submissionID.value))
+            return GRPCCore.ServerResponse(message: .with { $0.job = Self.wireJob(record) })
+        }
+    }
+
+    // MARK: - Not-yet-served operations
+
+    /// The four operations of the next slice (the change log, the conflict
+    /// list and its resolution, and the watch stream). Each fails typed
+    /// UNIMPLEMENTED carrying REASON_NOT_IMPLEMENTED — polling ListJobs
+    /// still works for every client per the contract.
+    private static func unimplemented(_ operation: String) -> WikiApiFailure {
+        WikiApiFailure(
+            code: .unimplemented, reason: .notImplemented,
+            message: "\(operation) is not served by this server yet")
     }
 
     public func listJobChanges(
@@ -641,17 +887,33 @@ public struct WikiApiFailure: Error {
     public let reason: WikiAPIReason
     public let message: String
     public let retryable: Bool
+    /// The optional context oneof of `wiki.api.v1.ErrorDetail` (the offset
+    /// a mismatched write reports, the job a submission conflict names,
+    /// the state an action was not permitted in).
+    public let context: Context?
+
+    /// The contract's `ErrorDetail.context` oneof, in its three arms.
+    public enum Context: Sendable {
+        /// `upload_offset` — the committed offset a mismatched write reports.
+        case uploadOffset(committedOffset: UInt64)
+        /// `submission_conflict` — the job the existing submission holds.
+        case submissionConflict(existingJobID: String)
+        /// `not_permitted` — the state and the actions it permitted.
+        case notPermitted(state: WikiAPIJobState, permitted: [WikiAPIJobAction])
+    }
 
     public init(
         code: GRPCCore.RPCError.Code,
         reason: WikiAPIReason,
         message: String,
-        retryable: Bool = false
+        retryable: Bool = false,
+        context: Context? = nil
     ) {
         self.code = code
         self.reason = reason
         self.message = message
         self.retryable = retryable
+        self.context = context
     }
 
     /// Translate an app–daemon failure a seam threw. Not-found families map
@@ -705,6 +967,21 @@ public struct WikiApiFailure: Error {
             $0.message = message
             $0.retryable = retryable
             if let serverInstanceID { $0.serverInstanceID = serverInstanceID }
+            switch context {
+            case .uploadOffset(let committedOffset):
+                $0.uploadOffset = .with { $0.committedOffset = committedOffset }
+            case .submissionConflict(let existingJobID):
+                $0.submissionConflict = .with {
+                    $0.existingJobID = .with { $0.value = existingJobID }
+                }
+            case .notPermitted(let state, let permitted):
+                $0.notPermitted = .with {
+                    $0.state = state
+                    $0.permitted = permitted
+                }
+            case nil:
+                break
+            }
         }
         let packed: Google_Protobuf_Any
         do {
