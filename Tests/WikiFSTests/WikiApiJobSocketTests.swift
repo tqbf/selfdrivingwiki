@@ -136,7 +136,7 @@ struct WikiApiJobSocketTests {
             let callerBox = CallerBox(WikiApiJobSocketTests.fixtureCaller)
             let wikiAPI = WikiApiServiceProvider(
                 authorizer: SessionAuthorizer(store: store),
-                principal: {
+                principal: { _ in
                     WikiApiServiceProvider.Principal(login: callerBox.current)
                 },
                 reads: reads,

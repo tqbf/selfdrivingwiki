@@ -631,7 +631,7 @@ struct GRPCStoreDispatchTests {
             provider: provider,
             wikiAPIProvider: WikiApiServiceProvider(
                 authorizer: SessionAuthorizer(store: sessions),
-                principal: { WikiApiServiceProvider.Principal(login: NSUserName()) },
+                principal: { _ in WikiApiServiceProvider.Principal(login: NSUserName()) },
                 reads: .init())) {
             sessions.revokeAll()
             hub.closeAll()
