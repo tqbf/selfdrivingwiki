@@ -57,9 +57,25 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
     ) throws {
         let store = DaemonSessionStore()
         let hub = DaemonRegistryEventHub()
+        // The job ledger lives beside the daemon's own queue database (WAL,
+        // method-atomic; the daemon opens its own instance later and the
+        // two converge). Opening it here lets the WikiApi provider serve
+        // the job operations; a failure leaves the reads served and the
+        // job ops unwired rather than dead.
+        let queueStore: QueueStore?
+        do {
+            queueStore = try QueueStore(
+                databaseURL: containerDirectory.appendingPathComponent(
+                    "queue.sqlite", isDirectory: false))
+        } catch {
+            DebugLog.store(
+                "wikid: the WikiApi job ledger store failed to open: \(error)")
+            queueStore = nil
+        }
         let providers = Self.makeProviders(
             store: store, hub: hub, listWikisHandler: listWikisHandler,
-            registryMutations: registryMutations, wikiAPISourceReads: wikiAPISourceReads)
+            registryMutations: registryMutations, wikiAPISourceReads: wikiAPISourceReads,
+            queueStore: queueStore)
         let listener = try DaemonGRPCListener(
             containerDirectory: containerDirectory,
             provider: providers.appDaemon,
@@ -96,14 +112,16 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         store: DaemonSessionStore, hub: DaemonRegistryEventHub,
         listWikisHandler: @escaping @Sendable () async throws -> AppDaemonListWikisReply,
         registryMutations: AppDaemonServiceProvider.Handlers?,
-        wikiAPISourceReads: ((inout WikiApiServiceProvider.Reads) -> Void)?
+        wikiAPISourceReads: ((inout WikiApiServiceProvider.Reads) -> Void)?,
+        queueStore: QueueStore? = nil
     ) -> (appDaemon: AppDaemonServiceProvider, wikiAPI: WikiApiServiceProvider) {
         var handlers = registryMutations ?? AppDaemonServiceProvider.Handlers(listWikis: listWikisHandler)
         handlers.listWikis = listWikisHandler
         let appDaemon = AppDaemonServiceProvider(store: store, hub: hub, handlers: handlers)
         let wikiAPI = makeWikiAPIProvider(
             store: store, listWikisHandler: listWikisHandler,
-            handlers: handlers, sourceReads: wikiAPISourceReads)
+            handlers: handlers, sourceReads: wikiAPISourceReads,
+            queueStore: queueStore)
         return (appDaemon, wikiAPI)
     }
 
@@ -116,18 +134,32 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         store: DaemonSessionStore,
         listWikisHandler: @escaping @Sendable () async throws -> AppDaemonListWikisReply,
         handlers: AppDaemonServiceProvider.Handlers,
-        sourceReads: ((inout WikiApiServiceProvider.Reads) -> Void)?
+        sourceReads: ((inout WikiApiServiceProvider.Reads) -> Void)?,
+        queueStore: QueueStore? = nil
     ) -> WikiApiServiceProvider {
         var reads = WikiApiServiceProvider.Reads(
             listWikis: { _ in try await listWikisHandler() },
             getPage: { session, request in try await handlers.getPage(session, request) },
             listPages: { session, request in try await handlers.listPages(session, request) })
         sourceReads?(&reads)
+        // One upload session store serves the socket mount (D3: the
+        // application-server mount creates its own or shares this one).
+        let uploadSessions = WikiApiUploadSessions()
+        let jobs: WikiApiServiceProvider.Jobs
+        if let queueStore {
+            jobs = WikiApiJobOperations.jobs(
+                queueStore: queueStore, uploadSessions: uploadSessions,
+                engine: WikiApiJobOperations.productionEngine(handlers: handlers))
+        } else {
+            jobs = .unwired("Jobs")
+        }
         return WikiApiServiceProvider(
             authorizer: SessionAuthorizer(store: store),
             principal: { WikiApiServiceProvider.Principal(login: NSUserName()) },
             reads: reads,
-            serverInstanceID: store.daemonInstanceID)
+            serverInstanceID: store.daemonInstanceID,
+            uploads: .sessions(uploadSessions),
+            jobs: jobs)
     }
 
     private var readinessTask: Task<Void, Never>?
