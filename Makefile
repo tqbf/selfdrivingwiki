@@ -172,8 +172,8 @@ update-app-daemon-proto-baseline: app-daemon-tools
 
 # --- wiki.api.v1 application protocol (Protocol/wiki-api) -------------------
 # Same pinned toolchain and check pipeline as the app–daemon contract above,
-# selected with PROTO_MODULE. The generated Swift is messages-only and
-# committed; see plans/application-protocol-v1.md.
+# selected with PROTO_MODULE. The generated Swift — messages plus the
+# WikiApi service client — is committed; see plans/application-protocol-v1.md.
 
 .PHONY: generate-wiki-api-proto check-wiki-api-proto update-wiki-api-proto-baseline
 
