@@ -5,11 +5,20 @@ Status: **store traffic runs on gRPC in production** (#1490, #1498, #1502,
 reconciliation of `plans/single-application-api.md` checked the call
 sites: registry writes, page operations, search, payload transfers, and
 queue commands also run on gRPC in production (#1498, #1504, #1509).
-`SubmitChatTurn`, `StopChat`, `GetChatSessionState`, and
-`SetChatConfigOption` run on gRPC. `RelinquishQueue` and six chat RPCs
-have XPC workload wrappers and no production gRPC call site, and
-`OpenStore`, `CloseStore`, `GetStoreChangeToken`, and `ResolveWiki` have
-no client wrapper. [`plans/single-application-api.md`](single-application-api.md)
+Phase 3 moved the chat request surface to the coordinator's gRPC
+session. `SubmitChatTurn`, `StopChat`, `GetChatSessionState`, and
+`SetChatConfigOption` run on gRPC. The coordinator routes `StartChat`,
+`ContinueChat`, and `SendChatMessage` through the gRPC session.
+`GetChatDiagnostics`, `ResetChatDiagnostics`, and `ResolveChatPermission`
+keep their XPC workload wrappers: the daemon answers them over gRPC with
+typed capability-mismatch failures (#1496), and the schema messages
+cannot carry the engine requirements — the export-reference binding for
+diagnostics, and the pending-permission request ID for permission
+resolution. Chat events still ride the XPC workload client stream until
+the daemon serves `EVENT_FAMILY_CHAT`. `RelinquishQueue` has an XPC
+workload wrapper and no production gRPC call site. `OpenStore`,
+`CloseStore`, `GetStoreChangeToken`, and `ResolveWiki` have no client
+wrapper. [`plans/single-application-api.md`](single-application-api.md)
 owns the remaining convergence and the family status. See
 `plans/daemon-only-access.md` for the daemon-only steps.
 

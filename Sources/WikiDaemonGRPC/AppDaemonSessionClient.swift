@@ -258,6 +258,31 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
         _ = try await unary(request) { try await stub.stopChat(request: $0, options: $1) }
     }
 
+    /// The typed surface for the redacted diagnostic export. The app still
+    /// serves this RPC over the XPC workload client: the daemon's chat
+    /// exporter cannot bind a legacy export to the `export_reference` the
+    /// reply must carry, so serving it over gRPC answers with a typed
+    /// capability-mismatch failure (#1496).
+    public func getChatDiagnostics(_ request: AppDaemonGetChatDiagnosticsRequest) async throws -> AppDaemonGetChatDiagnosticsReply {
+        try await unary(request) { try await stub.getChatDiagnostics(request: $0, options: $1) }
+    }
+
+    /// The typed surface for the export acknowledgement. Bound to the
+    /// diagnostic process identity + export reference; the legacy XPC
+    /// acknowledgement carries neither, so the daemon rejects it over gRPC
+    /// until the exporter serves the binding (#1496).
+    public func resetChatDiagnostics(_ request: AppDaemonResetChatDiagnosticsRequest) async throws {
+        _ = try await unary(request) { try await stub.resetChatDiagnostics(request: $0, options: $1) }
+    }
+
+    /// The typed surface for permission resolution. Bound to the pending
+    /// permission's request ID; the legacy chat runtime resolves by option
+    /// alone and cannot validate the binding, so the daemon rejects it over
+    /// gRPC until the runtime tracks request identities (#1496).
+    public func resolveChatPermission(_ request: AppDaemonResolveChatPermissionRequest) async throws {
+        _ = try await unary(request) { try await stub.resolveChatPermission(request: $0, options: $1) }
+    }
+
     public func getChatSessionState(_ request: AppDaemonGetChatSessionStateRequest) async throws -> AppDaemonGetChatSessionStateReply {
         try await unary(request) { try await stub.getChatSessionState(request: $0, options: $1) }
     }

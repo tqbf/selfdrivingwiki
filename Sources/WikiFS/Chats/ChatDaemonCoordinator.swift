@@ -13,6 +13,12 @@ import WikiFSEngine
 /// connection.
 public protocol ChatDaemonCommands: AnyObject, Sendable {
     func submitChatTurn(_ request: ChatSubmitRequest) async throws -> ChatID
+    /// Start a new chat from a first message. The daemon assigns the chat ID.
+    func startChat(_ request: ChatStartRequest) async throws -> ChatID
+    /// Restart a persisted chat with a new user turn (the session is gone).
+    func continueChat(_ request: ChatContinueRequest) async throws
+    /// Send a follow-up turn to an already-live chat session.
+    func sendChatMessage(wikiID: WikiID, chatID: ChatID, message: String) async throws
     func stopChat(wikiID: WikiID, chatID: ChatID) async throws
     func chatSessionState(wikiID: WikiID, chatID: ChatID) async throws -> ChatSyncSnapshot
     func chatDiagnosticSnapshot(_ request: ChatDiagnosticSnapshotRequest) async throws -> ChatDiagnosticSnapshotEnvelope
@@ -24,7 +30,18 @@ public protocol ChatDaemonCommands: AnyObject, Sendable {
 extension DaemonWorkloadClient: ChatDaemonCommands {}
 
 final class GRPCChatCommands: ChatDaemonCommands {
+    /// The app–daemon gRPC session. Every chat request path that the schema
+    /// can express routes through this session.
     private let session: GRPCQueueSession
+    /// The XPC workload client, retained ONLY for the three chat RPCs whose
+    /// schema messages cannot carry the engine requirements, so the daemon
+    /// answers them over gRPC with typed capability-mismatch failures
+    /// (#1496): `GetChatDiagnostics` / `ResetChatDiagnostics` need the
+    /// export-reference binding the legacy exporter does not produce, and
+    /// `ResolveChatPermission` needs the pending-permission request ID the
+    /// legacy chat runtime does not track. Routing them through the session
+    /// would break permission approval and diagnostics exports, so they stay
+    /// on XPC until the daemon serves the bindings.
     private let workload: DaemonWorkloadClient
 
     init(session: GRPCQueueSession, workload: DaemonWorkloadClient) {
@@ -49,6 +66,40 @@ final class GRPCChatCommands: ChatDaemonCommands {
             }
         }) }
         return try GRPCStoreMapping.chatID(reply.hasChatID ? reply.chatID : nil, operation: "SubmitChatTurn reply")
+    }
+
+    func startChat(_ request: ChatStartRequest) async throws -> ChatID {
+        let reply = try await session.call { client in try await client.startChat(.with {
+            $0.wikiID.value = request.wikiID.rawValue
+            $0.firstMessage = request.firstMessage
+            if let provider = request.providerId { $0.providerID = provider.rawValue }
+            if let model = request.modelId { $0.modelID = model.rawValue }
+            // Schema-shaped thinking overrides. The daemon's StartChat
+            // handler answers a non-empty map with a typed
+            // capability-mismatch failure until it can map the overrides to
+            // the engine's single configured option (#1496) — never drop
+            // the caller's choice silently.
+            if let thinking = request.configuredThinkingOptionID {
+                $0.thinkingOptions[GRPCChatSubmission.thinkingSelectionKey] = thinking.rawValue
+            }
+        }) }
+        return try GRPCStoreMapping.chatID(reply.hasChatID ? reply.chatID : nil, operation: "StartChat reply")
+    }
+
+    func continueChat(_ request: ChatContinueRequest) async throws {
+        try await session.call { client in try await client.continueChat(.with {
+            $0.wikiID.value = request.wikiID.rawValue
+            $0.chatID.value = request.chatID.rawValue
+            $0.userText = request.message
+        }) }
+    }
+
+    func sendChatMessage(wikiID: WikiID, chatID: ChatID, message: String) async throws {
+        try await session.call { client in try await client.sendChatMessage(.with {
+            $0.wikiID.value = wikiID.rawValue
+            $0.chatID.value = chatID.rawValue
+            $0.userText = message
+        }) }
     }
 
     func stopChat(wikiID: WikiID, chatID: ChatID) async throws {

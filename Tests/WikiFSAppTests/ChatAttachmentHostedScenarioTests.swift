@@ -101,6 +101,15 @@ private final class LatchedChatDaemonCommands: ChatDaemonCommands {
     func submitChatTurn(_ request: ChatSubmitRequest) async throws -> ChatID {
         try await base.submitChatTurn(request)
     }
+    func startChat(_ request: ChatStartRequest) async throws -> ChatID {
+        try await base.startChat(request)
+    }
+    func continueChat(_ request: ChatContinueRequest) async throws {
+        try await base.continueChat(request)
+    }
+    func sendChatMessage(wikiID: WikiID, chatID: ChatID, message: String) async throws {
+        try await base.sendChatMessage(wikiID: wikiID, chatID: chatID, message: message)
+    }
     func stopChat(wikiID: WikiID, chatID: ChatID) async throws {
         try await base.stopChat(wikiID: wikiID, chatID: chatID)
     }

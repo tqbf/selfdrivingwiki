@@ -896,6 +896,9 @@ private final class ObservationCounter: @unchecked Sendable {
 @MainActor
 final class StubChatDaemonCommands: ChatDaemonCommands, @unchecked Sendable {
     var submitTurnCalls: [ChatSubmitRequest] = []
+    var startChatRequests: [ChatStartRequest] = []
+    var continueChatRequests: [ChatContinueRequest] = []
+    var sendChatMessageCalls: [(wikiID: WikiID, chatID: ChatID, message: String)] = []
     var stopCalls: [ChatID] = []
     var stopWikiIDs: [WikiID] = []
     var resolveCalls: [ChatPermissionResolveRequest] = []
@@ -915,6 +918,22 @@ final class StubChatDaemonCommands: ChatDaemonCommands, @unchecked Sendable {
         submitTurnCalls.append(request)
         if shouldThrow { throw StubError.throwing }
         return nextSubmitChatID
+    }
+
+    func startChat(_ request: ChatStartRequest) async throws -> ChatID {
+        startChatRequests.append(request)
+        if shouldThrow { throw StubError.throwing }
+        return nextSubmitChatID
+    }
+
+    func continueChat(_ request: ChatContinueRequest) async throws {
+        continueChatRequests.append(request)
+        if shouldThrow { throw StubError.throwing }
+    }
+
+    func sendChatMessage(wikiID: WikiID, chatID: ChatID, message: String) async throws {
+        sendChatMessageCalls.append((wikiID, chatID, message))
+        if shouldThrow { throw StubError.throwing }
     }
 
     func stopChat(wikiID: WikiID, chatID: ChatID) async throws {
