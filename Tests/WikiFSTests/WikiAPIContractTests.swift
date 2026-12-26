@@ -18,10 +18,8 @@ struct WikiAPIContractTests {
     // MARK: - Locations
 
     static func repoRoot() -> URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // Tests/WikiFSTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // repo root
+        // Same locator the app-daemon proto coverage suite uses.
+        AppDaemonProtoCoverageTests.repoRoot()
     }
 
     static func baselineDescriptorJSONPath() -> URL {
@@ -145,13 +143,13 @@ struct WikiAPIContractTests {
             guard let method = service.method.first(where: { $0.name == expected.method }) else {
                 throw ContractViolation(reason: "missing method \(expected.method)")
             }
-            let inputName = leafName(of: method.inputType)
-            let outputName = leafName(of: method.outputType)
-            guard inputName == expected.input else {
-                throw ContractViolation(reason: "\(expected.method) input is \(inputName), expected \(expected.input)")
+            let expectedInput = ".wiki.api.v1." + expected.input
+            let expectedOutput = ".wiki.api.v1." + expected.output
+            guard method.inputType == expectedInput else {
+                throw ContractViolation(reason: "\(expected.method) input is \(method.inputType), expected \(expectedInput)")
             }
-            guard outputName == expected.output else {
-                throw ContractViolation(reason: "\(expected.method) output is \(outputName), expected \(expected.output)")
+            guard method.outputType == expectedOutput else {
+                throw ContractViolation(reason: "\(expected.method) output is \(method.outputType), expected \(expectedOutput)")
             }
             if method.clientStreaming {
                 throw ContractViolation(reason: "\(expected.method) must not use client streaming")
@@ -274,23 +272,34 @@ struct WikiAPIContractTests {
     private static let forbiddenIdentityFieldNames = ["principal", "identity", "caller", "login", "user_id"]
 
     private static func checkNoCallerIdentity(_ index: SchemaIndex) throws {
-        for operation in contractOperations {
-            let inputFullName = "wiki.api.v1." + operation.input
+        // Walk each method's actual inputType from the descriptor, so a
+        // same-named request in another package or nesting scope cannot
+        // evade the walk.
+        for method in index.methods {
             var visited = Set<String>()
-            try walk(index, messageNamed: inputFullName, request: operation.method, visited: &visited)
+            try walk(index, messageNamed: method.inputType, request: method.name, visited: &visited)
         }
     }
 
     private static func walk(
         _ index: SchemaIndex,
-        messageNamed fullName: String,
+        messageNamed fullyQualifiedName: String,
         request: String,
         visited: inout Set<String>
     ) throws {
+        let fullName = fullyQualifiedName.hasPrefix(".")
+            ? String(fullyQualifiedName.dropFirst()) : fullyQualifiedName
         guard !visited.contains(fullName) else { return }
         visited.insert(fullName)
         guard let message = index.messages[fullName] else {
-            // google.protobuf.* and unknown types carry no contract fields.
+            // google.protobuf.* wrappers carry no contract fields. A type
+            // inside the contract package that the descriptor does not
+            // resolve is a defect, not an excuse.
+            if fullName.hasPrefix("wiki.api.v1.") {
+                throw ContractViolation(reason: """
+                    request \(request) references unresolved message \(fullName)
+                    """)
+            }
             return
         }
         for field in message.field {
@@ -691,11 +700,12 @@ struct WikiAPIContractTests {
                 }
             }
         }
-        // A renamed oneof must fail the shape check.
+        // A renamed oneof arm must fail the shape check: the field keeps
+        // its oneof membership but no longer carries the contracted name.
         try Self.expectMutationRejected(.shapes) { set in
             try Self.mutateMessage(&set, fullName: "wiki.api.v1.SubmitJobRequest") { message in
-                for index in message.oneofDecl.indices where message.oneofDecl[index].name == "input" {
-                    message.oneofDecl[index].name = "inputs"
+                for index in message.field.indices where message.field[index].name == "inline" {
+                    message.field[index].name = "inlined"
                 }
             }
         }
@@ -973,7 +983,10 @@ struct WikiAPIContractTests {
         _ raw: String, coversMethod name: String, input: String, output: String,
         requiresStream: Bool
     ) -> Bool {
+        // Only a heading or a table row can declare an operation; a passing
+        // mention inside prose or another entry does not count.
         var line = raw.trimmingCharacters(in: .whitespaces)
+        guard line.hasPrefix("#") || line.hasPrefix("|") else { return false }
         if line.hasPrefix("#") {
             while line.hasPrefix("#") { line.removeFirst() }
             line = line.trimmingCharacters(in: .whitespaces)
@@ -993,10 +1006,18 @@ struct WikiAPIContractTests {
     /// the plan's conformance-scenarios table, row by row.
     @Test func contractDocumentListsEveryScenario() throws {
         let document = try String(contentsOf: Self.contractDocumentPath(), encoding: .utf8)
+        let lines = document.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
         for scenario in Self.contractScenarios {
+            // The scenario must be a table row whose FIRST cell is the
+            // scenario text; a mention elsewhere does not count.
+            let listed = lines.contains { line in
+                guard line.hasPrefix("| ") else { return false }
+                return line.dropFirst(2).hasPrefix(scenario)
+            }
             #expect(
-                document.contains(scenario),
-                "plans/application-protocol-v1.md is missing the scenario: \(scenario)"
+                listed,
+                "plans/application-protocol-v1.md has no scenario table row for: \(scenario)"
             )
         }
     }
@@ -1062,7 +1083,8 @@ struct WikiAPIContractTests {
     @Test func planIndexLinksToTheContract() throws {
         let planIndex = try String(
             contentsOf: Self.repoRoot().appendingPathComponent("PLAN.md"), encoding: .utf8)
-        #expect(planIndex.contains("plans/application-protocol-v1.md"))
+        // A real Markdown link to the contract, not a bare path mention.
+        #expect(planIndex.contains("](plans/application-protocol-v1.md)"))
         #expect(FileManager.default.fileExists(atPath: Self.contractDocumentPath().path))
     }
 
@@ -1089,10 +1111,16 @@ struct WikiAPIContractTests {
         let jobBody = try swiftJobBody(in: workflow)
         let steps = Self.steps(in: jobBody)
 
-        // An enabled step runs make check-wiki-api-proto.
+        // An enabled step whose command actually runs the gate (not merely
+        // mentions it).
         let gateSteps = steps.filter { step in
-            step.contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("run:")
-                && $0.contains("make check-wiki-api-proto") }
+            step.contains { line in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                guard trimmed.hasPrefix("run:") else { return false }
+                let command = trimmed.dropFirst("run:".count)
+                    .trimmingCharacters(in: .whitespaces)
+                return command.hasPrefix("make check-wiki-api-proto")
+            }
         }
         guard gateSteps.count == 1 else {
             throw ContractViolation(reason: """
@@ -1110,11 +1138,15 @@ struct WikiAPIContractTests {
             throw ContractViolation(reason: "the schema-gate step must not carry continue-on-error")
         }
 
-        // The main test step filters on WikiFSCoreTests.
+        // The main test step filters on WikiFSCoreTests as the actual
+        // filter argument.
+        let filterPattern = try NSRegularExpression(pattern: #"--filter '?WikiFSCoreTests'?"#)
         let mainStep = steps.first { step in
-            step.contains {
-                $0.trimmingCharacters(in: .whitespaces).hasPrefix("run:")
-                    && $0.contains("--filter") && $0.contains("WikiFSCoreTests")
+            step.contains { line in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                guard trimmed.hasPrefix("run:") else { return false }
+                let range = NSRange(trimmed.startIndex..., in: trimmed)
+                return filterPattern.firstMatch(in: trimmed, range: range) != nil
             }
         }
         guard let mainStep else {
@@ -1213,9 +1245,10 @@ struct WikiAPIContractTests {
         let range = try gateStepLineRange(in: lines)
         let gateLines = Array(lines[range])
         lines.removeSubrange(range)
-        // Append the gate lines to the job that follows the swift job:
-        // insert AFTER that job's header line, so the gate lands outside
-        // the swift job body.
+        // Append the gate lines INSIDE the body of the job that follows the
+        // swift job — after that job's last line, before the following job
+        // header — so the step is structurally inside another job's steps
+        // and outside the swift job body.
         let uncommented = lines.enumerated().filter { !$0.element.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
         guard let swiftHeader = uncommented.first(where: { $0.element == "  swift:" }) else {
             throw ContractViolation(reason: "ci.yml has no required swift job")
@@ -1223,7 +1256,9 @@ struct WikiAPIContractTests {
         guard let nextJob = uncommented.first(where: { $0.offset > swiftHeader.offset && isJobHeader($0.element) }) else {
             throw ContractViolation(reason: "ci.yml has no job after swift to move the gate into")
         }
-        lines.insert(contentsOf: gateLines, at: nextJob.offset + 1)
+        let insertion = uncommented.first(where: { $0.offset > nextJob.offset && isJobHeader($0.element) })?.offset
+            ?? lines.count
+        lines.insert(contentsOf: gateLines, at: insertion)
         return lines.joined(separator: "\n")
     }
 

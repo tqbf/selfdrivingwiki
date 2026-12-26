@@ -9,8 +9,23 @@
 //   https://github.com/apple/swift-protobuf/
 
 /// wiki.api.v1 — job change events. WatchJobs is a server stream of change
-/// hints; polling works for every client, so the whole file is optional in
-/// v1 and advertised by the `job_watch` feature.
+/// hints. Support for the stream is optional at runtime: it is advertised by
+/// the `job_watch` feature, and polling works for every client. The schemas
+/// themselves are required.
+///
+/// Shared rules (full text in common.proto): the version is the LAST package
+/// segment and a wire-incompatible change mints wiki.api.v2; IDs are wrapper
+/// messages with opaque, non-interchangeable values; time is
+/// google.protobuf.Timestamp and durations google.protobuf.Duration; a
+/// singular scalar the server may omit is `optional`, and absence is never a
+/// ""/0 sentinel; every enum value is prefixed with its enum name, 0 is
+/// UNSPECIFIED, values append only; every unary operation has its own
+/// request and reply message; field numbers are frozen when the operator
+/// approves the pull request, and a removed field reserves number and name;
+/// no request carries caller identity, and every resource-scoped request
+/// names its WikiId; display names, titles, slugs, and media types are at
+/// most 1024 UTF-8 bytes and safe_summary 4096; every message is at most
+/// 4 MiB; no write is retried automatically.
 
 import SwiftProtobuf
 

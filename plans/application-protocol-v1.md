@@ -47,8 +47,7 @@ These rules apply to every file in the package. The file headers in
 definitions.
 
 1. The version is the last package segment. A wire-incompatible change
-   mints `wiki.api.v2`. Additive, wire-compatible changes stay inside v1
-   and bump `contract_version` in the capabilities reply.
+   mints `wiki.api.v2`. Additive, wire-compatible changes stay inside v1.
 2. IDs are wrapper messages, never bare strings. `WikiId`, `JobId`,
    `SubmissionId`, `UploadId`, `SourceId`, `PageId`, `PageVersionId`,
    `SourceContentVersionId`, and `SourceMarkdownVersionId` each hold one
@@ -213,9 +212,12 @@ has accepted it.
 ## Versioning
 
 - v1 is this contract. Additive, wire-compatible changes stay inside
-  `wiki.api.v1`.
-- A wire-incompatible change mints a new package version. Clients reject a
-  `contract_version` they do not serve before any other call.
+  `wiki.api.v1`; new capability is negotiated through `features`,
+  `supported_intents`, and the bounds in the capabilities reply, not
+  through a version bump.
+- A wire-incompatible change mints a new package version. `contract_version`
+  names the served package version; clients reject a `contract_version`
+  they do not serve before any other call.
 - Enum values and oneof arms append only. Field numbers are never reused.
 
 ## Operations
@@ -533,6 +535,13 @@ the whole request succeeds.
   whole page set or none. A target resolved with `KeepCurrent` commits no
   version and is absent. A publication writes at most one version per
   target. Pages come in `PageId` order, then the index.
+- The index target's `JobChange.index_content` is a numbered
+  `WikiIndexVersion` reference naming the version that publication
+  committed, so a later publication cannot change the text a client reads.
+  A committed index version stays readable while the job that produced it
+  is retained. v1 has no reference to the current index: an offset read of
+  a mutable text could mix two versions, so a client always reads a
+  numbered version.
 
 ### Retry
 

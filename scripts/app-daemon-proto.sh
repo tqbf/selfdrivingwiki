@@ -67,11 +67,36 @@ case "$PROTO_MODULE" in
     CONTRACT_DOC="plans/app-daemon-wire-contract.md"
     GENERATE_TARGET="generate-app-daemon-proto"
     UPDATE_BASELINE_TARGET="update-app-daemon-proto-baseline"
+    # The canonical breaking edit: remove home_page_id from WikiDescriptor
+    # WITHOUT reserving the number/name. Its two comment lines stay.
+    EDIT_FILE_BREAKING="wikid/appdaemon/v1/registry.proto"
+    EDIT_LINE_BREAKING="  optional PageId home_page_id = 5;"
+    EDIT_MSG_BREAKING="WikiDescriptor"
+    EDIT_FIELD_BREAKING="home_page_id"
+    # Additive probe: a new field on the capabilities reply. The anchor is
+    # the reply's last field line (unique in capabilities.proto).
+    EDIT_FILE_NONBREAKING="wikid/appdaemon/v1/capabilities.proto"
+    EDIT_LINE_ANCHOR="  google.protobuf.Timestamp served_at = 4;"
+    EDIT_LINE_INSERT="  string future_probe = 5;"
     ;;
   wiki-api)
     CONTRACT_DOC="plans/application-protocol-v1.md"
     GENERATE_TARGET="generate-wiki-api-proto"
     UPDATE_BASELINE_TARGET="update-wiki-api-proto-baseline"
+    # The canonical breaking edit: remove contract_version from
+    # GetCapabilitiesReply WITHOUT reserving the number/name. Not an ID
+    # wrapper field — every wrapper's line is identical, so a deleted
+    # wrapper line would not prove which field the gate detected.
+    EDIT_FILE_BREAKING="wiki/api/v1/wiki.proto"
+    EDIT_LINE_BREAKING="  uint32 contract_version = 1;"
+    EDIT_MSG_BREAKING="GetCapabilitiesReply"
+    EDIT_FIELD_BREAKING="contract_version"
+    # Additive probe: a new field on the (intentionally empty) capabilities
+    # request, outside its reserved range. The anchor is the request's
+    # reserved line — the ONLY `reserved 1 to 16;` in wiki.proto.
+    EDIT_FILE_NONBREAKING="wiki/api/v1/wiki.proto"
+    EDIT_LINE_ANCHOR="  reserved 1 to 16;"
+    EDIT_LINE_INSERT="  string future_probe = 99;"
     ;;
 esac
 
@@ -82,11 +107,9 @@ if [ -z "$PACKAGE_DIR" ] || [ "$(printf '%s\n' "$PACKAGE_DIR" | wc -l | tr -d ' 
   fail_module_dir "$PROTO_DIR"
 fi
 
-# All schema files, module-relative, in stable order (protoc needs each input
-# under the -I proto include root, so paths stay module-relative).
-PROTO_FILES=()
-while IFS= read -r f; do PROTO_FILES+=("$f"); done \
-  < <(cd "$PROTO_DIR" && find proto -name '*.proto' | LC_ALL=C sort)
+# All schema files are enumerated per codegen invocation inside run_codegen
+# (module-relative, stable order; protoc needs each input under the -I proto
+# include root, so paths stay module-relative).
 
 json_field() {
   # json_field <file> <python-expr over d>
@@ -272,10 +295,14 @@ require_tools() {
 
 run_codegen() {
   # run_codegen <output-dir> — protoc with the module's plugin set over the
-  # module's schema files. Inputs are module-relative paths under the
-  # -I proto include root (protoc rejects absolute input paths).
+  # module's schema files. Enumerated here, inside $PROTO_DIR: module-
+  # relative paths under the -I proto include root (protoc rejects absolute
+  # input paths).
   local out="$1"
   mkdir -p "$out"
+  local proto_files=()
+  while IFS= read -r f; do proto_files+=("$f"); done \
+    < <(cd "$PROTO_DIR" && find proto -name '*.proto' | LC_ALL=C sort)
   local plugin_args=()
   case "$PROTO_MODULE" in
     app-daemon)
@@ -302,7 +329,7 @@ run_codegen() {
   (cd "$PROTO_DIR" && "$TOOLS_DIR/protoc-dist/bin/protoc" \
     -I proto -I "$TOOLS_DIR/protoc-dist/include" \
     "${plugin_args[@]}" \
-    "${PROTO_FILES[@]}") \
+    "${proto_files[@]}") \
     || fail "protoc generation failed"
 }
 
@@ -343,43 +370,8 @@ buf_breaking_against() {
 #
 # Each edit asserts its target line occurs exactly once in its file and that
 # exactly one line changed — a moved or renamed target line must fail loudly
-# instead of silently editing nothing.
-#
-#   breaking edit: delete EDIT_LINE_BREAKING from EDIT_FILE_BREAKING.
-#   nonbreaking edit: insert EDIT_LINE_INSERT after EDIT_LINE_ANCHOR in
-#     EDIT_FILE_NONBREAKING (the anchor line must be unique in that file).
-
-case "$PROTO_MODULE" in
-  app-daemon)
-    # The canonical breaking edit: remove home_page_id from WikiDescriptor
-    # WITHOUT reserving the number/name. Its two comment lines stay.
-    EDIT_FILE_BREAKING="wikid/appdaemon/v1/registry.proto"
-    EDIT_LINE_BREAKING="  optional PageId home_page_id = 5;"
-    EDIT_MSG_BREAKING="WikiDescriptor"
-    EDIT_FIELD_BREAKING="home_page_id"
-    # Additive probe: a new field on the capabilities reply. The anchor is
-    # the reply's last field line (unique in capabilities.proto).
-    EDIT_FILE_NONBREAKING="wikid/appdaemon/v1/capabilities.proto"
-    EDIT_LINE_ANCHOR="  google.protobuf.Timestamp served_at = 4;"
-    EDIT_LINE_INSERT="  string future_probe = 5;"
-    ;;
-  wiki-api)
-    # The canonical breaking edit: remove contract_version from
-    # GetCapabilitiesReply WITHOUT reserving the number/name. Not an ID
-    # wrapper field — every wrapper's line is identical, so a deleted
-    # wrapper line would not prove which field the gate detected.
-    EDIT_FILE_BREAKING="wiki/api/v1/wiki.proto"
-    EDIT_LINE_BREAKING="  uint32 contract_version = 1;"
-    EDIT_MSG_BREAKING="GetCapabilitiesReply"
-    EDIT_FIELD_BREAKING="contract_version"
-    # Additive probe: a new field on the (intentionally empty) capabilities
-    # request, outside its reserved range. The anchor is the request's
-    # reserved line — the ONLY `reserved 1 to 16;` in wiki.proto.
-    EDIT_FILE_NONBREAKING="wiki/api/v1/wiki.proto"
-    EDIT_LINE_ANCHOR="  reserved 1 to 16;"
-    EDIT_LINE_INSERT="  string future_probe = 99;"
-    ;;
-esac
+# instead of silently editing nothing. The per-module edit table lives in
+# the module-configuration block above.
 
 delete_line_once() {
   # delete_line_once <file> <exact-line>
@@ -495,7 +487,7 @@ cmd_check() {
   trap cleanup_check_tmp EXIT
 
   log "== drift check (regenerate + compare committed bindings)"
-  local scratch="$CHECK_TMP_ROOT/codegen"
+  local scratch="$CHECK_TMP_ROOT/drift"
   run_codegen "$scratch"
   if ! diff -r "$GENERATED_DIR/$PACKAGE_DIR" "$scratch/$PACKAGE_DIR" >/dev/null 2>&1; then
     diff -rq "$GENERATED_DIR/$PACKAGE_DIR" "$scratch/$PACKAGE_DIR" | head -20

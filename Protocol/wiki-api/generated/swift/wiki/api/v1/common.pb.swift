@@ -16,7 +16,7 @@
 ///
 /// The version is the LAST package segment. A wire-incompatible change mints
 /// `wiki.api.v2` (and so on); additive, wire-compatible changes stay inside
-/// v1 and bump `contract_version` in the capabilities reply only.
+/// v1.
 ///
 /// Semantic rules (apply to every file in this package):
 /// - No request carries caller identity. Every request is authenticated at
