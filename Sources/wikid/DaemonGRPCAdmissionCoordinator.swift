@@ -125,23 +125,52 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         return (appDaemon, wikiAPI)
     }
 
-    /// The WikiApi provider mount (D3 + D9): on the socket the principal is
-    /// the local account that runs the daemon (`NSUserName()`, no display
-    /// name), the authorization is the shared check over the socket's own
-    /// session store, and the page/registry seams reuse the same app–daemon
+    /// The transport-specific authentication mounted IN FRONT of the shared
+    /// authorization path (D10, Phase 4). Both shapes feed the same
+    /// `WikiApiServiceProvider` dispatch; only the admission decision
+    /// differs.
+    enum MountAuthentication {
+        /// The Unix socket's session bearer; the principal is the local
+        /// account that runs the daemon (D9).
+        case socketSession
+        /// Trusted-proxy admission on the application-server listener; the
+        /// principal is the proxy's asserted caller login.
+        case trustedProxy(TrustedProxyAuthenticator)
+    }
+
+    /// The WikiApi provider mount (D3 + D9 on the socket): the principal is
+    /// resolved per request FROM the authenticated session context — the
+    /// socket mount yields the local account that runs the daemon
+    /// (`NSUserName()`, no display name), the trusted-proxy mount yields the
+    /// proxy's asserted login. Authorization goes through the ONE shared
+    /// check (D10), and the page/registry seams reuse the same app–daemon
     /// read handlers.
     static func makeWikiAPIProvider(
         store: DaemonSessionStore,
         listWikisHandler: @escaping @Sendable () async throws -> AppDaemonListWikisReply,
         handlers: AppDaemonServiceProvider.Handlers,
         sourceReads: ((inout WikiApiServiceProvider.Reads) -> Void)?,
-        queueStore: QueueStore? = nil
+        queueStore: QueueStore? = nil,
+        authentication: MountAuthentication = .socketSession
     ) -> WikiApiServiceProvider {
         var reads = WikiApiServiceProvider.Reads(
             listWikis: { _ in try await listWikisHandler() },
             getPage: { session, request in try await handlers.getPage(session, request) },
             listPages: { session, request in try await handlers.listPages(session, request) })
         sourceReads?(&reads)
+        let authorizer: SessionAuthorizer
+        let principal: @Sendable (DaemonSessionStore.SessionContext)
+            -> WikiApiServiceProvider.Principal
+        switch authentication {
+        case .socketSession:
+            authorizer = SessionAuthorizer(store: store)
+            principal = { _ in WikiApiServiceProvider.Principal(login: NSUserName()) }
+        case .trustedProxy(let proxy):
+            authorizer = SessionAuthorizer(authenticatingWith: proxy)
+            // The proxy-admitted session context carries the asserted login
+            // as its connection id (see TrustedProxyAuthenticator).
+            principal = { session in WikiApiServiceProvider.Principal(login: session.connectionID) }
+        }
         // One upload session store serves the socket mount (D3: the
         // application-server mount creates its own or shares this one).
         let uploadSessions = WikiApiUploadSessions()
@@ -154,8 +183,8 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
             jobs = .unwired("Jobs")
         }
         return WikiApiServiceProvider(
-            authorizer: SessionAuthorizer(store: store),
-            principal: { WikiApiServiceProvider.Principal(login: NSUserName()) },
+            authorizer: authorizer,
+            principal: principal,
             reads: reads,
             serverInstanceID: store.daemonInstanceID,
             uploads: .sessions(uploadSessions),

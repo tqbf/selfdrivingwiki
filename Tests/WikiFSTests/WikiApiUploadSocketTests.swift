@@ -67,7 +67,7 @@ struct WikiApiUploadSocketTests {
                 handlers: .init(listWikis: { AppDaemonListWikisReply() }))
             let wikiAPI = WikiApiServiceProvider(
                 authorizer: SessionAuthorizer(store: store),
-                principal: { WikiApiServiceProvider.Principal(login: WikiApiUploadSocketTests.fixtureCaller) },
+                principal: { _ in WikiApiServiceProvider.Principal(login: WikiApiUploadSocketTests.fixtureCaller) },
                 reads: .init(),
                 uploads: .sessions(sessions))
             let listener = try DaemonGRPCListener(

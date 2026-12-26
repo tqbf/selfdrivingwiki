@@ -190,9 +190,12 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
 
     /// The ONE shared authorization check (D10).
     private let authorizer: SessionAuthorizer
-    /// The principal supplier (D9 on the socket: `NSUserName()`, no display
-    /// name).
-    private let principal: @Sendable () -> Principal
+    /// The caller's principal, resolved per request FROM the authenticated
+    /// session context (Phase 4, D9): the transport boundary authenticates
+    /// first, and the principal is a function of what it admitted — on the
+    /// socket the local account that runs the daemon (display name absent),
+    /// on the application-server listener the proxy's asserted login.
+    private let principal: @Sendable (DaemonSessionStore.SessionContext) -> Principal
     private let reads: Reads
     /// The upload staging seam (contract § Uploads).
     private let uploads: Uploads
@@ -206,7 +209,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
 
     public init(
         authorizer: SessionAuthorizer,
-        principal: @escaping @Sendable () -> Principal,
+        principal: @escaping @Sendable (DaemonSessionStore.SessionContext) -> Principal,
         reads: Reads,
         serverInstanceID: String? = nil,
         // Appended last (the established default-param order): the seams
@@ -259,8 +262,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIGetCapabilitiesRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIGetCapabilitiesReply> {
-        try await wire(request.metadata) { _ in
-            let principal = self.principal()
+        try await wire(request.metadata) { session in
+            let principal = self.principal(session)
             let reply = WikiAPIGetCapabilitiesReply.with {
                 $0.contractVersion = Self.contractVersion
                 $0.principal = .with {
@@ -376,6 +379,16 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             }
             let reply = try await reads.getPage(session, appRequest)
             guard reply.hasPage else {
+                throw WikiApiFailure.notFound(
+                    reason: .pageNotFound,
+                    message: "No page \(message.pageID.value) in wiki \(message.wikiID.value)")
+            }
+            // Anti-probing (contract "Identity and authorization"): the wiki
+            // named in the request bounds the answer, and a seam reply that
+            // names a DIFFERENT page than the request asked for is the page
+            // that does not exist for this caller — reported not found,
+            // never leaked.
+            guard reply.page.pageID.value == message.pageID.value else {
                 throw WikiApiFailure.notFound(
                     reason: .pageNotFound,
                     message: "No page \(message.pageID.value) in wiki \(message.wikiID.value)")
@@ -544,7 +557,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
     /// principal (never a request field — the contract forbids identity
     /// fields in requests) plus the session's connection id.
     private func caller(_ session: DaemonSessionStore.SessionContext) -> JobCaller {
-        JobCaller(login: principal().login, connectionID: session.connectionID)
+        JobCaller(login: principal(session).login, connectionID: session.connectionID)
     }
 
     /// The 4 MiB transport bound is the listener's job; these are the

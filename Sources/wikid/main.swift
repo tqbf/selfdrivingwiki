@@ -1010,6 +1010,14 @@ let bootTask = Task<Void, Never> {
 }
 _ = bootTask
 
+#if canImport(WikiDaemonGRPC)
+/// The application-server listener (Phase 4,
+/// plans/single-application-api.md), held for process lifetime once
+/// started; nil unless `--serve-application-api` was given. Process exit
+/// tears the TCP listener down with it (loopback TCP has no unlink step).
+var applicationAPIServer: ApplicationServerListener?
+#endif
+
 let runLoop = RunLoop.current
 let bootDeadline = Date().addingTimeInterval(60)
 while !bootstrap.isSettled && runLoop.run(mode: .default, before: bootDeadline) {}
@@ -1030,9 +1038,20 @@ case .ready:
     // is loud but NOT fatal: the daemon keeps serving XPC and admission
     // answers the versioned unavailable reply.
     do {
-        let grpcCoordinator = try makeGRPCAdmissionCoordinator(daemon: daemon, containerDirectory: containerDirectory)
-        daemon.installGRPCAdmissionCoordinator(grpcCoordinator)
+        let coordinator = try makeGRPCAdmissionCoordinator(daemon: daemon, containerDirectory: containerDirectory)
+        daemon.installGRPCAdmissionCoordinator(coordinator)
         DebugLog.store("wikid: gRPC listener installed, serving first-slice surface")
+        // Phase 4: the application-server listener on loopback behind the
+        // trusted proxy, mounting ONLY the wiki.api.v1 reads. Opt-in; the
+        // proxy's shared credential arrives by environment variable or
+        // credential file — never a command-line argument, never logged.
+        // A misconfigured or failed start is loud but NOT fatal: the daemon
+        // (and the socket listener) keep serving.
+        if let setup = try ApplicationAPISetup.parse(
+            arguments: CommandLine.arguments,
+            environment: ProcessInfo.processInfo.environment) {
+            try startApplicationAPIServer(daemon: daemon, coordinator: coordinator, setup: setup)
+        }
     } catch {
         DebugLog.store(
             "wikid: gRPC listener NOT installed (admission answers unavailable): \(error)")
@@ -1054,6 +1073,148 @@ private func makeGRPCAdmissionCoordinator(
         listWikisHandler: { try GRPCRegistryMapping.listWikisReply(fromJSON: daemon.listWikis()) },
         registryMutations: makeGRPCStoreHandlers(daemon: daemon),
         wikiAPISourceReads: makeWikiAPISourceReads(daemon: daemon))
+}
+
+/// The application-server listener's parsed startup (Phase 4,
+/// plans/application-protocol-v1.md "Transport → Trusted proxy"): the daemon
+/// serves the wiki.api.v1 reads on loopback behind an authenticated proxy.
+/// The proxy's shared credential is a SECRET: it arrives by environment
+/// variable or credential file — never a command-line argument — and its
+/// value is never logged anywhere in this type.
+struct ApplicationAPISetup {
+
+    /// Typing errors only; a message never carries the credential value.
+    enum SetupError: Error, CustomStringConvertible {
+        case invalidPortFlag(raw: String)
+        case missingCredential
+        case credentialFileUnreadable(path: String)
+        case credentialFileTooOpen(path: String)
+        case emptyCredentialFile(path: String)
+
+        var description: String {
+            switch self {
+            case .invalidPortFlag(let raw):
+                return
+                    "\(ApplicationAPISetup.portFlag) needs a port number 0–65535, got \(raw)"
+            case .missingCredential:
+                return
+                    "the application-api listener needs the proxy's shared credential in "
+                    + "\(ApplicationAPISetup.credentialEnvironmentVariable) or "
+                    + "\(ApplicationAPISetup.credentialFileEnvironmentVariable)"
+            case .credentialFileUnreadable(let path):
+                return "could not read the proxy credential file at \(path)"
+            case .credentialFileTooOpen(let path):
+                return
+                    "the proxy credential file at \(path) is group- or world-readable; "
+                    + "restrict it to mode 0600"
+            case .emptyCredentialFile(let path):
+                return "the proxy credential file at \(path) is empty"
+            }
+        }
+    }
+
+    static let enableFlag = "--serve-application-api"
+    static let portFlag = "--application-api-port"
+    static let credentialEnvironmentVariable = "WIKID_APPLICATION_API_PROXY_CREDENTIAL"
+    static let credentialFileEnvironmentVariable = "WIKID_APPLICATION_API_PROXY_CREDENTIAL_FILE"
+
+    /// The TCP port to bind (0 = OS-assigned ephemeral port).
+    let port: UInt16
+
+    /// The proxy's shared credential. Secret: never logged.
+    let proxyCredential: String
+
+    /// Parse the daemon's arguments and environment. Returns nil when the
+    /// listener is not enabled; throws when enabled but misconfigured.
+    static func parse(
+        arguments: [String], environment: [String: String]
+    ) throws -> ApplicationAPISetup? {
+        guard arguments.contains(enableFlag) else { return nil }
+        var port: UInt16 = 0
+        if let flagIndex = arguments.firstIndex(of: portFlag) {
+            let raw = arguments[flagIndex...].dropFirst().first
+            guard let raw, let parsed = UInt16(raw) else {
+                throw SetupError.invalidPortFlag(raw: raw ?? "(missing)")
+            }
+            port = parsed
+        }
+        let credential: String
+        if let filePath = environment[credentialFileEnvironmentVariable], !filePath.isEmpty {
+            credential = try readCredentialFile(at: filePath)
+        } else if let value = environment[credentialEnvironmentVariable], !value.isEmpty {
+            credential = value
+        } else {
+            throw SetupError.missingCredential
+        }
+        return ApplicationAPISetup(port: port, proxyCredential: credential)
+    }
+
+    /// First line of a mode-0600 (or tighter) file. The strict permission
+    /// check is deliberate: a shared credential sitting group- or
+    /// world-readable is not a deployment this listener will accept.
+    private static func readCredentialFile(at path: String) throws -> String {
+        let attributes: [FileAttributeKey: Any]
+        do {
+            attributes = try FileManager.default.attributesOfItem(atPath: path)
+        } catch {
+            throw SetupError.credentialFileUnreadable(path: path)
+        }
+        if let permissions = (attributes[.posixPermissions] as? NSNumber)?.uint32Value,
+           permissions & 0o077 != 0 {
+            throw SetupError.credentialFileTooOpen(path: path)
+        }
+        let contents: String
+        do {
+            contents = try String(contentsOfFile: path, encoding: .utf8)
+        } catch {
+            throw SetupError.credentialFileUnreadable(path: path)
+        }
+        let line = contents
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .first
+            .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        guard !line.isEmpty else {
+            throw SetupError.emptyCredentialFile(path: path)
+        }
+        return line
+    }
+}
+
+/// Build and start the application-server listener: the SAME WikiApi
+/// provider reads as the socket (D10 — one authorization path), with the
+/// trusted-proxy authentication in front and the proxy's asserted login as
+/// the per-request principal. `start()` is synchronous; readiness is awaited
+/// on a task (the daemon's boot is done by the time this runs). MainActor:
+/// the daemon's top-level boot runs there.
+@MainActor
+private func startApplicationAPIServer(
+    daemon: WikiDaemon,
+    coordinator: DaemonGRPCAdmissionCoordinator,
+    setup: ApplicationAPISetup
+) throws {
+    let proxy = TrustedProxyAuthenticator(
+        configuration: .init(sharedCredential: setup.proxyCredential))
+    let provider = DaemonGRPCAdmissionCoordinator.makeWikiAPIProvider(
+        store: coordinator.store,
+        listWikisHandler: { try GRPCRegistryMapping.listWikisReply(fromJSON: daemon.listWikis()) },
+        handlers: makeGRPCStoreHandlers(daemon: daemon),
+        sourceReads: makeWikiAPISourceReads(daemon: daemon),
+        authentication: .trustedProxy(proxy))
+    let listener = ApplicationServerListener(
+        configuration: .init(host: "127.0.0.1", port: setup.port),
+        wikiAPIProvider: provider)
+    try listener.start()
+    applicationAPIServer = listener
+    Task<Void, Never> { [listener] in
+        do {
+            try await listener.waitUntilServing(timeout: .seconds(10))
+            let port = listener.listeningPort().map(String.init) ?? "unknown"
+            // The credential is NEVER part of any startup line.
+            DebugLog.store("wikid: application-api listener serving on 127.0.0.1:\(port)")
+        } catch {
+            DebugLog.store("wikid: application-api listener failed readiness: \(error)")
+        }
+    }
 }
 
 /// The WikiApi socket source seams (GetSource, ReadContent source arms),
