@@ -1,8 +1,12 @@
 # App–daemon wire contract over gRPC
 
-Status: **first slice implemented, families NOT migrated** (the XPC
-workload route stays production until family parity passes — see
-`plans/daemon-only-access.md` and the step list below).
+Status: **store traffic runs on gRPC in production** (#1490, #1498, #1502,
+#1504, #1505, #1508), with no XPC store selector. Admission, capabilities,
+registry reads, and the event stream have run on gRPC since the first
+slice. Queue and chat are not recorded as cut over.
+[`plans/single-application-api.md`](single-application-api.md) owns the
+remaining convergence and the family status. See
+`plans/daemon-only-access.md` for the daemon-only steps.
 
 ## What this is
 
