@@ -4,6 +4,7 @@ import SwiftProtobuf
 import Testing
 
 import WikiAPIContract
+import WikiAPIGRPC
 
 /// Descriptor-level contract suite for the wiki.api.v1 application protocol
 /// (plans/application-protocol-v1.md). The committed baseline descriptor
@@ -12,6 +13,12 @@ import WikiAPIContract
 /// an edit to the schemas that changes the contract without regenerating
 /// the baseline fails these tests, and so does a baseline that no longer
 /// matches what the plan froze.
+///
+/// The suite also pins the service-stub split of
+/// plans/single-application-api.md Phase 2: the generated WikiApi client
+/// declares exactly the operations of service.proto, the generated tree
+/// holds exactly one stub file, and the WikiAPIGRPC target — not
+/// WikiAPIContract — owns the gRPC dependencies in Package.swift.
 @Suite("Wiki API contract")
 struct WikiAPIContractTests {
 
@@ -953,6 +960,152 @@ struct WikiAPIContractTests {
                 "missing shared swift_prefix: \(file.lastPathComponent)"
             )
         }
+    }
+
+    // MARK: - Service stub target (plans/single-application-api.md Phase 2)
+
+    static func serviceStubPath() -> URL {
+        repoRoot().appendingPathComponent(
+            "Protocol/wiki-api/generated/swift/wiki/api/v1/service.grpc.swift")
+    }
+
+    static func packageManifestPath() -> URL {
+        repoRoot().appendingPathComponent("Package.swift")
+    }
+
+    /// The `rpc <Name>(` declarations in a schema — the source of truth for
+    /// the operation surface (same grammar AppDaemonProtoCoverageTests pins
+    /// for the app–daemon contract).
+    static func schemaRPCs(from source: String) -> [String] {
+        source.matches(of: /rpc\s+([A-Za-z][A-Za-z0-9]*)\s*\(/)
+            .compactMap { match in
+                String(match.output.1)
+            }
+    }
+
+    /// The wire method names in the generated stub: one `method: "<Name>"`
+    /// string per `GRPCCore.MethodDescriptor` the plugin emits.
+    static func stubDescriptorMethods(from source: String) -> [String] {
+        source.matches(of: /method: "([A-Za-z][A-Za-z0-9]*)"/)
+            .compactMap { match in
+                String(match.output.1)
+            }
+    }
+
+    /// The text of the `.target(` declaration whose `name:` argument is
+    /// `targetName`: from that declaration line through its closing `),`
+    /// line at the targets-array indentation. (Balanced-brace matching does
+    /// not work on this manifest — its arrays use square brackets.)
+    static func manifestTargetBlock(
+        named targetName: String, in manifest: String
+    ) -> String? {
+        let lines = manifest.split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+        // `firstIndex` reaches the target's declaration before any deeper
+        // dependency reference of the same name (WikiFSTests lists both).
+        guard let nameLine = lines.firstIndex(where: {
+            $0.contains("name: \"\(targetName)\"")
+        }) else {
+            return nil
+        }
+        guard let start = lines[..<nameLine].lastIndex(where: {
+            $0.hasPrefix("        .target(")
+        }) else {
+            return nil
+        }
+        guard let end = lines[(nameLine + 1)...].firstIndex(where: {
+            $0 == "        ),"
+        }) else {
+            return nil
+        }
+        return lines[start...end].joined(separator: "\n")
+    }
+
+    /// The generated WikiApi client declares exactly the operations of
+    /// service.proto: the number of `rpc` declarations equals the number of
+    /// generated method descriptors, the names match, and every operation
+    /// has a lowerCamel client method. The compile-time descriptor reads at
+    /// the end prove the WikiAPIGRPC target compiles and links.
+    @Test func serviceStubDeclaresExactlyTheSchemaOperations() throws {
+        let schema = try String(
+            contentsOf: Self.repoRoot().appendingPathComponent(
+                "Protocol/wiki-api/proto/wiki/api/v1/service.proto"),
+            encoding: .utf8)
+        let stub = try String(contentsOf: Self.serviceStubPath(), encoding: .utf8)
+
+        let rpcs = Self.schemaRPCs(from: schema)
+        #expect(!rpcs.isEmpty)
+        let descriptors = Self.stubDescriptorMethods(from: stub)
+        #expect(
+            descriptors.count == rpcs.count,
+            "generated method descriptors (\(descriptors.count)) must equal the rpc declarations in service.proto (\(rpcs.count))")
+        #expect(
+            Set(descriptors) == Set(rpcs),
+            "generated operations drifted from service.proto: \(Set(descriptors).symmetricDifference(Set(rpcs)).sorted())")
+
+        // The typed client surface: one lowerCamel method per rpc (the same
+        // convention AppDaemonProtoCoverageTests pins for the daemon's
+        // provider handlers).
+        for rpc in rpcs {
+            let handler = rpc.prefix(1).lowercased() + rpc.dropFirst()
+            #expect(
+                stub.contains("func \(handler)("),
+                "generated client has no method \(handler) for rpc \(rpc)")
+        }
+
+        #expect(WikiAPIWikiApi.Method.GetCapabilities.descriptor.method == "GetCapabilities")
+        #expect(WikiAPIWikiApi.Method.WatchJobs.descriptor.type == .serverStreaming)
+    }
+
+    /// The wiki-api generated tree holds exactly one `.grpc.swift` file —
+    /// the WikiApi stub — so WikiAPIGRPC has no other source to claim and
+    /// no "no services" stubs leak into WikiAPIContract's tree.
+    @Test func generatedStubTreeHoldsExactlyOneServiceFile() throws {
+        let generated = Self.repoRoot().appendingPathComponent("Protocol/wiki-api/generated/swift")
+        let enumerator = FileManager.default.enumerator(
+            at: generated, includingPropertiesForKeys: nil)
+        var stubs: [String] = []
+        while let next = enumerator?.nextObject() as? URL {
+            if next.lastPathComponent.hasSuffix(".grpc.swift") {
+                stubs.append(next.lastPathComponent)
+            }
+        }
+        #expect(
+            stubs.sorted() == ["service.grpc.swift"],
+            "the wiki-api generated tree must hold exactly the WikiApi service stub, found \(stubs.sorted())")
+    }
+
+    /// Package.swift source contract for the Phase 2 split: WikiAPIContract
+    /// stays messages-only — it names no gRPC product and does not depend
+    /// on the stub target — while WikiAPIGRPC owns the gRPC products, the
+    /// WikiAPIContract dependency, and the single generated stub source.
+    @Test func wikiAPIContractTargetHasNoGRPCDependency() throws {
+        let manifest = try String(contentsOf: Self.packageManifestPath(), encoding: .utf8)
+        let contract = try #require(
+            Self.manifestTargetBlock(named: "WikiAPIContract", in: manifest),
+            "Package.swift has no WikiAPIContract target")
+        let stub = try #require(
+            Self.manifestTargetBlock(named: "WikiAPIGRPC", in: manifest),
+            "Package.swift has no WikiAPIGRPC target")
+
+        for forbidden in ["GRPCCore", "GRPCProtobuf", "grpc-swift-2",
+                          "grpc-swift-protobuf", "grpc-swift-nio-transport", "WikiAPIGRPC"] {
+            #expect(
+                !contract.contains(forbidden),
+                "WikiAPIContract must not depend on \(forbidden)")
+        }
+        #expect(
+            contract.contains(#".product(name: "SwiftProtobuf", package: "swift-protobuf")"#),
+            "WikiAPIContract depends on SwiftProtobuf")
+
+        for required in ["\"WikiAPIContract\"",
+                         #".product(name: "GRPCCore", package: "grpc-swift-2")"#,
+                         #".product(name: "GRPCProtobuf", package: "grpc-swift-protobuf")"#] {
+            #expect(stub.contains(required), "WikiAPIGRPC must depend on \(required)")
+        }
+        #expect(
+            stub.contains(#"sources: ["wiki/api/v1/service.grpc.swift"]"#),
+            "WikiAPIGRPC's only source is the generated service stub")
     }
 
     // MARK: - Contract document coverage
