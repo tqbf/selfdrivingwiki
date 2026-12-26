@@ -1,0 +1,119 @@
+// wiki.api.v1 — typed error details. A rejected request is a gRPC status
+// error whose details carry exactly one ErrorDetail; work that failed after
+// acceptance is data in Job, never an RPC error.
+//
+// On the wire the detail is a serialized google.rpc.Status whose `code`
+// equals the gRPC status and whose details list holds one
+// google.protobuf.Any with the type URL
+// `type.googleapis.com/wiki.api.v1.ErrorDetail`. On gRPC the bytes ride in
+// the base64-encoded grpc-status-details-bin trailer; on gRPC-Web they ride
+// in the trailer block (base64 in both binary and text framing). A proxy or
+// transport failure carries no detail; a client handles it by status code
+// alone and treats the reason as unknown. Clients register ErrorDetail
+// with their Any resolver.
+syntax = "proto3";
+
+package wiki.api.v1;
+
+import "wiki/api/v1/common.proto";
+import "wiki/api/v1/job.proto";
+
+option swift_prefix = "WikiAPI";
+
+// Machine-readable failure taxonomy. The reason maps to a gRPC status:
+//   INVALID_REQUEST -> INVALID_ARGUMENT
+//   UNAUTHENTICATED, PERMISSION_DENIED -> same name
+//   *_NOT_FOUND reasons -> NOT_FOUND
+//   TOO_LARGE -> RESOURCE_EXHAUSTED
+//   SUBMISSION_CONFLICT, UPLOAD_OFFSET_MISMATCH, UPLOAD_NOT_FINISHED,
+//   UPLOAD_EXPIRED, UPLOAD_SIZE_MISMATCH, UPLOAD_DIGEST_MISMATCH,
+//   CONFLICT_CHANGED, ACTION_NOT_PERMITTED, CAPABILITY_MISMATCH
+//       -> FAILED_PRECONDITION
+//   RESYNC_REQUIRED -> ABORTED
+//   NOT_IMPLEMENTED -> UNIMPLEMENTED
+//   UNAVAILABLE, DEADLINE_EXCEEDED -> same name
+//   any other server failure -> INTERNAL, with REASON_UNSPECIFIED.
+// Values append only and are never renumbered or reused.
+enum Reason {
+  REASON_UNSPECIFIED = 0;
+  // The request decoded but is not a valid request (bad shape, mismatched
+  // reference, unknown oneof variant, expired or foreign list cursor).
+  REASON_INVALID_REQUEST = 1;
+  REASON_UNAUTHENTICATED = 2;
+  REASON_PERMISSION_DENIED = 3;
+  // The named wiki does not exist or the caller may not see it.
+  REASON_WIKI_NOT_FOUND = 4;
+  REASON_JOB_NOT_FOUND = 5;
+  REASON_UPLOAD_NOT_FOUND = 6;
+  REASON_SOURCE_NOT_FOUND = 7;
+  REASON_PAGE_NOT_FOUND = 8;
+  REASON_CONTENT_NOT_FOUND = 9;
+  // The same caller+wiki+SubmissionId was used with a different recorded
+  // command; the detail names the existing job.
+  REASON_SUBMISSION_CONFLICT = 10;
+  // The WriteUpload offset is neither a replay of committed bytes nor the
+  // append position; the detail carries committed_offset.
+  REASON_UPLOAD_OFFSET_MISMATCH = 11;
+  // A write arrived after the upload was sealed.
+  REASON_UPLOAD_NOT_FINISHED = 12;
+  REASON_UPLOAD_EXPIRED = 13;
+  // A write would pass total_bytes, or FinishUpload saw
+  // committed_offset != total_bytes.
+  REASON_UPLOAD_SIZE_MISMATCH = 14;
+  // The digest does not match the stored bytes; the upload is discarded.
+  REASON_UPLOAD_DIGEST_MISMATCH = 15;
+  // The reviewed revision token no longer matches the server's computed
+  // token; list the conflicts again.
+  REASON_CONFLICT_CHANGED = 16;
+  REASON_ACTION_NOT_PERMITTED = 17;
+  // A bound was exceeded (chunk above max_chunk_bytes, request above
+  // max_inline_bytes, total_bytes above max_upload_bytes, a read limit
+  // above max_read_bytes, a list row that cannot fit).
+  REASON_TOO_LARGE = 18;
+  // The server's capabilities do not cover this request.
+  REASON_CAPABILITY_MISMATCH = 19;
+  // The event log lost its position; resync from ListJobs.
+  REASON_RESYNC_REQUIRED = 20;
+  // The server does not serve this operation or feature.
+  REASON_NOT_IMPLEMENTED = 21;
+  REASON_UNAVAILABLE = 22;
+  REASON_DEADLINE_EXCEEDED = 23;
+}
+
+// The one detail carried by every server-generated failure of this
+// contract. `message` is safe for display and never parsed. `retryable` is
+// true only for UNAVAILABLE and DEADLINE_EXCEEDED; it is never permission
+// to replay a write.
+message ErrorDetail {
+  // Semantics version of this message itself. Bump on an additive,
+  // non-breaking change; mint a new details type for a breaking one.
+  uint32 version = 1;
+  Reason reason = 2;
+  string message = 3;
+  bool retryable = 4;
+  // The server instance that produced the failure. Lets a client detect
+  // that the instance it authenticated against is not the one answering.
+  optional string server_instance_id = 5;
+  oneof context {
+    UploadOffsetContext upload_offset = 6;
+    SubmissionConflictContext submission_conflict = 7;
+    NotPermittedContext not_permitted = 8;
+  }
+}
+
+// Typed context for REASON_UPLOAD_OFFSET_MISMATCH.
+message UploadOffsetContext {
+  uint64 committed_offset = 1;
+}
+
+// Typed context for REASON_SUBMISSION_CONFLICT.
+message SubmissionConflictContext {
+  JobId existing_job_id = 1;
+}
+
+// Typed context for REASON_ACTION_NOT_PERMITTED.
+message NotPermittedContext {
+  JobState state = 1;
+  // The actions that were permitted when the call failed.
+  repeated JobAction permitted = 2;
+}

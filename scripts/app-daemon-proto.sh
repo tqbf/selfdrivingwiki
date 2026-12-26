@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
 #
 # app-daemon-proto.sh — generation and compatibility checks for the
-# language-neutral app–daemon wire contract (Protocol/app-daemon).
+# Protobuf wire contracts under Protocol/.
+#
+# Selects the schema module with PROTO_MODULE (default `app-daemon`):
+#   app-daemon  the language-neutral app–daemon wire contract
+#               (Protocol/app-daemon, wikid.appdaemon.v1)
+#   wiki-api    the application protocol contract
+#               (Protocol/wiki-api, wiki.api.v1)
 #
 # Subcommands:
 #   tools            install pinned codegen tools into tmp/app-daemon-tools
 #                    (verifies every artifact's SHA-256 against
-#                    Protocol/app-daemon/tools.lock.json)
+#                    Protocol/app-daemon/tools.lock.json — the same pinned
+#                    toolchain and lock serve every module)
 #   generate         regenerate the committed Swift bindings in place
-#   check            drift + lint + breaking checks (incl. the negative
-#                    breaking-edit test) — no writes to committed files
-#   update-baseline  regenerate Protocol/app-daemon/baseline/image.binpb
+#   check            drift + lint + breaking checks (incl. the schema-edit
+#                    controls) — no writes to committed files
+#   update-baseline  regenerate <module>/baseline/image.binpb (and, for
+#                    wiki-api, baseline/image.json)
 #                    (compatibility review REQUIRED before committing)
 #   interop-build    build the Rust interop peer with `cargo build --locked`
+#                    (app-daemon module only)
 #
 # Ordinary `swift build` never needs this script: the generated Swift is
 # committed. CI runs `tools`, `check`, and `interop-build` before the Swift
@@ -21,14 +30,63 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PROTO_DIR="$REPO_ROOT/Protocol/app-daemon"
 TOOLS_DIR="$REPO_ROOT/tmp/app-daemon-tools"
-LOCK="$PROTO_DIR/tools.lock.json"
-BASELINE="$PROTO_DIR/baseline/image.binpb"
-GENERATED_DIR="$PROTO_DIR/generated/swift"
 
 log() { printf '%s\n' "$*"; }
 fail() { printf 'app-daemon-proto: FAIL: %s\n' "$*" >&2; exit 1; }
+
+fail_module() {
+  printf 'app-daemon-proto: FAIL: unknown PROTO_MODULE '"'"'%s'"'"' (expected: app-daemon|wiki-api)\n' "$1" >&2
+  exit 1
+}
+
+fail_module_dir() {
+  printf 'app-daemon-proto: FAIL: %s must have exactly one directory under proto/ holding .proto files\n' "$1" >&2
+  exit 1
+}
+
+# --- module configuration ------------------------------------------------
+#
+# Every module-specific value is resolved here, in one place.
+PROTO_MODULE="${PROTO_MODULE:-app-daemon}"
+case "$PROTO_MODULE" in
+  app-daemon|wiki-api) ;;
+  *) fail_module "$PROTO_MODULE" ;;
+esac
+
+PROTO_DIR="$REPO_ROOT/Protocol/$PROTO_MODULE"
+# The pinned toolchain and its lock are shared: every module builds with the
+# same protoc, Buf, and Swift plugin versions.
+LOCK="$REPO_ROOT/Protocol/app-daemon/tools.lock.json"
+BASELINE="$PROTO_DIR/baseline/image.binpb"
+DESCRIPTOR_JSON="$PROTO_DIR/baseline/image.json"
+GENERATED_DIR="$PROTO_DIR/generated/swift"
+
+case "$PROTO_MODULE" in
+  app-daemon)
+    CONTRACT_DOC="plans/app-daemon-wire-contract.md"
+    GENERATE_TARGET="generate-app-daemon-proto"
+    UPDATE_BASELINE_TARGET="update-app-daemon-proto-baseline"
+    ;;
+  wiki-api)
+    CONTRACT_DOC="plans/application-protocol-v1.md"
+    GENERATE_TARGET="generate-wiki-api-proto"
+    UPDATE_BASELINE_TARGET="update-wiki-api-proto-baseline"
+    ;;
+esac
+
+# The package subdirectory is the single directory under proto/ that holds
+# .proto files (wikid/appdaemon/v1 for app-daemon, wiki/api/v1 for wiki-api).
+PACKAGE_DIR="$(cd "$PROTO_DIR" 2>/dev/null && find proto -name '*.proto' -exec dirname {} \; | sed 's|^proto/||' | sort -u)"
+if [ -z "$PACKAGE_DIR" ] || [ "$(printf '%s\n' "$PACKAGE_DIR" | wc -l | tr -d ' ')" != "1" ]; then
+  fail_module_dir "$PROTO_DIR"
+fi
+
+# All schema files, module-relative, in stable order (protoc needs each input
+# under the -I proto include root, so paths stay module-relative).
+PROTO_FILES=()
+while IFS= read -r f; do PROTO_FILES+=("$f"); done \
+  < <(cd "$PROTO_DIR" && find proto -name '*.proto' | LC_ALL=C sort)
 
 json_field() {
   # json_field <file> <python-expr over d>
@@ -202,6 +260,9 @@ cmd_tools() {
 }
 
 require_tools() {
+  # Every module requires all four tools: Buf drives lint + breaking for
+  # every module, and protoc-gen-grpc-swift-2 stays installed even though
+  # wiki-api codegen does not invoke it.
   for tool in protoc buf protoc-gen-swift protoc-gen-grpc-swift-2; do
     [ -x "$TOOLS_DIR/bin/$tool" ] || cmd_tools
   done
@@ -210,26 +271,54 @@ require_tools() {
 # --- generation --------------------------------------------------------
 
 run_codegen() {
-  # run_codegen <output-dir>
+  # run_codegen <output-dir> — protoc with the module's plugin set over the
+  # module's schema files. Inputs are module-relative paths under the
+  # -I proto include root (protoc rejects absolute input paths).
   local out="$1"
   mkdir -p "$out"
+  local plugin_args=()
+  case "$PROTO_MODULE" in
+    app-daemon)
+      plugin_args=(
+        --plugin=protoc-gen-swift="$TOOLS_DIR/bin/protoc-gen-swift"
+        --plugin=protoc-gen-grpc-swift-2="$TOOLS_DIR/bin/protoc-gen-grpc-swift-2"
+        --swift_opt=Visibility=Public
+        --swift_out="$out"
+        --grpc-swift-2_opt=Visibility=Public
+        --grpc-swift-2_out="$out"
+      )
+      ;;
+    wiki-api)
+      # Messages only: the application contract ships no service codegen.
+      # Clients speak plain gRPC/gRPC-Web; the generated messages are the
+      # only committed artifact (see plans/application-protocol-v1.md).
+      plugin_args=(
+        --plugin=protoc-gen-swift="$TOOLS_DIR/bin/protoc-gen-swift"
+        --swift_opt=Visibility=Public
+        --swift_out="$out"
+      )
+      ;;
+  esac
   (cd "$PROTO_DIR" && "$TOOLS_DIR/protoc-dist/bin/protoc" \
     -I proto -I "$TOOLS_DIR/protoc-dist/include" \
-    --plugin=protoc-gen-swift="$TOOLS_DIR/bin/protoc-gen-swift" \
-    --plugin=protoc-gen-grpc-swift-2="$TOOLS_DIR/bin/protoc-gen-grpc-swift-2" \
-    --swift_opt=Visibility=Public \
-    --swift_out="$out" \
-    --grpc-swift-2_opt=Visibility=Public \
-    --grpc-swift-2_out="$out" \
-    proto/wikid/appdaemon/v1/*.proto) \
+    "${plugin_args[@]}" \
+    "${PROTO_FILES[@]}") \
     || fail "protoc generation failed"
+}
+
+write_descriptor_json() {
+  # write_descriptor_json <output-path> — the plain FileDescriptorSet as
+  # JSON. --as-file-descriptor-set excludes Buf's own image extensions, so
+  # the file parses as descriptor.proto alone (the contract tests read it).
+  (cd "$PROTO_DIR" && "$TOOLS_DIR/bin/buf" build proto --as-file-descriptor-set -o "$1") \
+    || fail "buf build (descriptor JSON) failed"
 }
 
 cmd_generate() {
   require_tools
-  rm -rf "$GENERATED_DIR/wikid"
+  rm -rf "$GENERATED_DIR/$PACKAGE_DIR"
   run_codegen "$GENERATED_DIR"
-  log "generated Swift refreshed in $GENERATED_DIR"
+  log "generated Swift refreshed in $GENERATED_DIR/$PACKAGE_DIR"
 }
 
 # --- checks ------------------------------------------------------------
@@ -244,65 +333,203 @@ buf_breaking_against() {
   (cd "$PROTO_DIR" && "$TOOLS_DIR/bin/buf" breaking proto --against "$1")
 }
 
+# --- per-module schema-edit controls -------------------------------------
+#
+# The check must prove the Buf gate works, not just run it. Each `check`
+# invocation edits throwaway copies of the schema: an UNCHANGED copy and an
+# ADDITIVE copy must pass lint+breaking, and a BREAKING copy must fail the
+# breaking check with output naming the edited message and field. If the
+# gate ever stops detecting the edit, the control fails the check.
+#
+# Each edit asserts its target line occurs exactly once in its file and that
+# exactly one line changed — a moved or renamed target line must fail loudly
+# instead of silently editing nothing.
+#
+#   breaking edit: delete EDIT_LINE_BREAKING from EDIT_FILE_BREAKING.
+#   nonbreaking edit: insert EDIT_LINE_INSERT after EDIT_LINE_ANCHOR in
+#     EDIT_FILE_NONBREAKING (the anchor line must be unique in that file).
+
+case "$PROTO_MODULE" in
+  app-daemon)
+    # The canonical breaking edit: remove home_page_id from WikiDescriptor
+    # WITHOUT reserving the number/name. Its two comment lines stay.
+    EDIT_FILE_BREAKING="wikid/appdaemon/v1/registry.proto"
+    EDIT_LINE_BREAKING="  optional PageId home_page_id = 5;"
+    EDIT_MSG_BREAKING="WikiDescriptor"
+    EDIT_FIELD_BREAKING="home_page_id"
+    # Additive probe: a new field on the capabilities reply. The anchor is
+    # the reply's last field line (unique in capabilities.proto).
+    EDIT_FILE_NONBREAKING="wikid/appdaemon/v1/capabilities.proto"
+    EDIT_LINE_ANCHOR="  google.protobuf.Timestamp served_at = 4;"
+    EDIT_LINE_INSERT="  string future_probe = 5;"
+    ;;
+  wiki-api)
+    # The canonical breaking edit: remove contract_version from
+    # GetCapabilitiesReply WITHOUT reserving the number/name. Not an ID
+    # wrapper field — every wrapper's line is identical, so a deleted
+    # wrapper line would not prove which field the gate detected.
+    EDIT_FILE_BREAKING="wiki/api/v1/wiki.proto"
+    EDIT_LINE_BREAKING="  uint32 contract_version = 1;"
+    EDIT_MSG_BREAKING="GetCapabilitiesReply"
+    EDIT_FIELD_BREAKING="contract_version"
+    # Additive probe: a new field on the (intentionally empty) capabilities
+    # request, outside its reserved range. The anchor is the request's
+    # reserved line — the ONLY `reserved 1 to 16;` in wiki.proto.
+    EDIT_FILE_NONBREAKING="wiki/api/v1/wiki.proto"
+    EDIT_LINE_ANCHOR="  reserved 1 to 16;"
+    EDIT_LINE_INSERT="  string future_probe = 99;"
+    ;;
+esac
+
+delete_line_once() {
+  # delete_line_once <file> <exact-line>
+  local file="$1" line="$2" count
+  count="$(grep -c -F -x -- "$line" "$file")" || count=0
+  [ "$count" -eq 1 ] \
+    || fail "control edit: target line occurs $count times (expected exactly 1) in $file: $line"
+  awk -v target="$line" '!removed && $0 == target { removed = 1; next } { print }' \
+    "$file" > "$file.tmp" || fail "control edit: awk failed on $file"
+  mv "$file.tmp" "$file"
+}
+
+insert_line_once_after() {
+  # insert_line_once_after <file> <exact-anchor-line> <new-line>
+  local file="$1" anchor="$2" newline="$3" count
+  count="$(grep -c -F -x -- "$anchor" "$file")" || count=0
+  [ "$count" -eq 1 ] \
+    || fail "control edit: anchor line occurs $count times (expected exactly 1) in $file: $anchor"
+  awk -v anchor="$anchor" -v newline="$newline" \
+    '{ print } !inserted && $0 == anchor { print newline; inserted = 1 }' \
+    "$file" > "$file.tmp" || fail "control edit: awk failed on $file"
+  mv "$file.tmp" "$file"
+}
+
+assert_one_line_changed() {
+  # assert_one_line_changed <before-file> <after-file> <label>
+  # No `|| fallback` here: under pipefail a nonzero diff exit would clobber
+  # the captured count. Without -e the assignment just proceeds.
+  local before="$1" after="$2" label="$3" changed
+  changed="$(diff "$before" "$after" | grep -c '^[<>]')"
+  [ "$changed" -eq 1 ] \
+    || fail "$label control edit: expected exactly one changed line, got $changed"
+}
+
+apply_control_edit() {
+  # apply_control_edit <control-name> <copy-root> — mutates the throwaway
+  # schema copy for one control. `unchanged` applies nothing.
+  local control="$1" root="$2"
+  case "$control" in
+    unchanged) ;;
+    additive)
+      local file="$root/proto/$EDIT_FILE_NONBREAKING"
+      cp "$file" "$file.before"
+      insert_line_once_after "$file" "$EDIT_LINE_ANCHOR" "$EDIT_LINE_INSERT"
+      assert_one_line_changed "$file.before" "$file" "additive"
+      rm -f "$file.before"
+      ;;
+    breaking)
+      local file="$root/proto/$EDIT_FILE_BREAKING"
+      cp "$file" "$file.before"
+      delete_line_once "$file" "$EDIT_LINE_BREAKING"
+      assert_one_line_changed "$file.before" "$file" "breaking"
+      rm -f "$file.before"
+      ;;
+  esac
+}
+
+run_schema_edit_controls() {
+  # Three child directories under the check's temporary root, each holding
+  # a fresh copy of buf.yaml + proto/ so no edit leaks between controls.
+  local controls="unchanged additive breaking" control dir output
+  for control in $controls; do
+    dir="$CHECK_TMP_ROOT/$control"
+    mkdir -p "$dir"
+    cp "$PROTO_DIR/buf.yaml" "$dir/buf.yaml"
+    cp -R "$PROTO_DIR/proto" "$dir/proto"
+    apply_control_edit "$control" "$dir"
+  done
+  for control in $controls; do
+    dir="$CHECK_TMP_ROOT/$control"
+    if ! (cd "$dir" && "$TOOLS_DIR/bin/buf" build proto >/dev/null 2>&1); then
+      fail "$control control failed: buf build rejected the schema copy (schema or config error)"
+    fi
+    if output="$(cd "$dir" && "$TOOLS_DIR/bin/buf" breaking proto --against "$BASELINE" 2>&1)"; then
+      if [ "$control" = "breaking" ]; then
+        fail "breaking control failed: buf accepted a breaking edit (removed field without reservation)"
+      fi
+      log "$control control: passes"
+    else
+      if [ "$control" != "breaking" ]; then
+        printf '%s\n' "$output" | head -20 >&2
+        fail "$control control failed: buf rejected an UNBREAKING schema copy (baseline/config mismatch)"
+      fi
+      printf '%s\n' "$output" | grep -q -- "$EDIT_MSG_BREAKING" \
+        || fail "breaking control: buf rejection does not name $EDIT_MSG_BREAKING; output was:
+$output"
+      printf '%s\n' "$output" | grep -q -- "$EDIT_FIELD_BREAKING" \
+        || fail "breaking control: buf rejection does not name $EDIT_FIELD_BREAKING; output was:
+$output"
+      log "breaking control: correctly rejected ($EDIT_MSG_BREAKING.$EDIT_FIELD_BREAKING)"
+    fi
+  done
+}
+
+# --- check pipeline ------------------------------------------------------
+
+CHECK_TMP_ROOT=""
+
+cleanup_check_tmp() {
+  if [ -n "$CHECK_TMP_ROOT" ]; then
+    rm -rf "$CHECK_TMP_ROOT"
+    CHECK_TMP_ROOT=""
+  fi
+}
+
 cmd_check() {
   require_tools
 
+  # One temporary root per invocation, removed on every exit path (fail
+  # exits nonzero, so the trap — not in-line cleanup — owns removal).
+  mkdir -p "$REPO_ROOT/tmp"
+  CHECK_TMP_ROOT="$(mktemp -d "$REPO_ROOT/tmp/proto-check-XXXXXX")"
+  trap cleanup_check_tmp EXIT
+
   log "== drift check (regenerate + compare committed bindings)"
-  local scratch="$TOOLS_DIR/check-scratch"
-  rm -rf "$scratch"; mkdir -p "$scratch"
+  local scratch="$CHECK_TMP_ROOT/codegen"
   run_codegen "$scratch"
-  if ! diff -r "$GENERATED_DIR/wikid" "$scratch/wikid" >/dev/null 2>&1; then
-    diff -rq "$GENERATED_DIR/wikid" "$scratch/wikid" | head -20
-    fail "generated Swift drifted from the committed bindings; run make generate-app-daemon-proto"
+  if ! diff -r "$GENERATED_DIR/$PACKAGE_DIR" "$scratch/$PACKAGE_DIR" >/dev/null 2>&1; then
+    diff -rq "$GENERATED_DIR/$PACKAGE_DIR" "$scratch/$PACKAGE_DIR" | head -20
+    fail "generated Swift drifted from the committed bindings; run make $GENERATE_TARGET"
   fi
-  rm -rf "$scratch"
   log "drift: none"
+
+  if [ "$PROTO_MODULE" = "wiki-api" ]; then
+    log "== descriptor drift check (baseline/image.json)"
+    [ -f "$DESCRIPTOR_JSON" ] \
+      || fail "missing descriptor JSON $DESCRIPTOR_JSON (run make $UPDATE_BASELINE_TARGET after review)"
+    local json_scratch="$CHECK_TMP_ROOT/image.json"
+    write_descriptor_json "$json_scratch"
+    if ! diff -r "$DESCRIPTOR_JSON" "$json_scratch" >/dev/null 2>&1; then
+      diff -u "$DESCRIPTOR_JSON" "$json_scratch" | head -20
+      fail "committed descriptor JSON drifted from the schemas; run make $UPDATE_BASELINE_TARGET"
+    fi
+    log "descriptor drift: none"
+  fi
 
   log "== buf lint"
   buf_lint
 
   log "== breaking check against the committed baseline"
-  [ -f "$BASELINE" ] || fail "missing baseline image $BASELINE (run update-baseline after review)"
+  [ -f "$BASELINE" ] || fail "missing baseline image $BASELINE (run make $UPDATE_BASELINE_TARGET after review)"
   if ! buf_breaking_against "$BASELINE"; then
     fail "schema edits break wire compatibility against the accepted baseline"
   fi
   log "breaking check: compatible"
 
-  log "== negative test: a removed field (no reservation) must FAIL the check"
-  local negative="$TOOLS_DIR/negative-schema"
-  rm -rf "$negative"; mkdir -p "$negative"
-  cp -R "$PROTO_DIR/proto/." "$negative/"
+  log "== schema-edit controls (prove the gate detects its target edit)"
+  run_schema_edit_controls
 
-  # Positive control FIRST: the same temp-schema invocation on an UNCHANGED
-  # copy must SUCCEED, proving the failure below comes from the edit.
-  local positive="$TOOLS_DIR/positive-schema"
-  rm -rf "$positive"; mkdir -p "$positive"
-  cp -R "$PROTO_DIR/proto/." "$positive/"
-  if ! (cd "$positive/.." && "$TOOLS_DIR/bin/buf" breaking "$positive" --against "$BASELINE" >/dev/null 2>&1); then
-    fail "positive control failed: buf rejected an UNCHANGED schema copy (baseline/config mismatch)"
-  fi
-  log "positive control: unchanged copy passes"
-
-  # Remove home_page_id from the registry descriptor WITHOUT reserving the
-  # number/name — the canonical breaking edit the check must reject.
-  python3 - "$negative/wikid/appdaemon/v1/registry.proto" <<'PYEOF'
-import sys
-path = sys.argv[1]
-text = open(path).read()
-text = text.replace(
-    "  // Absent when no home page is set — `optional` gives explicit presence on\n"
-    "  // both encoders; never send an empty WikiId sentinel.\n"
-    "  optional PageId home_page_id = 5;\n",
-    "")
-open(path, "w").write(text)
-PYEOF
-  if (cd "$negative/.." && "$TOOLS_DIR/bin/buf" breaking "$negative" --against "$BASELINE" >/dev/null 2>&1); then
-    fail "negative test failed: buf accepted a breaking edit (removed field without reservation)"
-  fi
-  rm -rf "$negative" "$positive"
-  log "negative test: correctly rejected"
-
-  log "== check-app-daemon-proto: ALL PASSED"
+  log "== check-$PROTO_MODULE-proto: ALL PASSED"
 }
 
 cmd_update_baseline() {
@@ -311,12 +538,19 @@ cmd_update_baseline() {
   (cd "$PROTO_DIR" && "$TOOLS_DIR/bin/buf" build proto -o "$BASELINE") \
     || fail "buf build failed"
   log "baseline image refreshed: $BASELINE"
-  log "REQUIREMENT: commit this only after a compatibility review (plans/app-daemon-wire-contract.md)"
+  if [ "$PROTO_MODULE" = "wiki-api" ]; then
+    write_descriptor_json "$DESCRIPTOR_JSON"
+    log "descriptor JSON refreshed: $DESCRIPTOR_JSON"
+  fi
+  log "REQUIREMENT: commit this only after a compatibility review ($CONTRACT_DOC)"
 }
 
 # --- interop -----------------------------------------------------------
 
 cmd_interop_build() {
+  # The Rust peer consumes the app–daemon schemas only.
+  [ "$PROTO_MODULE" = "app-daemon" ] \
+    || fail "interop-build requires PROTO_MODULE=app-daemon (got '$PROTO_MODULE')"
   local crate="$REPO_ROOT/tools/app-daemon-interop"
   export PROTOC="$TOOLS_DIR/bin/protoc"
   export PROTOC_INCLUDE="$TOOLS_DIR/protoc-dist/include"

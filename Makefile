@@ -170,6 +170,27 @@ check-app-daemon-proto: app-daemon-tools
 update-app-daemon-proto-baseline: app-daemon-tools
 	$(APP_DAEMON_PROTO) update-baseline
 
+# --- wiki.api.v1 application protocol (Protocol/wiki-api) -------------------
+# Same pinned toolchain and check pipeline as the app–daemon contract above,
+# selected with PROTO_MODULE. The generated Swift is messages-only and
+# committed; see plans/application-protocol-v1.md.
+
+.PHONY: generate-wiki-api-proto check-wiki-api-proto update-wiki-api-proto-baseline
+
+# Regenerate the committed Swift message bindings for the application protocol.
+generate-wiki-api-proto: app-daemon-tools
+	PROTO_MODULE=wiki-api $(APP_DAEMON_PROTO) generate
+
+# Drift + lint + wire-compatibility checks for the application protocol
+# (fails CI on drift or a breaking schema edit; includes the edit controls).
+check-wiki-api-proto: app-daemon-tools
+	PROTO_MODULE=wiki-api $(APP_DAEMON_PROTO) check
+
+# Regenerate the accepted descriptor baseline (image.binpb + image.json).
+# Compatibility review REQUIRED before committing.
+update-wiki-api-proto-baseline: app-daemon-tools
+	PROTO_MODULE=wiki-api $(APP_DAEMON_PROTO) update-baseline
+
 # Build the Rust interop peer (tonic/prost) from the same schemas, locked.
 app-daemon-interop: app-daemon-tools
 	$(APP_DAEMON_PROTO) interop-build

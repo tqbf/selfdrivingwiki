@@ -1,0 +1,80 @@
+// wiki.api.v1 — upload sessions. An upload is a temporary, offset-based
+// staging area for one input, owned by one caller and one wiki. Uploads
+// exist because browser and phone transports (gRPC-Web) cannot stream
+// client→server bytes: a client writes fixed chunks until the digest
+// verifies.
+//
+// Lifecycle: BeginUpload -> WriteUpload (repeated) -> FinishUpload (seals).
+// Finishing does not bind the upload to a job; SubmitJob's UploadInput
+// names a sealed upload and takes durable ownership of the bytes, so the
+// upload's later expiry never affects an accepted job. A sealed upload
+// stays usable by other submission IDs until it expires or a conflict
+// resolution consumes it. A job input never consumes an upload; only a
+// conflict-body upload is consumed by its use.
+syntax = "proto3";
+
+package wiki.api.v1;
+
+import "google/protobuf/timestamp.proto";
+import "wiki/api/v1/common.proto";
+
+option swift_prefix = "WikiAPI";
+
+message BeginUploadRequest {
+  WikiId wiki_id = 1;
+  // Client-generated idempotency key. A repeat with the same
+  // upload_request_id and the same metadata returns the same unexpired
+  // upload; different metadata is REASON_INVALID_REQUEST. After the upload
+  // expires or is discarded, the same upload_request_id creates a new
+  // upload.
+  string upload_request_id = 2;
+  // At most 1024 UTF-8 bytes; the server truncates a longer value. The
+  // first accepted name is kept.
+  string display_name = 3;
+  // At most 1024 UTF-8 bytes. The server may refine it during conversion;
+  // it is not part of the input identity.
+  string media_type = 4;
+  // The exact total size the client will write.
+  uint64 total_bytes = 5;
+}
+
+message BeginUploadReply {
+  UploadId upload_id = 1;
+  // When this upload expires: an unsealed upload after upload_idle_expiry
+  // of no writes, a sealed upload finished_upload_ttl after sealing.
+  google.protobuf.Timestamp expires_at = 2;
+  // The bound WriteUpload data chunks must respect.
+  uint32 max_chunk_bytes = 3;
+}
+
+message WriteUploadRequest {
+  WikiId wiki_id = 1;
+  UploadId upload_id = 2;
+  uint64 offset = 3;
+  // At most max_chunk_bytes (REASON_TOO_LARGE above it).
+  bytes data = 4;
+}
+
+message WriteUploadReply {
+  // The server's committed prefix length after this write.
+  uint64 committed_offset = 1;
+  uint64 total_bytes = 2;
+  google.protobuf.Timestamp expires_at = 3;
+}
+
+message FinishUploadRequest {
+  WikiId wiki_id = 1;
+  UploadId upload_id = 2;
+  // The SHA-256 of the whole content, 32 bytes. The server verifies it
+  // against the stored bytes.
+  bytes sha256 = 3;
+}
+
+message FinishUploadReply {
+  UploadId upload_id = 1;
+  uint64 total_bytes = 2;
+  // The verified digest.
+  bytes sha256 = 3;
+  // When the sealed upload expires.
+  google.protobuf.Timestamp expires_at = 4;
+}

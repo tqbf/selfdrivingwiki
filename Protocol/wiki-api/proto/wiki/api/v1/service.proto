@@ -1,0 +1,85 @@
+// wiki.api.v1 — the application service surface: 19 operations.
+//
+// Transport:
+// - Native clients use gRPC over HTTP/2.
+// - Browser and phone clients use gRPC-Web. The server serves both
+//   framings: application/grpc-web+proto (binary) for unary calls, and
+//   application/grpc-web-text (base64) for unary calls and server
+//   streaming. Streaming over gRPC-Web always uses the text framing. No
+//   client or bidirectional streaming is used anywhere in the contract.
+// - Every encoded request and reply message is at most 4 MiB.
+// - Every failure the server generates for this contract is a non-OK
+//   status with exactly one ErrorDetail (see error.proto for the wire
+//   rules). A proxy or transport failure carries no detail.
+// - No write is retried automatically by the server or the client; replays
+//   happen only through the contract's explicit rules.
+//
+// Identity and authorization:
+// - Every request is authenticated at the transport boundary. TLS ends at
+//   an authenticated proxy; the server listens on loopback and admits a
+//   connection only when the proxy authenticates itself (shared
+//   credential or mutual TLS). The proxy strips every client-supplied
+//   identity header and sets its own; the server rejects a request that
+//   lacks the proxy's identity assertion. Header names are a deployment
+//   concern, not part of the contract.
+// - No request message carries caller identity; GetCapabilities echoes
+//   the resolved caller.
+// - Every request that names a resource also names its WikiId, and the
+//   server checks the resource belongs to that wiki and that the caller
+//   may access it. A resource of another wiki or caller is reported as
+//   not found.
+
+syntax = "proto3";
+
+package wiki.api.v1;
+
+import "wiki/api/v1/events.proto";
+import "wiki/api/v1/job.proto";
+import "wiki/api/v1/upload.proto";
+import "wiki/api/v1/wiki.proto";
+
+option swift_prefix = "WikiAPI";
+
+service WikiApi {
+  // First call for every client. Reject an unknown contract_version before
+  // any other call.
+  rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesReply);
+  // Every wiki the caller may access. Paged.
+  rpc ListWikis(ListWikisRequest) returns (ListWikisReply);
+
+  // Upload sessions: temporary staging for one input, offset writes, then
+  // a digest-verified seal.
+  rpc BeginUpload(BeginUploadRequest) returns (BeginUploadReply);
+  rpc WriteUpload(WriteUploadRequest) returns (WriteUploadReply);
+  rpc FinishUpload(FinishUploadRequest) returns (FinishUploadReply);
+
+  // Submissions: one idempotent entry point per intent, plus a read-only
+  // lookup for lost replies.
+  rpc SubmitJob(SubmitJobRequest) returns (SubmitJobReply);
+  rpc FindSubmission(FindSubmissionRequest) returns (FindSubmissionReply);
+
+  // Job operations: listing, status, cancel, retry, and the committed
+  // change set of a publication.
+  rpc ListJobs(ListJobsRequest) returns (ListJobsReply);
+  rpc GetJob(GetJobRequest) returns (GetJobReply);
+  rpc CancelJob(CancelJobRequest) returns (CancelJobReply);
+  rpc RetryJob(RetryJobRequest) returns (RetryJobReply);
+  rpc ListJobChanges(ListJobChangesRequest) returns (ListJobChangesReply);
+
+  // Merge-conflict resolution. Both are allowed only in
+  // JOB_STATE_AWAITING_INPUT, except that a matching recorded resolution
+  // replay returns the current job.
+  rpc ListJobConflicts(ListJobConflictsRequest) returns (ListJobConflictsReply);
+  rpc ResolveJobConflict(ResolveJobConflictRequest) returns (ResolveJobConflictReply);
+
+  // Server-streaming change hints. Optional in v1: advertised by the
+  // "job_watch" feature; a server without it fails with
+  // REASON_NOT_IMPLEMENTED, and polling works for every client.
+  rpc WatchJobs(WatchJobsRequest) returns (stream JobEvent);
+
+  // Reads.
+  rpc GetSource(GetSourceRequest) returns (GetSourceReply);
+  rpc GetPage(GetPageRequest) returns (GetPageReply);
+  rpc ListPages(ListPagesRequest) returns (ListPagesReply);
+  rpc ReadContent(ReadContentRequest) returns (ReadContentReply);
+}

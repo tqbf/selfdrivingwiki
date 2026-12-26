@@ -1,0 +1,39 @@
+// wiki.api.v1 — job change events. WatchJobs is a server stream of change
+// hints; polling works for every client, so the whole file is optional in
+// v1 and advertised by the `job_watch` feature.
+syntax = "proto3";
+
+package wiki.api.v1;
+
+import "wiki/api/v1/common.proto";
+
+option swift_prefix = "WikiAPI";
+
+// Position in a wiki's job event log. Epoch changes when the server drops
+// or rewrites the log (overflow, restart policy); a client that sees a new
+// epoch must resync from ListJobs. The same typed cursor is the
+// `snapshot_cursor` on ListJobsReply, which binds a listing to the log
+// position taken just before its first page.
+message JobEventCursor {
+  uint64 epoch = 1;
+  uint64 sequence = 2;
+}
+
+// WatchJobs input. An absent cursor starts at the end of the log; a
+// present cursor replays every event after it, once, in order, then
+// continues live.
+message WatchJobsRequest {
+  WikiId wiki_id = 1;
+  optional JobEventCursor resume_cursor = 2;
+}
+
+// One change hint. It names the job and the revision the server has on
+// record — it carries no state. The client calls GetJob for every hint
+// whose revision is above the one it already holds for that job. A missed
+// event never makes a job undiscoverable: ListJobs always sees every
+// retained job.
+message JobEvent {
+  JobEventCursor cursor = 1;
+  JobId job_id = 2;
+  uint64 revision = 3;
+}
