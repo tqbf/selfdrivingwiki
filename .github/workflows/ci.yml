@@ -196,6 +196,9 @@ jobs:
       - name: App-daemon proto checks (drift, lint, breaking, negative)
         timeout-minutes: 10
         run: make check-app-daemon-proto
+      - name: Wiki-api proto checks (drift, lint, breaking, controls)
+        timeout-minutes: 10
+        run: make check-wiki-api-proto
       - name: App-daemon interop peer (cargo build --locked)
         timeout-minutes: 20
         run: make app-daemon-interop
