@@ -289,8 +289,8 @@ cmd_tools() {
 
 require_tools() {
   # Every module requires all four tools: Buf drives lint + breaking for
-  # every module, and protoc-gen-grpc-swift-2 stays installed even though
-  # wiki-api codegen does not invoke it.
+  # every module, and both modules generate service stubs with
+  # protoc-gen-grpc-swift-2.
   for tool in protoc buf protoc-gen-swift protoc-gen-grpc-swift-2; do
     [ -x "$TOOLS_DIR/bin/$tool" ] || cmd_tools
   done
