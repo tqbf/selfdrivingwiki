@@ -660,6 +660,75 @@ public final class QueueStore: @unchecked Sendable {
             """)
         }
 
+        // v13: the per-job change log (single-application-api Phase 2). Every
+        // job state write appends one row in the SAME store transaction as the
+        // state update, so the log cannot disagree with the job. `sequence` is
+        // per-job, monotonic; `detail` is present only on a publication
+        // commit row (the committed targets as JSON). Nothing is backfilled:
+        // a job created before v13 starts its log at its next transition.
+        m.registerMigration("v13_job_changes") { db in
+            try db.execute(sql: """
+            CREATE TABLE IF NOT EXISTS job_changes (
+                job_id     TEXT NOT NULL,
+                sequence   INTEGER NOT NULL,
+                state      TEXT NOT NULL,
+                changed_at INTEGER NOT NULL,
+                detail     TEXT,
+                PRIMARY KEY (job_id, sequence)
+            ) WITHOUT ROWID;
+            """)
+        }
+
+        // v14: one job's recorded merge conflicts (contract § Conflict
+        // resolution). The three conflict texts are copied into the row at
+        // recording time so the ledger stays readable while the job is
+        // retained, even after the ingestion workspace behind it is cleaned
+        // up; the review token is recomputed from the stored fields at every
+        // read and resolution (the contract's recompute rule). `generation`
+        // increases each time the target re-enters conflict after a
+        // republish, so a recurring conflict with identical text still gets
+        // a new token. `target_page_id` is NULL for the wiki-index target.
+        m.registerMigration("v14_job_conflicts") { db in
+            try db.execute(sql: """
+            CREATE TABLE IF NOT EXISTS job_conflicts (
+                job_id         TEXT NOT NULL,
+                target_page_id TEXT,
+                generation     INTEGER NOT NULL,
+                title          TEXT,
+                base_text      TEXT,
+                current_text   TEXT,
+                proposed_text  TEXT NOT NULL,
+                revision       TEXT NOT NULL,
+                status         TEXT NOT NULL,
+                updated_at     INTEGER NOT NULL,
+                PRIMARY KEY (job_id, target_page_id, generation)
+            );
+            """)
+            try db.execute(sql: """
+            CREATE INDEX IF NOT EXISTS idx_job_conflicts_job_status
+                ON job_conflicts(job_id, status);
+            """)
+        }
+
+        // v15: two recorded-contract deviations closed in the served job
+        // operations. `jobs.retry_of` names the failed job a `RetryJob`
+        // created this row for (NULL for direct submissions), and
+        // `submission_receipts.command_digest` records the digest of the
+        // submitted command at acceptance, so a replay under the same key
+        // with a DIFFERENT command fails REASON_SUBMISSION_CONFLICT instead
+        // of silently returning the original job (a NULL digest is a legacy
+        // Phase 1 receipt: replay keeps returning its job).
+        m.registerMigration("v15_job_retry_and_receipt_digest") { db in
+            let jobColumns = Set(try db.columns(in: "jobs").map(\.name))
+            if !jobColumns.contains("retry_of") {
+                try db.execute(sql: "ALTER TABLE jobs ADD COLUMN retry_of TEXT;")
+            }
+            let receiptColumns = Set(try db.columns(in: "submission_receipts").map(\.name))
+            if !receiptColumns.contains("command_digest") {
+                try db.execute(sql: "ALTER TABLE submission_receipts ADD COLUMN command_digest TEXT;")
+            }
+        }
+
         return m
     }()
 
@@ -887,38 +956,92 @@ public final class QueueStore: @unchecked Sendable {
 
     /// Create the durable job row for one import item (state `QUEUED`) and
     /// return its id. Called inside the enqueue transaction so the item and
-    /// its job commit together.
+    /// its job commit together. `retryOf` names the failed job when this row
+    /// is created by `RetryJob` (contract § Retry: a retry is a NEW job).
     private static func insertJob(
-        _ db: Database, wikiID: WikiID, intent: JobIntent, now: Int64
+        _ db: Database, wikiID: WikiID, intent: JobIntent, now: Int64,
+        retryOf: JobID? = nil
     ) throws -> JobID {
         let jobID = JobID(rawValue: ULID.generate())
         try db.execute(
             sql: """
-            INSERT INTO jobs (id, wiki_id, state, intent, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?);
+            INSERT INTO jobs (id, wiki_id, state, intent, created_at, updated_at, retry_of)
+            VALUES (?, ?, ?, ?, ?, ?, ?);
             """,
             arguments: [
                 jobID.rawValue, wikiID.rawValue,
                 JobState.queued.rawValue, intent.rawValue, now, now,
+                retryOf?.rawValue,
             ])
         return jobID
     }
 
     /// Mirror a queue item's state transition onto the state of the job the
-    /// item is linked to (single-application-api Phase 1). A no-op for items
+    /// item is linked to (single-application-api Phase 1), appending one
+    /// change-log row in the same transaction (v13). A no-op for items
     /// without a job (a future non-import kind, or rows persisted before
-    /// v12): the subselect yields NULL and the UPDATE matches nothing. Phase
-    /// 2's job operations own the job-side transitions from there on; until
-    /// then the queue item is the execution truth and the job row follows it.
+    /// v12). Phase 2's contract transition table guards the write: a queue
+    /// lifecycle that cannot represent the job-owned states (`awaitingInput`,
+    /// `needsReview`, `cancelling`) must not overwrite them with a downgrade
+    /// the contract forbids — e.g. the conflict path records the job's
+    /// `AWAITING_INPUT` and the item then fails, but the job stays
+    /// `AWAITING_INPUT` because `AWAITING_INPUT → FAILED` is not a legal
+    /// transition (the job is the record of truth per D7).
+    ///
+    /// Returns the notification to dispatch AFTER the transaction commits,
+    /// or nil when nothing was written.
+    @discardableResult
     private static func mirrorJobState(
-        _ db: Database, itemID: QueueItem.ID, to state: QueueItemState, at now: Int64
-    ) throws {
+        _ db: Database, itemID: QueueItem.ID, to itemState: QueueItemState, at now: Int64
+    ) throws -> JobChangeNotification? {
+        let jobRow = try Row.fetchOne(
+            db,
+            sql: "SELECT id, wiki_id FROM jobs WHERE id = (SELECT job_id FROM queue_items WHERE id = ?);",
+            arguments: [itemID.rawValue])
+        guard let jobRow else { return nil }
+        return try applyJobTransition(
+            db, jobID: JobID(rawValue: jobRow["id"] as String),
+            to: JobState(itemState), at: now)
+    }
+
+    /// The single write path for a job state change, inside the caller's
+    /// transaction: apply the contract's transition table, update the row,
+    /// and append one `job_changes` row with the next per-job sequence — the
+    /// log cannot disagree with the job because both writes commit together.
+    /// Returns nil (writing nothing) when `to` is not a legal transition
+    /// from the row's current state; a job-side caller that REQUIRES the
+    /// transition uses ``setJobState(_:to:)`` which throws instead.
+    @discardableResult
+    private static func applyJobTransition(
+        _ db: Database, jobID: JobID, to target: JobState, at now: Int64,
+        detail: String? = nil
+    ) throws -> JobChangeNotification? {
+        guard let row = try Row.fetchOne(
+            db,
+            sql: "SELECT wiki_id, state FROM jobs WHERE id = ?;",
+            arguments: [jobID.rawValue]) else {
+            return nil
+        }
+        let current = JobState(rawValue: row["state"] as String) ?? .queued
+        guard current.canTransition(to: target) else { return nil }
+        try db.execute(
+            sql: "UPDATE jobs SET state = ?, updated_at = ? WHERE id = ?;",
+            arguments: [target.rawValue, now, jobID.rawValue])
+        let sequence = try Int.fetchOne(
+            db,
+            sql: "SELECT COALESCE(MAX(sequence), 0) + 1 FROM job_changes WHERE job_id = ?;",
+            arguments: [jobID.rawValue]) ?? 1
         try db.execute(
             sql: """
-            UPDATE jobs SET state = ?, updated_at = ?
-            WHERE id = (SELECT job_id FROM queue_items WHERE id = ?);
+            INSERT INTO job_changes (job_id, sequence, state, changed_at, detail)
+            VALUES (?, ?, ?, ?, ?);
             """,
-            arguments: [JobState(state).rawValue, now, itemID.rawValue])
+            arguments: [jobID.rawValue, sequence, target.rawValue, now, detail])
+        return JobChangeNotification(
+            jobID: jobID,
+            wikiID: WikiID(rawValue: row["wiki_id"] as String),
+            state: target,
+            changedAt: now)
     }
 
     // MARK: - Public API: Enqueue
@@ -1172,14 +1295,16 @@ public final class QueueStore: @unchecked Sendable {
             throw QueueStoreError.sqlite(code: -1, message: "Unknown job state: \(stateRaw)")
         }
         let intent = (row["intent"] as String?).flatMap(JobIntent.init(rawValue:))
+        let retryOf = (row["retry_of"] as String?).map(JobID.init(rawValue:))
         let createdAt: Int64 = row["created_at"]
         let updatedAt: Int64 = row["updated_at"]
         return JobRecord(
-            id: id, wikiID: wikiID, state: state, intent: intent,
+            id: id, wikiID: wikiID, state: state, intent: intent, retryOf: retryOf,
             createdAt: createdAt, updatedAt: updatedAt)
     }
 
-    private static let jobSelectColumns = "id, wiki_id, state, intent, created_at, updated_at"
+    private static let jobSelectColumns =
+        "id, wiki_id, state, intent, retry_of, created_at, updated_at"
 
     /// Read one job by id, or `nil` when no row matches.
     public func job(for id: JobID) throws -> JobRecord? {
@@ -1266,16 +1391,20 @@ public final class QueueStore: @unchecked Sendable {
             wikiID: WikiID(rawValue: row["wiki_id"] as String? ?? ""),
             submissionID: SubmissionID(rawValue: row["submission_id"] as String? ?? ""),
             jobID: JobID(rawValue: row["job_id"] as String? ?? ""),
+            commandDigest: row["command_digest"],
             createdAt: row["created_at"])
     }
 
     /// Record the idempotency receipt of one submission acceptance, keyed by
-    /// caller, wiki, and submission id (the `SubmitJob` key). A duplicate key
-    /// is a replay: the FIRST receipt is returned unchanged and no second row
-    /// is created, so a lost reply recovers the original job.
+    /// caller, wiki, and submission id (the `SubmitJob` key), together with
+    /// the digest of the recorded command. A duplicate key is a replay: the
+    /// FIRST receipt is returned unchanged and no second row is created, so
+    /// a lost reply recovers the original job; the stored digest is what a
+    /// replay with a DIFFERENT command is detected against.
     @discardableResult
     public func recordSubmissionReceipt(
-        callerID: CallerID, wikiID: WikiID, submissionID: SubmissionID, jobID: JobID
+        callerID: CallerID, wikiID: WikiID, submissionID: SubmissionID, jobID: JobID,
+        commandDigest: String? = nil
     ) throws -> SubmissionReceipt {
         try Self.wrap {
             let queue = try self.queue()
@@ -1283,18 +1412,18 @@ public final class QueueStore: @unchecked Sendable {
                 try db.execute(
                     sql: """
                     INSERT INTO submission_receipts
-                        (caller_id, wiki_id, submission_id, job_id, created_at)
-                    VALUES (?, ?, ?, ?, ?)
+                        (caller_id, wiki_id, submission_id, job_id, command_digest, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(caller_id, wiki_id, submission_id) DO NOTHING;
                     """,
                     arguments: [
                         callerID.rawValue, wikiID.rawValue, submissionID.rawValue,
-                        jobID.rawValue, Self.nowMillis(),
+                        jobID.rawValue, commandDigest, Self.nowMillis(),
                     ])
                 guard let row = try Row.fetchOne(
                     db,
                     sql: """
-                    SELECT caller_id, wiki_id, submission_id, job_id, created_at
+                    SELECT caller_id, wiki_id, submission_id, job_id, command_digest, created_at
                     FROM submission_receipts
                     WHERE caller_id = ? AND wiki_id = ? AND submission_id = ?;
                     """,
@@ -1319,7 +1448,7 @@ public final class QueueStore: @unchecked Sendable {
                 let row = try Row.fetchOne(
                     db,
                     sql: """
-                    SELECT caller_id, wiki_id, submission_id, job_id, created_at
+                    SELECT caller_id, wiki_id, submission_id, job_id, command_digest, created_at
                     FROM submission_receipts
                     WHERE caller_id = ? AND wiki_id = ? AND submission_id = ?;
                     """,
@@ -1342,7 +1471,7 @@ public final class QueueStore: @unchecked Sendable {
                 let row = try Row.fetchOne(
                     db,
                     sql: """
-                    SELECT caller_id, wiki_id, submission_id, job_id, created_at
+                    SELECT caller_id, wiki_id, submission_id, job_id, command_digest, created_at
                     FROM submission_receipts
                     WHERE job_id = ?
                     ORDER BY created_at ASC;
@@ -1483,6 +1612,321 @@ public final class QueueStore: @unchecked Sendable {
         }
     }
 
+    // MARK: - Public API: Job-side state writes (Phase 2)
+
+    /// A job-side state transition (contract § Transitions) — the writes the
+    /// job operations themselves own: into `AWAITING_INPUT`, the requeue
+    /// after the last resolution, and the terminal states a resolution or a
+    /// cancel from a non-queue state drives. Throws `.invalidStateTransition`
+    /// when the transition is illegal — unlike the queue mirror, which
+    /// silently skips an illegal transition, a job-side caller that requires
+    /// the transition must fail loudly. Appends the change-log row in the
+    /// same write and dispatches the post-commit notification.
+    @discardableResult
+    public func setJobState(_ id: JobID, to target: JobState) throws -> JobRecord {
+        var change: JobChangeNotification?
+        let record: JobRecord? = try Self.wrap {
+            let queue = try self.queue()
+            let result = try queue.write({ (db: Database) -> JobRecord? in
+                guard let row = try Row.fetchOne(
+                    db, sql: "SELECT state FROM jobs WHERE id = ?;",
+                    arguments: [id.rawValue]) else {
+                    return nil
+                }
+                let current = JobState(rawValue: row["state"] as String) ?? .queued
+                guard current.canTransition(to: target) else {
+                    throw QueueStoreError.sqlite(
+                        code: -1,
+                        message: "Invalid job state transition: \(current.rawValue) → \(target.rawValue)")
+                }
+                guard let notification = try Self.applyJobTransition(
+                    db, jobID: id, to: target, at: Self.nowMillis()) else {
+                    return nil
+                }
+                change = notification
+                let updated = try Row.fetchOne(
+                    db, sql: "SELECT \(Self.jobSelectColumns) FROM jobs WHERE id = ?;",
+                    arguments: [id.rawValue])
+                return try updated.map { try Self.readJob(from: $0) }
+            })
+            return result
+        }
+        notifyJobChange(change)
+        guard let record else {
+            throw QueueStoreError.sqlite(code: -1, message: "job \(id.rawValue) vanished during its state write")
+        }
+        return record
+    }
+
+    /// The full change log of one job, sequence ascending — the durable form
+    /// of `ListJobChanges`' source. Every state write appended its row in the
+    /// same transaction, so the log always agrees with the job row.
+    public func jobChanges(jobID: JobID) throws -> [JobChangeRecord] {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.read { db in
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                    SELECT job_id, sequence, state, changed_at, detail
+                    FROM job_changes
+                    WHERE job_id = ?
+                    ORDER BY sequence ASC;
+                    """,
+                    arguments: [jobID.rawValue])
+                return rows.map {
+                    JobChangeRecord(
+                        jobID: JobID(rawValue: $0["job_id"] as String? ?? ""),
+                        sequence: $0["sequence"],
+                        state: JobState(rawValue: $0["state"] as String? ?? "") ?? .queued,
+                        changedAt: $0["changed_at"],
+                        detail: $0["detail"])
+                }
+            }
+        }
+    }
+
+    /// Record what one publication committed (contract § Publication): one
+    /// change-log row whose `detail` JSON names the committed targets. The
+    /// whole page set commits or none, so the recording happens after the
+    /// publication's own transaction commits; the row lands atomically with
+    /// its own log write. A `KeepCurrent`-resolved target commits no version
+    /// and must not appear in `changes`.
+    public func recordJobPublication(
+        jobID: JobID, changes: [JobPublicationTarget]
+    ) throws {
+        guard !changes.isEmpty else { return }
+        let encoder = JSONEncoder()
+        let detail: String
+        do {
+            detail = String(decoding: try encoder.encode(JobPublicationDetail(changes: changes)), as: UTF8.self)
+        } catch {
+            throw QueueStoreError.sqlite(code: -1, message: "publication detail encoding failed: \(error)")
+        }
+        var change: JobChangeNotification?
+        try Self.wrap {
+            let queue = try self.queue()
+            change = try queue.write { db in
+                // The publication commit names the SUCCEEDED state it belongs
+                // to; the job row's own transition to SUCCEEDED is the
+                // queue-completion mirror's write. If the transition table
+                // rejects that mirror (an already-terminal job), the
+                // publication row still records what committed.
+                try Self.applyJobTransition(
+                    db, jobID: jobID, to: .succeeded, at: Self.nowMillis(),
+                    detail: detail)
+            }
+        }
+        notifyJobChange(change)
+    }
+
+    // MARK: - Public API: Job conflicts (Phase 2)
+
+    /// One conflict instance to record, in the caller's vocabulary.
+    public struct JobConflictInput: Sendable {
+        public let targetPageID: PageID?
+        public let title: String?
+        public let baseText: String?
+        public let currentText: String?
+        public let proposedText: String
+
+        public init(
+            targetPageID: PageID?, title: String?, baseText: String?,
+            currentText: String?, proposedText: String
+        ) {
+            self.targetPageID = targetPageID
+            self.title = title
+            self.baseText = baseText
+            self.currentText = currentText
+            self.proposedText = proposedText
+        }
+    }
+
+    /// Record one job's unresolved merge conflicts (contract § Conflict
+    /// resolution). Per target: every earlier UNRESOLVED row becomes
+    /// `superseded`, and the new instance takes the next per-target
+    /// `generation` — the generation rides the review token, so a conflict
+    /// that recurs with identical text still gets a new token and an old
+    /// receipt never resolves the new instance. Returns the recorded rows.
+    @discardableResult
+    public func recordJobConflicts(
+        jobID: JobID, conflicts: [JobConflictInput]
+    ) throws -> [JobConflictRecord] {
+        guard !conflicts.isEmpty else { return [] }
+        let now = Self.nowMillis()
+        return try Self.wrap {
+            let queue = try self.queue()
+            return try queue.write { db in
+                var recorded: [JobConflictRecord] = []
+                for conflict in conflicts {
+                    // Supersede the target's earlier unresolved instances.
+                    try db.execute(
+                        sql: """
+                        UPDATE job_conflicts SET status = ?, updated_at = ?
+                        WHERE job_id = ? AND target_page_id IS ?
+                          AND status = ?;
+                        """,
+                        arguments: [
+                            JobConflictRecord.Status.superseded.rawValue, now,
+                            jobID.rawValue, conflict.targetPageID?.rawValue,
+                            JobConflictRecord.Status.unresolved.rawValue,
+                        ])
+                    let generation = try Int.fetchOne(
+                        db,
+                        sql: """
+                        SELECT COALESCE(MAX(generation), 0) + 1 FROM job_conflicts
+                        WHERE job_id = ? AND target_page_id IS ?;
+                        """,
+                        arguments: [jobID.rawValue, conflict.targetPageID?.rawValue]) ?? 1
+                    let token = JobConflictToken.compute(
+                        jobID: jobID, targetPageID: conflict.targetPageID,
+                        generation: generation, base: conflict.baseText,
+                        current: conflict.currentText, proposed: conflict.proposedText)
+                    try db.execute(
+                        sql: """
+                        INSERT INTO job_conflicts
+                            (job_id, target_page_id, generation, title,
+                             base_text, current_text, proposed_text, revision,
+                             status, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        """,
+                        arguments: [
+                            jobID.rawValue, conflict.targetPageID?.rawValue,
+                            generation, conflict.title, conflict.baseText,
+                            conflict.currentText, conflict.proposedText, token,
+                            JobConflictRecord.Status.unresolved.rawValue, now,
+                        ])
+                    recorded.append(JobConflictRecord(
+                        jobID: jobID,
+                        targetPageID: conflict.targetPageID,
+                        generation: generation,
+                        title: conflict.title,
+                        baseText: conflict.baseText,
+                        currentText: conflict.currentText,
+                        proposedText: conflict.proposedText,
+                        revision: token,
+                        status: .unresolved,
+                        updatedAt: now))
+                }
+                return recorded
+            }
+        }
+    }
+
+    /// The conflicts of one job, optionally filtered by status. Order:
+    /// pages by page id ascending (NULL index target last), then generation.
+    public func jobConflicts(
+        jobID: JobID, status: JobConflictRecord.Status? = nil
+    ) throws -> [JobConflictRecord] {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.read { db in
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                    SELECT job_id, target_page_id, generation, title, base_text,
+                           current_text, proposed_text, revision, status, updated_at
+                    FROM job_conflicts
+                    WHERE job_id = ? AND (? IS NULL OR status = ?)
+                    ORDER BY (target_page_id IS NULL) ASC, target_page_id ASC, generation ASC;
+                    """,
+                    arguments: [
+                        jobID.rawValue,
+                        status?.rawValue, status?.rawValue,
+                    ])
+                return rows.map { Self.readJobConflict(from: $0) }
+            }
+        }
+    }
+
+    /// One conflict instance by (job, target) at its current generation, or
+    /// nil when the target has no unresolved conflict. The resolve path
+    /// recomputes the token from the returned row.
+    public func unresolvedJobConflict(
+        jobID: JobID, targetPageID: PageID?
+    ) throws -> JobConflictRecord? {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.read { db in
+                let row = try Row.fetchOne(
+                    db,
+                    sql: """
+                    SELECT job_id, target_page_id, generation, title, base_text,
+                           current_text, proposed_text, revision, status, updated_at
+                    FROM job_conflicts
+                    WHERE job_id = ? AND target_page_id IS ? AND status = ?
+                    ORDER BY generation DESC LIMIT 1;
+                    """,
+                    arguments: [
+                        jobID.rawValue, targetPageID?.rawValue,
+                        JobConflictRecord.Status.unresolved.rawValue,
+                    ])
+                return row.map { Self.readJobConflict(from: $0) }
+            }
+        }
+    }
+
+    /// Mark one target's unresolved conflict instances `resolved` (the
+    /// resolution commit). Returns the number of rows changed.
+    @discardableResult
+    public func resolveJobConflicts(
+        jobID: JobID, targetPageID: PageID?
+    ) throws -> Int {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.write { db in
+                try db.execute(
+                    sql: """
+                    UPDATE job_conflicts SET status = ?, updated_at = ?
+                    WHERE job_id = ? AND target_page_id IS ? AND status = ?;
+                    """,
+                    arguments: [
+                        JobConflictRecord.Status.resolved.rawValue, Self.nowMillis(),
+                        jobID.rawValue, targetPageID?.rawValue,
+                        JobConflictRecord.Status.unresolved.rawValue,
+                    ])
+                return Int(db.changesCount)
+            }
+        }
+    }
+
+    /// Mark ALL of one job's unresolved conflicts `superseded` — the cancel
+    /// from `AWAITING_INPUT` path (the contract discards the proposals;
+    /// nothing further publishes for the job).
+    @discardableResult
+    public func supersedeJobConflicts(jobID: JobID) throws -> Int {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.write { db in
+                try db.execute(
+                    sql: """
+                    UPDATE job_conflicts SET status = ?, updated_at = ?
+                    WHERE job_id = ? AND status = ?;
+                    """,
+                    arguments: [
+                        JobConflictRecord.Status.superseded.rawValue, Self.nowMillis(),
+                        jobID.rawValue, JobConflictRecord.Status.unresolved.rawValue,
+                    ])
+                return Int(db.changesCount)
+            }
+        }
+    }
+
+    private static func readJobConflict(from row: Row) -> JobConflictRecord {
+        JobConflictRecord(
+            jobID: JobID(rawValue: row["job_id"] as String? ?? ""),
+            targetPageID: (row["target_page_id"] as String?).map { PageID(rawValue: $0) },
+            generation: row["generation"] ?? 0,
+            title: row["title"],
+            baseText: row["base_text"],
+            currentText: row["current_text"],
+            proposedText: row["proposed_text"] as String? ?? "",
+            revision: row["revision"] as String? ?? "",
+            status: JobConflictRecord.Status(rawValue: row["status"] as String? ?? "")
+                ?? .unresolved,
+            updatedAt: row["updated_at"] ?? 0)
+    }
+
     // MARK: - Public API: State transitions
 
     /// Transition an item from `.queued` → `.running`, recording the provider
@@ -1492,6 +1936,7 @@ public final class QueueStore: @unchecked Sendable {
     /// `.invalidStateTransition`, changing nothing.
     public func markRunning(id: QueueItem.ID, providerID: ProviderID) throws {
         let now = Self.nowMillis()
+        var change: JobChangeNotification?
 
         try Self.wrap {
             let queue = try self.queue()
@@ -1509,15 +1954,17 @@ public final class QueueStore: @unchecked Sendable {
                     try Self.casTransitionFailure(
                         db, id: id, allowedFrom: [.queued], to: .running)
                 }
-                try Self.mirrorJobState(db, itemID: id, to: .running, at: now)
+                change = try Self.mirrorJobState(db, itemID: id, to: .running, at: now)
             }
         }
+        notifyJobChange(change)
     }
 
     /// Transition an item from `.running` → `.completed`, recording the finish
     /// time. Compare-and-set: the guard lives in the statement.
     public func markCompleted(id: QueueItem.ID) throws {
         let now = Self.nowMillis()
+        var change: JobChangeNotification?
 
         try Self.wrap {
             let queue = try self.queue()
@@ -1533,9 +1980,10 @@ public final class QueueStore: @unchecked Sendable {
                     try Self.casTransitionFailure(
                         db, id: id, allowedFrom: [.running], to: .completed)
                 }
-                try Self.mirrorJobState(db, itemID: id, to: .completed, at: now)
+                change = try Self.mirrorJobState(db, itemID: id, to: .completed, at: now)
             }
         }
+        notifyJobChange(change)
     }
 
     /// Transition an item from `.running` → `.failed`, recording the finish
@@ -1543,6 +1991,7 @@ public final class QueueStore: @unchecked Sendable {
     /// statement.
     public func markFailed(id: QueueItem.ID, error: String) throws {
         let now = Self.nowMillis()
+        var change: JobChangeNotification?
 
         try Self.wrap {
             let queue = try self.queue()
@@ -1558,9 +2007,10 @@ public final class QueueStore: @unchecked Sendable {
                     try Self.casTransitionFailure(
                         db, id: id, allowedFrom: [.running], to: .failed)
                 }
-                try Self.mirrorJobState(db, itemID: id, to: .failed, at: now)
+                change = try Self.mirrorJobState(db, itemID: id, to: .failed, at: now)
             }
         }
+        notifyJobChange(change)
     }
 
     /// Transition an item from `.queued` or `.running` → `.cancelled`,
@@ -1568,6 +2018,7 @@ public final class QueueStore: @unchecked Sendable {
     /// Compare-and-set: the guard lives in the statement.
     public func markCancelled(id: QueueItem.ID) throws {
         let now = Self.nowMillis()
+        var change: JobChangeNotification?
 
         try Self.wrap {
             let queue = try self.queue()
@@ -1583,9 +2034,10 @@ public final class QueueStore: @unchecked Sendable {
                     try Self.casTransitionFailure(
                         db, id: id, allowedFrom: [.queued, .running], to: .cancelled)
                 }
-                try Self.mirrorJobState(db, itemID: id, to: .cancelled, at: now)
+                change = try Self.mirrorJobState(db, itemID: id, to: .cancelled, at: now)
             }
         }
+        notifyJobChange(change)
     }
 
     /// Transition an item from `.running` → `.queued` (the halt / cancel path).
@@ -1593,6 +2045,7 @@ public final class QueueStore: @unchecked Sendable {
     /// item retains its position. Compare-and-set: the guard lives in the
     /// statement.
     public func requeue(id: QueueItem.ID) throws {
+        var change: JobChangeNotification?
         try Self.wrap {
             let queue = try self.queue()
             try queue.write { db in
@@ -1610,9 +2063,11 @@ public final class QueueStore: @unchecked Sendable {
                 // The halt path requeues a running item; the job mirrors back
                 // to QUEUED so the ledger matches the item's live state
                 // (Phase 1 mirroring — the queue item is the execution truth).
-                try Self.mirrorJobState(db, itemID: id, to: .queued, at: Self.nowMillis())
+                change = try Self.mirrorJobState(
+                    db, itemID: id, to: .queued, at: Self.nowMillis())
             }
         }
+        notifyJobChange(change)
     }
 
     /// Retry a `.failed` or `.cancelled` item: transition to `.queued`,
@@ -1626,6 +2081,7 @@ public final class QueueStore: @unchecked Sendable {
     /// transition (the prior behavior) dead-ended the button — the UI's
     /// affordance must match the store's allowed transitions.
     public func retryItem(id: QueueItem.ID) throws {
+        var change: JobChangeNotification?
         try Self.wrap {
             let queue = try self.queue()
             try queue.write { db in
@@ -1643,7 +2099,8 @@ public final class QueueStore: @unchecked Sendable {
                 // Phase 1 mirroring: a queue-level retry re-queues the same
                 // item, so its job mirrors back to QUEUED. Proper RetryJob
                 // semantics (a new job) arrive with Phase 2.
-                try Self.mirrorJobState(db, itemID: id, to: .queued, at: Self.nowMillis())
+                change = try Self.mirrorJobState(
+                    db, itemID: id, to: .queued, at: Self.nowMillis())
 
                 let kind = try Self.fetchQueueKind(db, id: id)
                 let newOrderingKey = try Self.nextOrderingKey(db, for: kind)
@@ -1662,6 +2119,22 @@ public final class QueueStore: @unchecked Sendable {
                     arguments: [id.rawValue])
             }
         }
+        notifyJobChange(change)
+    }
+
+    // MARK: - Job change notifications (WatchJobs feed)
+
+    /// The post-commit observer of job state writes, consumed by the
+    /// daemon's job event hub to feed `WatchJobs` streams. Called strictly
+    /// AFTER the transaction that wrote the state committed — never inside
+    /// it — so a slow consumer cannot hold the store's write lock. Optional:
+    /// a store without an observer (the app's queue host, tests) just never
+    /// notifies.
+    public var jobChangeObserver: (@Sendable (JobChangeNotification) -> Void)?
+
+    private func notifyJobChange(_ change: JobChangeNotification?) {
+        guard let change else { return }
+        jobChangeObserver?(change)
     }
 
     // MARK: - Public API: Admission status
