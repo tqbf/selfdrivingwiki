@@ -344,6 +344,18 @@ private final class ControllerBridgeChatCommands: ChatDaemonCommands, @unchecked
         try await controller.submit(request)
     }
 
+    func startChat(_ request: ChatStartRequest) async throws -> ChatID {
+        throw BridgeError.unsupported("startChat")
+    }
+
+    func continueChat(_ request: ChatContinueRequest) async throws {
+        throw BridgeError.unsupported("continueChat")
+    }
+
+    func sendChatMessage(wikiID: WikiID, chatID: ChatID, message: String) async throws {
+        throw BridgeError.unsupported("sendChatMessage")
+    }
+
     func stopChat(wikiID: WikiID, chatID: ChatID) async throws {
         await controller.cancel(turnID: nil)
     }

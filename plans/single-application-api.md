@@ -96,10 +96,21 @@ run the same authorization code and the same tests.
 - **Queue and chat reconciliation happened in Phase 0.** The call-site
   check found queue commands on gRPC in production
   (`GRPCQueueCommandClient`, #1498) and the queue and chat event streams
-  on the XPC workload client. `RelinquishQueue` and six chat RPCs have
-  XPC workload wrappers and no production gRPC call site.
-  `OpenStore`, `CloseStore`, `GetStoreChangeToken`, and `ResolveWiki`
-  have no client wrapper.
+  on the XPC workload client. Phase 3 moved `StartChat`, `ContinueChat`,
+  and `SendChatMessage` onto the coordinator's gRPC session. The daemon
+  answers a gRPC `StartChat` request that carries a thinking override
+  with a typed capability mismatch and creates no chat, because the
+  handler rejects non-empty `thinking_options` by design (#1496), where
+  the legacy XPC route accepted the override; no app-side call site
+  constructs `ChatStartRequest` today, so no production path reaches
+  this divergence. `GetChatDiagnostics`, `ResetChatDiagnostics`, and
+  `ResolveChatPermission` keep XPC workload wrappers because the daemon
+  answers them over gRPC with typed capability-mismatch failures
+  (#1496): the schema messages cannot carry the export-reference
+  binding or the pending-permission request ID. Chat events still ride
+  the XPC workload client stream. `RelinquishQueue` has an XPC workload
+  wrapper and no production gRPC call site. `OpenStore`, `CloseStore`,
+  `GetStoreChangeToken`, and `ResolveWiki` have no client wrapper.
 - **The coverage test classifies by the reconciled status and enforces the
   tag gate.** `AppDaemonProtoCoverageTests` carries the production and
   schema-only sets from the call-site reconciliation. It fails on an

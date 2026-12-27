@@ -60,8 +60,10 @@ struct AppDaemonProtoCoverageTests {
     /// session. Reconciled against the call sites in Phase 0 of
     /// `plans/single-application-api.md`: the first slice (#1487), the
     /// registry, store, page, search, payload, and queue-command families
-    /// (#1490, #1498, #1502, #1504, #1505, #1508, #1509), and the chat
-    /// command RPCs the app coordinator wires to gRPC (#1498).
+    /// (#1490, #1498, #1502, #1504, #1505, #1508, #1509), the chat
+    /// command RPCs the app coordinator wires to gRPC (#1498), and the
+    /// Phase 3 chat move that routed `StartChat`, `ContinueChat`, and
+    /// `SendChatMessage` through the coordinator's gRPC session.
     static let productionRPCs: Set<String> = [
         "AdmitSession", "GetCapabilities", "ListWikis", "SubscribeEvents",
         "CreateWiki", "DeleteWiki", "RenameWiki",
@@ -75,17 +77,24 @@ struct AppDaemonProtoCoverageTests {
         "HasActiveWork", "LoadQueueTranscript", "LoadQueueActivitySnapshots",
         "LoadQueueReport", "LoadQueueReportSummaries", "GetQueueOwnershipStatus",
         "SubmitChatTurn", "StopChat", "GetChatSessionState", "SetChatConfigOption",
+        "StartChat", "ContinueChat", "SendChatMessage",
     ]
 
     /// Schema-only RPCs: schema, generated bindings, and provider slots
     /// exist, but production has no gRPC call site. `OpenStore`,
     /// `CloseStore`, `GetStoreChangeToken`, and `ResolveWiki` have no
-    /// client wrapper. `RelinquishQueue` and the six remaining chat RPCs
-    /// have XPC workload wrappers and no production gRPC call site.
+    /// client wrapper. `RelinquishQueue` has an XPC workload wrapper and
+    /// no production gRPC call site. `GetChatDiagnostics`,
+    /// `ResetChatDiagnostics`, and `ResolveChatPermission` keep their XPC
+    /// workload wrappers: the daemon answers them over gRPC with typed
+    /// capability-mismatch failures (#1496) because the schema messages
+    /// cannot carry the engine requirements — the export-reference binding
+    /// for diagnostics, and the pending-permission request ID for
+    /// permission resolution — and routing them through gRPC would break
+    /// permission approval and diagnostics exports.
     static let schemaOnlyRPCs: Set<String> = [
         "OpenStore", "CloseStore", "GetStoreChangeToken", "ResolveWiki",
         "RelinquishQueue",
-        "StartChat", "ContinueChat", "SendChatMessage",
         "GetChatDiagnostics", "ResetChatDiagnostics", "ResolveChatPermission",
     ]
 
