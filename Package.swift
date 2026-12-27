@@ -824,6 +824,9 @@ let package = Package(
                                    condition: .when(platforms: [.macOS])),
                            .target(name: "WikiDaemonGRPCContract",
                                    condition: .when(platforms: [.macOS])),
+                           // The typed ids (PageID/SourceID/WikiID) the
+                           // wiki.api.v1 session-client suites assert on.
+                           "WikiFSTypes",
                            // The wiki.api.v1 application protocol's
                            // descriptor-level contract suites
                            // (plans/application-protocol-v1.md). The
