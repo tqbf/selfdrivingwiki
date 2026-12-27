@@ -32,6 +32,10 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
 
     let store: DaemonSessionStore
     let hub: DaemonRegistryEventHub
+    /// The WatchJobs hub the WikiApi provider serves (nil when the job
+    /// ledger failed to open). Shared by both listeners — the socket and the
+    /// application-server mount feed the SAME job writes.
+    let jobEventHub: WikiApiJobEventHub?
     private let provider: AppDaemonServiceProvider
     private let listener: DaemonGRPCListener
     private let lock = NSLock()
@@ -53,7 +57,8 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         containerDirectory: URL,
         listWikisHandler: @escaping @Sendable () async throws -> AppDaemonListWikisReply,
         registryMutations: AppDaemonServiceProvider.Handlers? = nil,
-        wikiAPISourceReads: ((inout WikiApiServiceProvider.Reads) -> Void)? = nil
+        wikiAPISourceReads: ((inout WikiApiServiceProvider.Reads) -> Void)? = nil,
+        wikiAPIStoreResolver: (@Sendable (WikiID) -> GRDBWikiStore?)? = nil
     ) throws {
         let store = DaemonSessionStore()
         let hub = DaemonRegistryEventHub()
@@ -72,10 +77,16 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
                 "wikid: the WikiApi job ledger store failed to open: \(error)")
             queueStore = nil
         }
+        // The WatchJobs hub: served (and `job_watch` advertised) exactly
+        // when the job ledger opened and a store resolver is wired — the
+        // queue engine's committed state writes feed it through the store's
+        // post-commit observer.
+        let jobEventHub: WikiApiJobEventHub? = queueStore == nil ? nil : WikiApiJobEventHub()
         let providers = Self.makeProviders(
             store: store, hub: hub, listWikisHandler: listWikisHandler,
             registryMutations: registryMutations, wikiAPISourceReads: wikiAPISourceReads,
-            queueStore: queueStore)
+            queueStore: queueStore, storeResolver: wikiAPIStoreResolver,
+            eventHub: jobEventHub)
         let listener = try DaemonGRPCListener(
             containerDirectory: containerDirectory,
             provider: providers.appDaemon,
@@ -89,6 +100,7 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
             })
         self.store = store
         self.hub = hub
+        self.jobEventHub = jobEventHub
         self.provider = providers.appDaemon
         self.wikiAPIProvider = providers.wikiAPI
         self.listener = listener
@@ -113,7 +125,9 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         listWikisHandler: @escaping @Sendable () async throws -> AppDaemonListWikisReply,
         registryMutations: AppDaemonServiceProvider.Handlers?,
         wikiAPISourceReads: ((inout WikiApiServiceProvider.Reads) -> Void)?,
-        queueStore: QueueStore? = nil
+        queueStore: QueueStore? = nil,
+        storeResolver: (@Sendable (WikiID) -> GRDBWikiStore?)? = nil,
+        eventHub: WikiApiJobEventHub? = nil
     ) -> (appDaemon: AppDaemonServiceProvider, wikiAPI: WikiApiServiceProvider) {
         var handlers = registryMutations ?? AppDaemonServiceProvider.Handlers(listWikis: listWikisHandler)
         handlers.listWikis = listWikisHandler
@@ -123,7 +137,8 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         let wikiAPI = makeWikiAPIProvider(
             store: store, listWikisHandler: listWikisHandler,
             handlers: handlers, sourceReads: wikiAPISourceReads,
-            queueStore: queueStore)
+            queueStore: queueStore, storeResolver: storeResolver,
+            eventHub: eventHub)
         return (appDaemon, wikiAPI)
     }
 
@@ -166,7 +181,15 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         handlers: AppDaemonServiceProvider.Handlers,
         sourceReads: ((inout WikiApiServiceProvider.Reads) -> Void)?,
         queueStore: QueueStore? = nil,
-        authentication: MountAuthentication = .socketSession
+        authentication: MountAuthentication = .socketSession,
+        // The per-wiki store resolver and the job event hub: present, the
+        // mount serves the conflict operations (through the SAME
+        // GRDBWikiStore workspace paths `wikictl workspace resolve` drives)
+        // and the WatchJobs stream with the job_watch capability. Both
+        // listeners (socket and trusted-proxy) pass the same shapes — the
+        // caller context, not the transport, is what differs.
+        storeResolver: (@Sendable (WikiID) -> GRDBWikiStore?)? = nil,
+        eventHub: WikiApiJobEventHub? = nil
     ) -> WikiApiServiceProvider {
         var reads = WikiApiServiceProvider.Reads(
             listWikis: { _ in try await listWikisHandler() },
@@ -191,9 +214,11 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         let uploadSessions = WikiApiUploadSessions()
         let jobs: WikiApiServiceProvider.Jobs
         if let queueStore {
+            let engine = WikiApiJobOperations.productionEngine(
+                handlers: handlers, storeResolver: storeResolver)
             jobs = WikiApiJobOperations.jobs(
                 queueStore: queueStore, uploadSessions: uploadSessions,
-                engine: WikiApiJobOperations.productionEngine(handlers: handlers))
+                engine: engine, eventHub: eventHub)
         } else {
             jobs = .unwired("Jobs")
         }

@@ -29,13 +29,14 @@ extension WikiApiServiceProvider {
     /// One job as the ledger records it. `state` and `intent` carry the
     /// raw `JobState`/`JobIntent` values of the Phase 1 ledger; the provider
     /// maps them onto the wire enums. `submissionID` is present when a
-    /// submission receipt names this job.
+    /// submission receipt names this job, `retryOf` when RetryJob created it.
     public struct JobRecord: Sendable, Equatable {
         public let id: String
         public let wikiID: String
         public let submissionID: String?
         public let state: String
         public let intent: String?
+        public let retryOf: String?
         public let createdAtMs: Int64
         public let updatedAtMs: Int64
 
@@ -45,6 +46,7 @@ extension WikiApiServiceProvider {
             submissionID: String? = nil,
             state: String,
             intent: String?,
+            retryOf: String? = nil,
             createdAtMs: Int64,
             updatedAtMs: Int64
         ) {
@@ -53,6 +55,7 @@ extension WikiApiServiceProvider {
             self.submissionID = submissionID
             self.state = state
             self.intent = intent
+            self.retryOf = retryOf
             self.createdAtMs = createdAtMs
             self.updatedAtMs = updatedAtMs
         }
@@ -163,6 +166,165 @@ extension WikiApiServiceProvider {
             }
         }
 
+        /// One `ListJobChanges` page request (contract § Publication).
+        public struct ChangesCommand: Sendable {
+            public let caller: JobCaller
+            public let wikiID: String
+            public let jobID: String
+            /// 0 means the server default; above the max the provider clamps.
+            public let pageSize: UInt32
+            public let cursor: String?
+
+            public init(
+                caller: JobCaller, wikiID: String, jobID: String,
+                pageSize: UInt32, cursor: String?
+            ) {
+                self.caller = caller
+                self.wikiID = wikiID
+                self.jobID = jobID
+                self.pageSize = pageSize
+                self.cursor = cursor
+            }
+        }
+
+        /// One committed publication target, in the seam's own vocabulary
+        /// (the provider maps it onto the wire `JobChange`).
+        public struct CommittedChange: Sendable, Equatable {
+            /// The page id, or nil for the wiki-index target.
+            public let pageID: String?
+            /// The committed page version; nil for the index target.
+            public let pageVersionID: String?
+            /// The numbered wiki index version the publication committed.
+            public let indexVersion: Int64?
+
+            public init(pageID: String?, pageVersionID: String?, indexVersion: Int64?) {
+                self.pageID = pageID
+                self.pageVersionID = pageVersionID
+                self.indexVersion = indexVersion
+            }
+        }
+
+        /// The conflict target of a `ListJobConflicts` row, a
+        /// `ResolveJobConflict` request, or a `ReadContent` conflict text.
+        public enum ConflictTarget: Sendable, Equatable {
+            case page(String)
+            case index
+
+            /// The ledger's canonical target form (nil page id = index).
+            public var targetPageID: String? {
+                switch self {
+                case .page(let id): return id
+                case .index: return nil
+                }
+            }
+        }
+
+        /// One unresolved conflict row, in the seam's own vocabulary. The
+        /// `revision` is the opaque review token as the ledger computed it
+        /// (hex); the three texts ride along for the provider's byte sizes
+        /// and the `ReadContent` conflict-text seam.
+        public struct ConflictRow: Sendable {
+            public let target: ConflictTarget
+            public let title: String?
+            public let revisionHex: String
+            public let baseText: String?
+            public let currentText: String?
+            public let proposedText: String
+
+            public init(
+                target: ConflictTarget, title: String?, revisionHex: String,
+                baseText: String?, currentText: String?, proposedText: String
+            ) {
+                self.target = target
+                self.title = title
+                self.revisionHex = revisionHex
+                self.baseText = baseText
+                self.currentText = currentText
+                self.proposedText = proposedText
+            }
+        }
+
+        /// One `ListJobConflicts` page request.
+        public struct ConflictsCommand: Sendable {
+            public let caller: JobCaller
+            public let wikiID: String
+            public let jobID: String
+            public let pageSize: UInt32
+            public let cursor: String?
+
+            public init(
+                caller: JobCaller, wikiID: String, jobID: String,
+                pageSize: UInt32, cursor: String?
+            ) {
+                self.caller = caller
+                self.wikiID = wikiID
+                self.jobID = jobID
+                self.pageSize = pageSize
+                self.cursor = cursor
+            }
+        }
+
+        /// One `ResolveJobConflict` resolution arm after the provider's
+        /// validation.
+        public enum ResolutionArm: Sendable {
+            case keepCurrent
+            case acceptProposed
+            case mergedBody(inline: Data)
+            case mergedBodyUpload(uploadID: String, sha256: Data)
+        }
+
+        public struct ResolveCommand: Sendable {
+            public let caller: JobCaller
+            public let wikiID: String
+            public let jobID: String
+            public let target: ConflictTarget
+            /// The token from the Conflict the client reviewed (raw bytes).
+            public let revision: Data
+            public let resolution: ResolutionArm
+
+            public init(
+                caller: JobCaller, wikiID: String, jobID: String,
+                target: ConflictTarget, revision: Data, resolution: ResolutionArm
+            ) {
+                self.caller = caller
+                self.wikiID = wikiID
+                self.jobID = jobID
+                self.target = target
+                self.revision = revision
+                self.resolution = resolution
+            }
+        }
+
+        /// Which text of a conflict a `ReadContent` ConflictText reference
+        /// names.
+        public enum ConflictTextRole: String, Sendable {
+            case base
+            case current
+            case proposed
+        }
+
+        public struct ConflictTextCommand: Sendable {
+            public let caller: JobCaller
+            public let wikiID: String
+            public let jobID: String
+            public let target: ConflictTarget
+            public let role: ConflictTextRole
+            /// The token embedded in the reference (raw bytes).
+            public let revision: Data
+
+            public init(
+                caller: JobCaller, wikiID: String, jobID: String,
+                target: ConflictTarget, role: ConflictTextRole, revision: Data
+            ) {
+                self.caller = caller
+                self.wikiID = wikiID
+                self.jobID = jobID
+                self.target = target
+                self.role = role
+                self.revision = revision
+            }
+        }
+
         /// Accept one submission: idempotent on (caller, wiki,
         /// submission id). The first call creates the job and enqueues the
         /// import queue item linked by its `JobId`; a repeat under the same
@@ -195,14 +357,45 @@ extension WikiApiServiceProvider {
             @Sendable (DaemonSessionStore.SessionContext, JobRefCommand) async throws
                 -> JobRecord
 
-        /// Retry a failed job. This build maps onto the queue item's retry
-        /// seam: the SAME job returns to `QUEUED` (the queue mirrors it),
-        /// not a new `retry_of` job — proper new-job retry semantics arrive
-        /// with the publication slice. States the queue does not allow fail
-        /// `REASON_ACTION_NOT_PERMITTED`.
+        /// Retry a failed job: a NEW job whose `retry_of` names the failed
+        /// one (contract § Retry), created only from a `FAILED` job.
+        /// Idempotent by caller, wiki, and the retry's own submission id.
         public var retry:
             @Sendable (DaemonSessionStore.SessionContext, RetryCommand) async throws
                 -> JobRecord
+
+        /// One keyset page of a job's publication commits (contract §
+        /// Publication): pages by PageId ascending, then the index.
+        public var listChanges:
+            @Sendable (DaemonSessionStore.SessionContext, ChangesCommand) async throws
+                -> (changes: [CommittedChange], nextCursor: String?)
+
+        /// One keyset page of a job's unresolved conflicts (contract §
+        /// Conflict resolution): pages by PageId ascending, then the index.
+        public var listConflicts:
+            @Sendable (DaemonSessionStore.SessionContext, ConflictsCommand) async throws
+                -> (conflicts: [ConflictRow], nextCursor: String?)
+
+        /// One serialized resolution decision (contract § Resolving and §
+        /// Flow and guarantees): recompute the token, apply the resolution
+        /// through the workspace resolve path, record the receipt, and
+        /// requeue/republish when the last conflict resolved.
+        public var resolve:
+            @Sendable (DaemonSessionStore.SessionContext, ResolveCommand) async throws
+                -> JobRecord
+
+        /// One conflict text for a `ReadContent` ConflictText reference:
+        /// recompute the token, fail `REASON_CONFLICT_CHANGED` on a stale
+        /// one, and return the stored text.
+        public var conflictText:
+            @Sendable (DaemonSessionStore.SessionContext, ConflictTextCommand) async throws
+                -> ContentBytes
+
+        /// The job event hub backing `WatchJobs` and the `job_watch`
+        /// capability (contract § Events). nil = the mount does not serve
+        /// the stream (the operation fails REASON_NOT_IMPLEMENTED and
+        /// `features` stays empty).
+        public var eventHub: WikiApiJobEventHub?
 
         public init(
             submit: @escaping @Sendable (DaemonSessionStore.SessionContext, SubmitCommand) async throws
@@ -216,7 +409,16 @@ extension WikiApiServiceProvider {
             cancel: @escaping @Sendable (DaemonSessionStore.SessionContext, JobRefCommand) async throws
                 -> JobRecord,
             retry: @escaping @Sendable (DaemonSessionStore.SessionContext, RetryCommand) async throws
-                -> JobRecord
+                -> JobRecord,
+            listChanges: @escaping @Sendable (DaemonSessionStore.SessionContext, ChangesCommand) async throws
+                -> (changes: [CommittedChange], nextCursor: String?),
+            listConflicts: @escaping @Sendable (DaemonSessionStore.SessionContext, ConflictsCommand) async throws
+                -> (conflicts: [ConflictRow], nextCursor: String?),
+            resolve: @escaping @Sendable (DaemonSessionStore.SessionContext, ResolveCommand) async throws
+                -> JobRecord,
+            conflictText: @escaping @Sendable (DaemonSessionStore.SessionContext, ConflictTextCommand) async throws
+                -> ContentBytes,
+            eventHub: WikiApiJobEventHub? = nil
         ) {
             self.submit = submit
             self.find = find
@@ -224,6 +426,11 @@ extension WikiApiServiceProvider {
             self.get = get
             self.cancel = cancel
             self.retry = retry
+            self.listChanges = listChanges
+            self.listConflicts = listConflicts
+            self.resolve = resolve
+            self.conflictText = conflictText
+            self.eventHub = eventHub
         }
 
         /// The unwired default: the operation fails UNAVAILABLE so a mount
@@ -238,7 +445,12 @@ extension WikiApiServiceProvider {
                 list: { _, _ in throw failure },
                 get: { _, _ in throw failure },
                 cancel: { _, _ in throw failure },
-                retry: { _, _ in throw failure })
+                retry: { _, _ in throw failure },
+                listChanges: { _, _ in throw failure },
+                listConflicts: { _, _ in throw failure },
+                resolve: { _, _ in throw failure },
+                conflictText: { _, _ in throw failure },
+                eventHub: nil)
         }
     }
 
@@ -288,6 +500,9 @@ extension WikiApiServiceProvider {
             // change this build makes.
             $0.revision = UInt64(max(0, record.updatedAtMs))
             $0.state = state
+            if let retryOf = record.retryOf {
+                $0.retryOf = .with { $0.originalJobID = .with { $0.value = retryOf } }
+            }
             $0.permittedActions = Self.permittedActions(for: state)
         }
     }

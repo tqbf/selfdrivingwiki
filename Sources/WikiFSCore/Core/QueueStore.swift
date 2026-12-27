@@ -701,6 +701,7 @@ public final class QueueStore: @unchecked Sendable {
                 revision       TEXT NOT NULL,
                 status         TEXT NOT NULL,
                 updated_at     INTEGER NOT NULL,
+                workspace_id   TEXT,
                 PRIMARY KEY (job_id, target_page_id, generation)
             );
             """)
@@ -726,6 +727,13 @@ public final class QueueStore: @unchecked Sendable {
             let receiptColumns = Set(try db.columns(in: "submission_receipts").map(\.name))
             if !receiptColumns.contains("command_digest") {
                 try db.execute(sql: "ALTER TABLE submission_receipts ADD COLUMN command_digest TEXT;")
+            }
+            let resolutionColumns = Set(try db.columns(in: "resolution_receipts").map(\.name))
+            if !resolutionColumns.contains("choice_digest") {
+                // The digest of the resolution arm, so a replay with the same
+                // target and revision but a DIFFERENT choice is detected
+                // (REASON_INVALID_REQUEST) instead of silently recommitting.
+                try db.execute(sql: "ALTER TABLE resolution_receipts ADD COLUMN choice_digest TEXT;")
             }
         }
 
@@ -1121,7 +1129,9 @@ public final class QueueStore: @unchecked Sendable {
 
                 let jobID: JobID?
                 if let intent = Self.jobIntent(for: request.queue) {
-                    jobID = try Self.insertJob(db, wikiID: request.wikiID, intent: intent, now: now)
+                    jobID = try Self.insertJob(
+                        db, wikiID: request.wikiID, intent: intent, now: now,
+                        retryOf: request.retryOfJobID)
                 } else {
                     jobID = nil
                 }
@@ -1547,12 +1557,16 @@ public final class QueueStore: @unchecked Sendable {
     }
 
     /// Record one conflict-resolution decision, keyed by job, target, and the
-    /// reviewed revision token the caller echoed. A replay under the same key
-    /// returns the first receipt and creates no second row — the durable form
-    /// of `ResolveJobConflict` replay semantics.
+    /// reviewed revision token the caller echoed, together with the digest of
+    /// the resolution arm. A replay under the same key returns the first
+    /// receipt and creates no second row — the durable form of
+    /// `ResolveJobConflict` replay semantics; the caller compares the choice
+    /// digest to reject a replay with a different choice
+    /// (`REASON_INVALID_REQUEST`) and to answer an identical replay with the
+    /// current job.
     @discardableResult
     public func recordResolutionReceipt(
-        jobID: JobID, target: String, reviewedRevision: String
+        jobID: JobID, target: String, reviewedRevision: String, choiceDigest: String
     ) throws -> ResolutionReceipt {
         try Self.wrap {
             let queue = try self.queue()
@@ -1560,15 +1574,15 @@ public final class QueueStore: @unchecked Sendable {
                 try db.execute(
                     sql: """
                     INSERT INTO resolution_receipts
-                        (job_id, target, reviewed_revision, resolved_at)
-                    VALUES (?, ?, ?, ?)
+                        (job_id, target, reviewed_revision, resolved_at, choice_digest)
+                    VALUES (?, ?, ?, ?, ?)
                     ON CONFLICT(job_id, target, reviewed_revision) DO NOTHING;
                     """,
-                    arguments: [jobID.rawValue, target, reviewedRevision, Self.nowMillis()])
+                    arguments: [jobID.rawValue, target, reviewedRevision, Self.nowMillis(), choiceDigest])
                 guard let row = try Row.fetchOne(
                     db,
                     sql: """
-                    SELECT job_id, target, reviewed_revision, resolved_at
+                    SELECT job_id, target, reviewed_revision, resolved_at, choice_digest
                     FROM resolution_receipts
                     WHERE job_id = ? AND target = ? AND reviewed_revision = ?;
                     """,
@@ -1582,6 +1596,34 @@ public final class QueueStore: @unchecked Sendable {
                     target: row["target"],
                     reviewedRevision: row["reviewed_revision"],
                     resolvedAt: row["resolved_at"])
+            }
+        }
+    }
+
+    /// One recorded resolution receipt by its key, or nil when no decision
+    /// was recorded for this (job, target, revision).
+    public func resolutionReceipt(
+        jobID: JobID, target: String, reviewedRevision: String
+    ) throws -> (receipt: ResolutionReceipt, choiceDigest: String?)? {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.read { db in
+                let row = try Row.fetchOne(
+                    db,
+                    sql: """
+                    SELECT job_id, target, reviewed_revision, resolved_at, choice_digest
+                    FROM resolution_receipts
+                    WHERE job_id = ? AND target = ? AND reviewed_revision = ?;
+                    """,
+                    arguments: [jobID.rawValue, target, reviewedRevision])
+                guard let row else { return nil }
+                return (
+                    receipt: ResolutionReceipt(
+                        jobID: JobID(rawValue: row["job_id"] as String? ?? ""),
+                        target: row["target"],
+                        reviewedRevision: row["reviewed_revision"],
+                        resolvedAt: row["resolved_at"]),
+                    choiceDigest: row["choice_digest"])
             }
         }
     }
@@ -1747,10 +1789,12 @@ public final class QueueStore: @unchecked Sendable {
     /// `superseded`, and the new instance takes the next per-target
     /// `generation` — the generation rides the review token, so a conflict
     /// that recurs with identical text still gets a new token and an old
-    /// receipt never resolves the new instance. Returns the recorded rows.
+    /// receipt never resolves the new instance. `workspaceID` names the
+    /// ingestion workspace the resolution applies to. Returns the recorded
+    /// rows.
     @discardableResult
     public func recordJobConflicts(
-        jobID: JobID, conflicts: [JobConflictInput]
+        jobID: JobID, workspaceID: WorkspaceID?, conflicts: [JobConflictInput]
     ) throws -> [JobConflictRecord] {
         guard !conflicts.isEmpty else { return [] }
         let now = Self.nowMillis()
@@ -1787,14 +1831,15 @@ public final class QueueStore: @unchecked Sendable {
                         INSERT INTO job_conflicts
                             (job_id, target_page_id, generation, title,
                              base_text, current_text, proposed_text, revision,
-                             status, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                             status, updated_at, workspace_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                         """,
                         arguments: [
                             jobID.rawValue, conflict.targetPageID?.rawValue,
                             generation, conflict.title, conflict.baseText,
                             conflict.currentText, conflict.proposedText, token,
                             JobConflictRecord.Status.unresolved.rawValue, now,
+                            workspaceID?.rawValue,
                         ])
                     recorded.append(JobConflictRecord(
                         jobID: jobID,
@@ -1806,6 +1851,7 @@ public final class QueueStore: @unchecked Sendable {
                         proposedText: conflict.proposedText,
                         revision: token,
                         status: .unresolved,
+                        workspaceID: workspaceID,
                         updatedAt: now))
                 }
                 return recorded
@@ -1825,7 +1871,7 @@ public final class QueueStore: @unchecked Sendable {
                     db,
                     sql: """
                     SELECT job_id, target_page_id, generation, title, base_text,
-                           current_text, proposed_text, revision, status, updated_at
+                           current_text, proposed_text, revision, status, updated_at, workspace_id
                     FROM job_conflicts
                     WHERE job_id = ? AND (? IS NULL OR status = ?)
                     ORDER BY (target_page_id IS NULL) ASC, target_page_id ASC, generation ASC;
@@ -1852,7 +1898,7 @@ public final class QueueStore: @unchecked Sendable {
                     db,
                     sql: """
                     SELECT job_id, target_page_id, generation, title, base_text,
-                           current_text, proposed_text, revision, status, updated_at
+                           current_text, proposed_text, revision, status, updated_at, workspace_id
                     FROM job_conflicts
                     WHERE job_id = ? AND target_page_id IS ? AND status = ?
                     ORDER BY generation DESC LIMIT 1;
@@ -1924,6 +1970,7 @@ public final class QueueStore: @unchecked Sendable {
             revision: row["revision"] as String? ?? "",
             status: JobConflictRecord.Status(rawValue: row["status"] as String? ?? "")
                 ?? .unresolved,
+            workspaceID: (row["workspace_id"] as String?).map { WorkspaceID(rawValue: $0) },
             updatedAt: row["updated_at"] ?? 0)
     }
 

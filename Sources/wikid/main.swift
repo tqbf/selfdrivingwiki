@@ -1072,7 +1072,8 @@ private func makeGRPCAdmissionCoordinator(
         containerDirectory: containerDirectory,
         listWikisHandler: { try GRPCRegistryMapping.listWikisReply(fromJSON: daemon.listWikis()) },
         registryMutations: makeGRPCStoreHandlers(daemon: daemon),
-        wikiAPISourceReads: makeWikiAPISourceReads(daemon: daemon))
+        wikiAPISourceReads: makeWikiAPISourceReads(daemon: daemon),
+        wikiAPIStoreResolver: { wikiID in daemon.wikiAPIStoreIfPrepared(wikiID: wikiID) })
 }
 
 /// The application-server listener's parsed startup (Phase 4,
@@ -1199,7 +1200,11 @@ private func startApplicationAPIServer(
         listWikisHandler: { try GRPCRegistryMapping.listWikisReply(fromJSON: daemon.listWikis()) },
         handlers: makeGRPCStoreHandlers(daemon: daemon),
         sourceReads: makeWikiAPISourceReads(daemon: daemon),
-        authentication: .trustedProxy(proxy))
+        authentication: .trustedProxy(proxy),
+        // The SAME store resolver and job-event wiring as the socket mount:
+        // the caller context differs, the served surface does not.
+        storeResolver: { wikiID in daemon.wikiAPIStoreIfPrepared(wikiID: wikiID) },
+        eventHub: coordinator.jobEventHub)
     let listener = ApplicationServerListener(
         configuration: .init(host: "127.0.0.1", port: setup.port),
         wikiAPIProvider: provider)

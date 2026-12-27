@@ -326,16 +326,22 @@ public struct QueueItemRequest: Codable, Sendable {
     /// payload as an additive optional field, so app and daemon requests
     /// carry the key without a protocol change.
     public var dedupeKey: QueueItemDedupeKey?
+    /// The failed job this enqueue's new job row is created for
+    /// (`RetryJob` → a NEW job with `retry_of`; nil for direct submissions).
+    /// Ledger-only: it never rides the wire payload.
+    public var retryOfJobID: JobID?
 
     public init(
         queue: QueueKind,
         wikiID: WikiID,
         payload: QueueItemPayload,
-        dedupeKey: QueueItemDedupeKey? = nil
+        dedupeKey: QueueItemDedupeKey? = nil,
+        retryOfJobID: JobID? = nil
     ) {
         self.queue = queue
         self.wikiID = wikiID
         self.payload = payload
         self.dedupeKey = dedupeKey
+        self.retryOfJobID = retryOfJobID
     }
 }

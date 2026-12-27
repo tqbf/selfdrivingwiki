@@ -1,6 +1,8 @@
 #if os(macOS)
 import Foundation
 import CryptoKit
+import GRPCCore
+import WikiAPIContract
 import WikiCtlCore
 import WikiDaemonContract
 import WikiDaemonGRPC
@@ -62,18 +64,53 @@ public struct WikiApiJobEngine: Sendable {
         @Sendable (DaemonSessionStore.SessionContext, CreateSourceCommand) async throws
             -> SourceID
 
+    /// Resolve one workspace conflict by writing the resolved body through
+    /// the SAME code path `wikictl workspace resolve` uses
+    /// (`GRDBWikiStore.workspaceResolveConflict`, which rechecks main's
+    /// currency inside its own write). `pageID` nil = the wiki-index target.
+    public var resolveWorkspaceConflict:
+        @Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID, PageID?, String)
+            async throws -> Void
+
+    /// Re-merge a conflicted workspace after its resolutions — the contract's
+    /// republish without a new agent run. Returns the merged page ids.
+    public var retryMerge:
+        @Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID) async throws
+            -> [String]
+
+    /// The numbered version of the wiki index right now (nil when the store
+    /// cannot resolve it — the change row then records a page set only).
+    public var mainIndexVersion:
+        @Sendable (String) async throws -> Int64?
+
     public init(
         enqueue: @escaping @Sendable (DaemonSessionStore.SessionContext, QueueItemRequest,
                                       QueueItemDedupeKey) async throws -> QueueItemID,
         cancel: @escaping @Sendable (DaemonSessionStore.SessionContext, QueueItemID) async throws -> Void,
         retry: @escaping @Sendable (DaemonSessionStore.SessionContext, QueueItemID) async throws -> Void,
         createSource: @escaping @Sendable (DaemonSessionStore.SessionContext, CreateSourceCommand)
-            async throws -> SourceID
+            async throws -> SourceID,
+        resolveWorkspaceConflict: @escaping @Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID, PageID?, String)
+            async throws -> Void = { _, _, _, _, _ in
+                throw WikiApiFailure(
+                    code: .unavailable, reason: .unavailable,
+                    message: "resolveWorkspaceConflict is not wired", retryable: true)
+            },
+        retryMerge: @escaping @Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID)
+            async throws -> [String] = { _, _, _ in
+                throw WikiApiFailure(
+                    code: .unavailable, reason: .unavailable,
+                    message: "retryMerge is not wired", retryable: true)
+            },
+        mainIndexVersion: @escaping @Sendable (String) async throws -> Int64? = { _ in nil }
     ) {
         self.enqueue = enqueue
         self.cancel = cancel
         self.retry = retry
         self.createSource = createSource
+        self.resolveWorkspaceConflict = resolveWorkspaceConflict
+        self.retryMerge = retryMerge
+        self.mainIndexVersion = mainIndexVersion
     }
 }
 
@@ -83,25 +120,95 @@ public enum WikiApiJobOperations {
     /// is a persistence contract value — namespaced, never renamed. The
     /// key type rejects values with NULs or newlines, so an identity that
     /// cannot form a key fails the submission instead of silently losing
-    /// idempotency.
+    /// idempotency. `kind` namespaces SubmitJob vs RetryJob keys.
     static func submissionDedupeKey(
-        caller: WikiApiServiceProvider.JobCaller, wikiID: String, submissionID: String
+        kind: String, caller: WikiApiServiceProvider.JobCaller, wikiID: String,
+        submissionID: String
     ) throws -> QueueItemDedupeKey {
         guard let key = QueueItemDedupeKey(rawValue:
-            "wiki-api-submission/\(caller.login)/\(wikiID)/\(submissionID)") else {
+            "wiki-api-\(kind)/\(caller.login)/\(wikiID)/\(submissionID)") else {
             throw WikiApiFailure.invalidRequest(
                 "The submission identity cannot form a dedupe key")
         }
         return key
     }
 
-    /// The `Jobs` seam backed by one QueueStore and one engine wiring.
+    /// The digest of a submission's RECORDED COMMAND (contract §
+    /// Submissions): the command kind, the intent, and the input identity —
+    /// the SHA-256 of the content bytes for inline and upload arms (the same
+    /// identity inline and by upload), the source id + content version for a
+    /// stored source. Stored on the acceptance receipt; a replay under the
+    /// same key with a DIFFERENT digest fails `REASON_SUBMISSION_CONFLICT`
+    /// instead of silently returning the original job.
+    static func submissionCommandDigest(
+        kind: String, intent: WikiApiServiceProvider.Jobs.Intent,
+        input: WikiApiServiceProvider.Jobs.Input
+    ) throws -> String {
+        let identity: String
+        switch input {
+        case .inline(let data, _, _):
+            identity = "sha256:" + Self.hexString(SHA256.hash(data: data))
+        case .upload(_, let sha256):
+            identity = "sha256:" + sha256.map { String(format: "%02x", $0) }.joined()
+        case .source(let sourceID, let contentVersionID):
+            identity = "source:\(sourceID)@\(contentVersionID ?? "head")"
+        }
+        let intentName = intent == .convert ? "convert" : "ingest"
+        let command = "\(kind)|\(intentName)|\(identity)"
+        return Self.hexString(SHA256.hash(data: Data(command.utf8)))
+    }
+
+    /// The digest of a resolution arm — the same-command replay check for
+    /// `ResolveJobConflict`: identical arm (and, for a merged body, identical
+    /// body bytes or declared digest) = identical digest. A different choice
+    /// or body under the same revision is `REASON_INVALID_REQUEST`. The
+    /// digest never reads staged upload bytes, so a replay answers even after
+    /// its upload was consumed or expired.
+    static func resolutionChoiceDigest(
+        _ arm: WikiApiServiceProvider.Jobs.ResolutionArm
+    ) -> String {
+        let choice: String
+        switch arm {
+        case .keepCurrent:
+            choice = "keepCurrent"
+        case .acceptProposed:
+            choice = "acceptProposed"
+        case .mergedBody(let inline):
+            choice = "merged:" + Self.hexString(SHA256.hash(data: inline))
+        case .mergedBodyUpload(let uploadID, let sha256):
+            choice = "merged-upload:\(uploadID):"
+                + sha256.map { String(format: "%02x", $0) }.joined()
+        }
+        return Self.hexString(SHA256.hash(data: Data(choice.utf8)))
+    }
+
+    static func hexString(_ digest: SHA256.Digest) -> String {
+        digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The `Jobs` seam backed by one QueueStore and one engine wiring. When
+    /// `eventHub` is given, the store's post-commit job-change notifications
+    /// feed it (the `WatchJobs` stream) and the mount advertises `job_watch`.
     public static func jobs(
         queueStore: QueueStore,
         uploadSessions: WikiApiUploadSessions,
-        engine: WikiApiJobEngine
+        engine: WikiApiJobEngine,
+        eventHub: WikiApiJobEventHub? = nil
     ) -> WikiApiServiceProvider.Jobs {
-        WikiApiServiceProvider.Jobs(
+        if let eventHub {
+            // ONE observer per store: a mount that feeds a hub owns the
+            // notification channel. The notification is delivered strictly
+            // after the write committed, so the hub never sees an unrolled
+            // state.
+            queueStore.jobChangeObserver = { [weak eventHub] notification in
+                guard let eventHub else { return }
+                eventHub.append(
+                    wikiID: notification.wikiID.rawValue,
+                    jobID: notification.jobID.rawValue,
+                    revision: UInt64(max(0, notification.changedAt)))
+            }
+        }
+        return WikiApiServiceProvider.Jobs(
             submit: { session, command in
                 try await submit(session, command, queueStore: queueStore,
                                  uploadSessions: uploadSessions, engine: engine)
@@ -120,7 +227,21 @@ public enum WikiApiJobOperations {
             },
             retry: { session, command in
                 try await retry(session, command, queueStore: queueStore, engine: engine)
-            })
+            },
+            listChanges: { _, command in
+                try listChanges(command, queueStore: queueStore)
+            },
+            listConflicts: { _, command in
+                try listConflicts(command, queueStore: queueStore)
+            },
+            resolve: { session, command in
+                try await resolve(session, command, queueStore: queueStore,
+                                  uploadSessions: uploadSessions, engine: engine)
+            },
+            conflictText: { _, command in
+                try conflictText(command, queueStore: queueStore)
+            },
+            eventHub: eventHub)
     }
 
     // MARK: - SubmitJob
@@ -141,8 +262,18 @@ public enum WikiApiJobOperations {
         let caller = CallerID(rawValue: command.caller.login)
         let wiki = WikiID(rawValue: command.wikiID)
         let submission = SubmissionID(rawValue: command.submissionID)
+        // The recorded-command digest rides the replay check BEFORE any
+        // eligibility or existence work: the same key with the SAME command
+        // returns the original job, a DIFFERENT command fails
+        // REASON_SUBMISSION_CONFLICT naming it (contract § Submissions), and
+        // a legacy (Phase 1) receipt keeps its original behavior.
+        let digest = try Self.submissionCommandDigest(
+            kind: "submit", intent: command.intent, input: command.input)
         if let receipt = try queueStore.submissionReceipt(
             callerID: caller, wikiID: wiki, submissionID: submission) {
+            if let recorded = receipt.commandDigest, recorded != digest {
+                throw Self.submissionConflict(receipt.jobID)
+            }
             return record(
                 try requireJob(receipt.jobID, queueStore: queueStore),
                 receipt: receipt)
@@ -155,12 +286,13 @@ public enum WikiApiJobOperations {
         // state; the linked job is the answer, and the receipt heals here
         // (first-wins) so later replays short-circuit at the receipt.
         let dedupeKey = try submissionDedupeKey(
-            caller: command.caller, wikiID: command.wikiID,
+            kind: "submission", caller: command.caller, wikiID: command.wikiID,
             submissionID: command.submissionID)
         if let existing = try queueStore.item(forDedupeKey: dedupeKey),
            let job = try queueStore.job(forQueueItemID: existing.id) {
             let receipt = try queueStore.recordSubmissionReceipt(
-                callerID: caller, wikiID: wiki, submissionID: submission, jobID: job.id)
+                callerID: caller, wikiID: wiki, submissionID: submission, jobID: job.id,
+                commandDigest: digest)
             return record(job, receipt: receipt)
         }
 
@@ -202,8 +334,19 @@ public enum WikiApiJobOperations {
                 message: "The enqueue produced no linked job")
         }
         let receipt = try queueStore.recordSubmissionReceipt(
-            callerID: caller, wikiID: wiki, submissionID: submission, jobID: job.id)
+            callerID: caller, wikiID: wiki, submissionID: submission, jobID: job.id,
+            commandDigest: digest)
         return record(job, receipt: receipt)
+    }
+
+    /// The changed-command replay failure: FAILED_PRECONDITION with
+    /// `REASON_SUBMISSION_CONFLICT` naming the job the existing receipt
+    /// holds (contract § Submissions).
+    static func submissionConflict(_ existingJobID: JobID) -> WikiApiFailure {
+        WikiApiFailure(
+            code: .failedPrecondition, reason: .submissionConflict,
+            message: "The submission id names an accepted command that differs from this request",
+            context: .submissionConflict(existingJobID: existingJobID.rawValue))
     }
 
     // MARK: - FindSubmission
@@ -313,7 +456,20 @@ public enum WikiApiJobOperations {
             }
             // reRead re-resolves the receipt, so the record is complete.
             return try reRead(jobID, queueStore: queueStore)
-        case .cancelling, .awaitingInput, .needsReview:
+        case .awaitingInput:
+            // Contract § Cancellation: a cancel from AWAITING_INPUT discards
+            // the proposals. The item behind an awaiting job is typically
+            // `failed` (the conflict hook), so the queue cancel seam cannot
+            // transition it — the JOB-side write carries the transition
+            // (AWAITING_INPUT → CANCELLED is legal) and supersedes the
+            // unresolved conflicts, after which nothing further publishes
+            // for this job. The staged workspace itself is left to the
+            // daemon's stale-workspace reap.
+            let jobID = JobID(rawValue: job.id)
+            _ = try queueStore.setJobState(jobID, to: .cancelled)
+            _ = try queueStore.supersedeJobConflicts(jobID: jobID)
+            return try reRead(jobID, queueStore: queueStore)
+        case .cancelling, .needsReview:
             // Nothing the engine can transition; the current state is the
             // honest answer (idempotent, no error).
             return job
@@ -323,7 +479,6 @@ public enum WikiApiJobOperations {
             return job
         }
     }
-
     // MARK: - RetryJob
 
     static func retry(
@@ -338,8 +493,15 @@ public enum WikiApiJobOperations {
         let retrySubmission = SubmissionID(rawValue: command.submissionID)
         let retryCaller = CallerID(rawValue: command.caller.login)
         let retryWiki = WikiID(rawValue: command.wikiID)
+        let digest = try Self.submissionCommandDigest(
+            kind: "retry", intent: .ingest,
+            input: .source(
+                sourceID: command.jobID, contentVersionID: command.submissionID))
         if let receipt = try queueStore.submissionReceipt(
             callerID: retryCaller, wikiID: retryWiki, submissionID: retrySubmission) {
+            if let recorded = receipt.commandDigest, recorded != digest {
+                throw Self.submissionConflict(receipt.jobID)
+            }
             return record(
                 try requireJob(receipt.jobID, queueStore: queueStore), receipt: receipt)
         }
@@ -359,19 +521,449 @@ public enum WikiApiJobOperations {
         guard state == .failed else {
             throw Self.notPermitted(job)
         }
-        let jobID = JobID(rawValue: job.id)
-        guard let item = try queueStore.item(forJobID: jobID) else {
+        let originalJobID = JobID(rawValue: job.id)
+        guard let item = try queueStore.item(forJobID: originalJobID) else {
             throw WikiApiFailure(
                 code: .internalError, reason: .unavailable,
                 message: "The job has no queue item to retry")
         }
-        try await engine.retry(session, item.id)
+        // A retry is a NEW job: a fresh item (dedupe-keyed by THIS retry's
+        // submission id, so a lost reply converges on one retry job) whose
+        // ledger row carries retry_of = the failed job. The item reuses the
+        // original payload — the retained stored source version, so no
+        // proven output repeats an uncertain write.
+        let dedupeKey = try submissionDedupeKey(
+            kind: "retry", caller: command.caller, wikiID: command.wikiID,
+            submissionID: command.submissionID)
+        if let existing = try queueStore.item(forDedupeKey: dedupeKey),
+           let retryJob = try queueStore.job(forQueueItemID: existing.id) {
+            let receipt = try queueStore.recordSubmissionReceipt(
+                callerID: retryCaller, wikiID: retryWiki,
+                submissionID: retrySubmission, jobID: retryJob.id,
+                commandDigest: digest)
+            return record(retryJob, receipt: receipt)
+        }
+        var request = QueueItemRequest(
+            queue: item.queue, wikiID: retryWiki, payload: item.payload)
+        request.retryOfJobID = originalJobID
+        let itemID = try await engine.enqueue(session, request, dedupeKey)
+        guard let retryJob = try queueStore.job(forQueueItemID: itemID) else {
+            throw WikiApiFailure(
+                code: .internalError, reason: .unavailable,
+                message: "The retry enqueue produced no linked job")
+        }
         // Record THIS retry's receipt (idempotent), then re-read: reRead
         // resolves the receipt so the record carries the submission id.
         _ = try queueStore.recordSubmissionReceipt(
             callerID: retryCaller, wikiID: retryWiki,
-            submissionID: retrySubmission, jobID: jobID)
+            submissionID: retrySubmission, jobID: retryJob.id,
+            commandDigest: digest)
+        return try reRead(retryJob.id, queueStore: queueStore)
+    }
+
+    // MARK: - ListJobChanges
+
+    /// The publication commits of one job (contract § Publication), paged
+    /// from the change log's publication rows. Cursor: the last served log
+    /// sequence; anything this build did not encode is
+    /// `REASON_INVALID_REQUEST` (the contract's invalid-cursor rule, same as
+    /// the ListJobs cursor).
+    static func listChanges(
+        _ command: WikiApiServiceProvider.Jobs.ChangesCommand,
+        queueStore: QueueStore
+    ) throws -> (
+        changes: [WikiApiServiceProvider.Jobs.CommittedChange], nextCursor: String?
+    ) {
+        try resolveJob(
+            .init(caller: command.caller, wikiID: command.wikiID, jobID: command.jobID),
+            queueStore: queueStore)
+        let allRows = try queueStore.jobChanges(jobID: JobID(rawValue: command.jobID))
+        var afterSequence = -1
+        if let cursor = command.cursor {
+            afterSequence = try Self.changesCursor(cursor)
+        }
+        var committed: [WikiApiServiceProvider.Jobs.CommittedChange] = []
+        for row in allRows where row.sequence > afterSequence {
+            guard let detail = row.detail else { continue }
+            guard let data = detail.data(using: .utf8) else { continue }
+            do {
+                let publication = try JSONDecoder().decode(
+                    JobPublicationDetail.self, from: data)
+                committed.append(contentsOf: publication.changes.map { change in
+                    switch change {
+                    case .page(let pageID, let versionID):
+                        return .init(
+                            pageID: pageID.rawValue, pageVersionID: versionID?.rawValue,
+                            indexVersion: nil)
+                    case .index(let version):
+                        return .init(pageID: nil, pageVersionID: nil, indexVersion: version)
+                    }
+                })
+            } catch {
+                throw WikiApiFailure(
+                    code: .internalError, reason: .unavailable,
+                    message: "A publication change row could not be decoded")
+            }
+        }
+        // Contract order: pages by PageId ascending, then the index.
+        committed.sort { left, right in
+            switch (left.pageID, right.pageID) {
+            case (.some(let a), .some(let b)): return a < b
+            case (.some, .none): return true
+            case (.none, .some): return false
+            case (.none, .none): return false
+            }
+        }
+        let pageSize = max(Int(command.pageSize), 1)
+        let page = Array(committed.prefix(pageSize))
+        // A short page is not the end; only an absent cursor is.
+        let nextCursor: String? = page.count < committed.count
+            ? "c1:\(allRows.last?.sequence ?? 0)"
+            : nil
+        return (page, nextCursor)
+    }
+
+    /// Parse a ListJobChanges cursor. Only this build's encoding is valid.
+    private static func changesCursor(_ encoded: String) throws -> Int {
+        let parts = encoded.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, parts[0] == "c1", let sequence = Int(parts[1]) else {
+            throw WikiApiFailure.invalidRequest("The page cursor is invalid or expired")
+        }
+        return sequence
+    }
+
+    // MARK: - ListJobConflicts
+
+    /// The unresolved conflicts of one job (contract § Conflict resolution),
+    /// paged by target. Cursor: the last served page id ("" = index last).
+    static func listConflicts(
+        _ command: WikiApiServiceProvider.Jobs.ConflictsCommand,
+        queueStore: QueueStore
+    ) throws -> (
+        conflicts: [WikiApiServiceProvider.Jobs.ConflictRow], nextCursor: String?
+    ) {
+        try resolveJob(
+            .init(caller: command.caller, wikiID: command.wikiID, jobID: command.jobID),
+            queueStore: queueStore)
+        let rows = try queueStore.jobConflicts(
+            jobID: JobID(rawValue: command.jobID),
+            status: .unresolved)
+        var conflicts = rows.map { row in
+            WikiApiServiceProvider.Jobs.ConflictRow(
+                target: row.targetPageID.map { .page($0.rawValue) } ?? .index,
+                title: row.title,
+                revisionHex: row.revision,
+                baseText: row.baseText,
+                currentText: row.currentText,
+                proposedText: row.proposedText)
+        }
+        // Contract order: pages by PageId ascending, then the index.
+        conflicts.sort { left, right in
+            switch (left.target, right.target) {
+            case (.page(let a), .page(let b)): return a < b
+            case (.page, .index): return true
+            case (.index, .page): return false
+            case (.index, .index): return false
+            }
+        }
+        if let cursor = command.cursor {
+            // Keyset: strictly after the last served target.
+            conflicts = conflicts.filter { row in
+                switch (row.target, Self.conflictCursor(cursor)) {
+                case (.page(let id), .page(let boundary)): return id > boundary
+                case (.index, .page): return true
+                default: return false
+                }
+            }
+        }
+        let pageSize = max(Int(command.pageSize), 1)
+        let page = Array(conflicts.prefix(pageSize))
+        let nextCursor: String? = page.count < conflicts.count
+            ? Self.encodedConflictCursor(page.last?.target)
+            : nil
+        return (page, nextCursor)
+    }
+
+    private enum ConflictCursor { case page(String); case index }
+
+    private static func conflictCursor(_ encoded: String) -> ConflictCursor {
+        if encoded.hasPrefix("p1:") {
+            let value = String(encoded.dropFirst(3))
+            if !value.isEmpty { return .page(value) }
+        }
+        return .index
+    }
+
+    private static func encodedConflictCursor(
+        _ target: WikiApiServiceProvider.Jobs.ConflictTarget?
+    ) -> String {
+        switch target {
+        case .page(let id): return "p1:\(id)"
+        case .index, .none: return "p1:"
+        }
+    }
+
+    // MARK: - ResolveJobConflict
+
+    /// The resolution decision gate: record lookup, the state and token
+    /// checks, the workspace commit, the receipt write, and the requeue are
+    /// ONE serialized operation, so two concurrent resolutions of the same
+    /// target cannot both commit (contract § Flow and guarantees #7). The
+    /// wiki store's own write transaction serializes against edits on main.
+    /// The gate is an async-safe mutex: waiting callers SUSPEND (never a
+    /// cooperative-pool block) and are resumed one at a time.
+    // The invariant that makes `@unchecked Sendable` safe: `held` and
+    // `waiters` are only touched under `lock`.
+    // swiftlint:disable:next unchecked_sendable
+    private final class DecisionGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var held = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        private func tryAcquire() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if held { return false }
+            held = true
+            return true
+        }
+
+        func acquire() async {
+            if tryAcquire() { return }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                if !held {
+                    // Released between the failed tryAcquire and here.
+                    held = true
+                    lock.unlock()
+                    continuation.resume()
+                    return
+                }
+                waiters.append(continuation)
+                lock.unlock()
+            }
+        }
+
+        func release() {
+            lock.lock()
+            if let next = waiters.first {
+                waiters.removeFirst()
+                lock.unlock()
+                next.resume()
+            } else {
+                held = false
+                lock.unlock()
+            }
+        }
+    }
+
+    private static let decisionGate = DecisionGate()
+
+    static func resolve(
+        _ session: DaemonSessionStore.SessionContext,
+        _ command: WikiApiServiceProvider.Jobs.ResolveCommand,
+        queueStore: QueueStore,
+        uploadSessions: WikiApiUploadSessions,
+        engine: WikiApiJobEngine
+    ) async throws -> WikiApiServiceProvider.JobRecord {
+        let jobID = JobID(rawValue: command.jobID)
+        try resolveJob(
+            .init(caller: command.caller, wikiID: command.wikiID, jobID: command.jobID),
+            queueStore: queueStore)
+        let targetPageID = command.target.targetPageID.map { PageID(rawValue: $0) }
+        let targetKey = command.target.targetPageID ?? ""
+        let echoedRevision = Self.hexStringDigest(command.revision)
+
+        await Self.decisionGate.acquire()
+        defer { Self.decisionGate.release() }
+
+        // Replay path FIRST (contract § Outcomes): a receipt that matches
+        // this (job, target, revision) returns the current Job and changes
+        // nothing, even after the job left AWAITING_INPUT — before any state
+        // or upload check. The same target+revision with a DIFFERENT choice
+        // or body is REASON_INVALID_REQUEST.
+        if let recorded = try queueStore.resolutionReceipt(
+            jobID: jobID, target: targetKey, reviewedRevision: echoedRevision) {
+            if let recordedDigest = recorded.choiceDigest,
+               recordedDigest != Self.resolutionChoiceDigest(command.resolution) {
+                throw WikiApiFailure.invalidRequest(
+                    "A different resolution was already recorded for this target and revision")
+            }
+            return try reRead(jobID, queueStore: queueStore)
+        }
+
+        // State check BEFORE the token check (contract § Outcomes).
+        guard let job = try queueStore.job(for: jobID),
+              job.state == .awaitingInput else {
+            let record = try reRead(jobID, queueStore: queueStore)
+            throw notPermitted(record, action: "resolve")
+        }
+        // Token recompute: a mismatch (an edit on main, a competing
+        // resolution, or a superseded instance) changes nothing (contract §
+        // Resolving).
+        guard let conflict = try queueStore.unresolvedJobConflict(
+            jobID: jobID, targetPageID: targetPageID) else {
+            throw WikiApiFailure(
+                code: .failedPrecondition, reason: .conflictChanged,
+                message: "The target has no unresolved conflict to resolve")
+        }
+        let recomputed = JobConflictToken.recompute(for: conflict)
+        guard recomputed == echoedRevision else {
+            throw WikiApiFailure(
+                code: .failedPrecondition, reason: .conflictChanged,
+                message: "The conflict changed; list it again and review the new revision")
+        }
+        guard let workspaceID = conflict.workspaceID else {
+            throw WikiApiFailure(
+                code: .internalError, reason: .unavailable,
+                message: "The conflict does not name its ingestion workspace")
+        }
+
+        // The body this resolution publishes (staged OUTSIDE the ledger
+        // commit; the workspace resolve's own transaction rechecks main).
+        let body = try await resolutionBody(command, conflict: conflict, uploadSessions: uploadSessions)
+
+        // The resolution: the SAME code path `wikictl workspace resolve`
+        // uses. A resolution changes only the proposal set; main changes at
+        // the merge.
+        try await engine.resolveWorkspaceConflict(
+            session, command.wikiID, workspaceID, targetPageID, body)
+
+        // The durable decision: receipt keyed by job, target, and the
+        // reviewed revision; the conflict instance resolved.
+        _ = try queueStore.recordResolutionReceipt(
+            jobID: jobID, target: targetKey, reviewedRevision: echoedRevision,
+            choiceDigest: Self.resolutionChoiceDigest(command.resolution))
+        _ = try queueStore.resolveJobConflicts(
+            jobID: jobID, targetPageID: targetPageID)
+
+        // Resolving the LAST outstanding conflict requeues the job and
+        // republishes without a new agent run. A republish that finds new
+        // conflicts returns the job to AWAITING_INPUT with a fresh list; the
+        // cleanly merged targets keep their resolutions.
+        let remaining = try queueStore.jobConflicts(jobID: jobID, status: .unresolved)
+        if remaining.isEmpty {
+            _ = try queueStore.setJobState(jobID, to: .queued)
+            do {
+                _ = try queueStore.setJobState(jobID, to: .running)
+                let mergedPageIDs = try await engine.retryMerge(
+                    session, command.wikiID, workspaceID)
+                try await Self.recordPublication(
+                    jobID: jobID, wikiID: command.wikiID, mergedPageIDs: mergedPageIDs,
+                    queueStore: queueStore, engine: engine)
+                _ = try queueStore.setJobState(jobID, to: .succeeded)
+            } catch let failure as WikiApiFailure {
+                throw failure
+            } catch {
+                // The republish failed for a non-conflict reason: the job is
+                // FAILED (a stage failed with a reason — data in Job, never
+                // an RPC error, but the resolution RPC itself did commit).
+                do { _ = try queueStore.setJobState(jobID, to: .failed) } catch {
+                    DebugLog.store("resolve: post-failure state write failed: \(error)")
+                }
+                throw WikiApiFailure(
+                    code: .internalError, reason: .unavailable,
+                    message: "The republish failed after the resolution committed")
+            }
+        }
         return try reRead(jobID, queueStore: queueStore)
+    }
+
+    /// Record what the publication committed (contract § Publication): the
+    /// merged pages (page versions when resolvable — absence is this
+    /// build's documented "version id not resolvable" signal), the numbered
+    /// index version when the index changed, and — never — a KeepCurrent
+    /// target, whose committed body equals the conflict's current text and
+    /// is therefore absent.
+    static func recordPublication(
+        jobID: JobID, wikiID: String, mergedPageIDs: [String],
+        queueStore: QueueStore, engine: WikiApiJobEngine
+    ) async throws {
+        var targets: [JobPublicationTarget] = mergedPageIDs.sorted().map {
+            .page(pageID: PageID(rawValue: $0), versionID: nil)
+        }
+        if let indexVersion = try await engine.mainIndexVersion(wikiID) {
+            targets.append(.index(version: indexVersion))
+        }
+        try queueStore.recordJobPublication(jobID: jobID, changes: targets)
+    }
+
+    /// The resolved body for one resolution arm. Fresh decisions only — the
+    /// replay path answers from the receipt's digest and never touches
+    /// staged bytes.
+    static func resolutionBody(
+        _ command: WikiApiServiceProvider.Jobs.ResolveCommand,
+        conflict: JobConflictRecord,
+        uploadSessions: WikiApiUploadSessions
+    ) async throws -> String {
+        switch command.resolution {
+        case .keepCurrent:
+            // The user's text stays. When the page does not exist on main
+            // (current absent) nothing publishes for this target; today's
+            // conflict path only raises conflicts for pages that DO exist on
+            // main, so the recorded current text is always present here.
+            return conflict.currentText ?? ""
+        case .acceptProposed:
+            return conflict.proposedText
+        case .mergedBody(let inline):
+            guard let text = String(data: inline, encoding: .utf8) else {
+                throw WikiApiFailure.invalidRequest("merged_body must be UTF-8 Markdown")
+            }
+            return text
+        case .mergedBodyUpload(let uploadID, let sha256):
+            let staged = try uploadSessions.sealedBytes(
+                caller: command.caller.login, wikiID: command.wikiID, uploadID: uploadID)
+            guard staged.sha256 == sha256 else {
+                throw WikiApiFailure(
+                    code: .failedPrecondition, reason: .uploadDigestMismatch,
+                    message: "The request digest does not match the sealed upload \(uploadID)")
+            }
+            guard let text = String(data: staged.bytes, encoding: .utf8) else {
+                throw WikiApiFailure.invalidRequest("The merged-body upload must be UTF-8 Markdown")
+            }
+            return text
+        }
+    }
+
+    // MARK: - Conflict text reads
+
+    /// One conflict text for a `ReadContent` ConflictText reference: the
+    /// token is recomputed from the recorded conflict; a stale token fails
+    /// `REASON_CONFLICT_CHANGED` so a read can never mix two versions of a
+    /// conflict (contract § Reading a conflict).
+    static func conflictText(
+        _ command: WikiApiServiceProvider.Jobs.ConflictTextCommand,
+        queueStore: QueueStore
+    ) throws -> WikiApiServiceProvider.ContentBytes {
+        try resolveJob(
+            .init(caller: command.caller, wikiID: command.wikiID, jobID: command.jobID),
+            queueStore: queueStore)
+        let jobID = JobID(rawValue: command.jobID)
+        let targetPageID = command.target.targetPageID.map { PageID(rawValue: $0) }
+        guard let conflict = try queueStore.unresolvedJobConflict(
+            jobID: jobID, targetPageID: targetPageID) else {
+            throw WikiApiFailure.notFound(
+                reason: .contentNotFound,
+                message: "No unresolved conflict text for job \(command.jobID) at that target")
+        }
+        let recomputed = JobConflictToken.recompute(for: conflict)
+        guard recomputed == Self.hexStringDigest(command.revision) else {
+            throw WikiApiFailure(
+                code: .failedPrecondition, reason: .conflictChanged,
+                message: "The conflict changed; list it again and read the new revision")
+        }
+        let text: String
+        switch command.role {
+        case .base: text = conflict.baseText ?? ""
+        case .current: text = conflict.currentText ?? ""
+        case .proposed: text = conflict.proposedText
+        }
+        return .init(data: Data(text.utf8), totalSize: UInt64(Data(text.utf8).count))
+    }
+
+    /// The echoed revision bytes in their ledger hex form.
+    static func hexStringDigest(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: - Shared
@@ -379,6 +971,7 @@ public enum WikiApiJobOperations {
     /// Resolve one job for a caller: unknown or another wiki's job is
     /// `REASON_JOB_NOT_FOUND`, and so is a job another caller submitted
     /// (the probing rule — the caller cannot tell it exists).
+    @discardableResult
     static func resolveJob(
         _ command: WikiApiServiceProvider.Jobs.JobRefCommand,
         queueStore: QueueStore
@@ -420,6 +1013,7 @@ public enum WikiApiJobOperations {
             submissionID: receipt?.submissionID.rawValue,
             state: job.state.rawValue,
             intent: job.intent?.rawValue,
+            retryOf: job.retryOf?.rawValue,
             createdAtMs: job.createdAt,
             updatedAtMs: job.updatedAt)
     }
@@ -428,11 +1022,13 @@ public enum WikiApiJobOperations {
         .notFound(reason: .jobNotFound, message: "No job \(jobID) for this caller and wiki")
     }
 
-    static func notPermitted(_ job: WikiApiServiceProvider.JobRecord) -> WikiApiFailure {
+    static func notPermitted(
+        _ job: WikiApiServiceProvider.JobRecord, action: String = "this action"
+    ) -> WikiApiFailure {
         let state = WikiApiServiceProvider.jobStateByName[job.state] ?? .unspecified
         return WikiApiFailure(
             code: .failedPrecondition, reason: .actionNotPermitted,
-            message: "The job state \(job.state) does not permit retry",
+            message: "The job state \(job.state) does not permit \(action)",
             context: .notPermitted(
                 state: state,
                 permitted: WikiApiServiceProvider.permittedActions(for: state)))
@@ -444,9 +1040,13 @@ extension WikiApiJobOperations {
 
     /// The production engine: the same app–daemon handler closures the
     /// EnqueueItem/CancelItem/RetryItem RPCs run, plus the staged-payload
-    /// + addSource path for byte inputs.
+    /// + addSource path for byte inputs. `storeResolver` wires the conflict
+    /// operations to the daemon's OWN per-wiki store — the SAME
+    /// `GRDBWikiStore` workspace paths `wikictl workspace resolve` drives
+    /// (`workspaceResolveConflict`, `workspaceRetryMerge`, `getWikiIndex`).
     public static func productionEngine(
-        handlers: AppDaemonServiceProvider.Handlers
+        handlers: AppDaemonServiceProvider.Handlers,
+        storeResolver: (@Sendable (WikiID) -> GRDBWikiStore?)? = nil
     ) -> WikiApiJobEngine {
         WikiApiJobEngine(
             enqueue: { session, request, dedupeKey in
@@ -474,6 +1074,47 @@ extension WikiApiJobOperations {
                     session, wikiID: command.wikiID, bytes: command.bytes,
                     displayName: command.displayName, mediaType: command.mediaType,
                     handlers: handlers)
+            },
+            resolveWorkspaceConflict: { _, wikiID, workspaceID, pageID, body in
+                guard let store = storeResolver?(WikiID(rawValue: wikiID)) else {
+                    throw WikiApiFailure(
+                        code: .unavailable, reason: .unavailable,
+                        message: "The wiki's store is not open for conflict resolution",
+                        retryable: true)
+                }
+                // The SAME public seam `wikictl workspace resolve` drives:
+                // the workspace's own review token revalidates inside the
+                // write, so an edit on main between review and commit fails
+                // instead of committing. pageID nil is the wiki-index target.
+                let reviews = try store.workspaceConflictReviews(workspaceID: workspaceID)
+                guard let review = reviews.first(where: { $0.pageID == pageID }) else {
+                    throw WikiApiFailure(
+                        code: .failedPrecondition, reason: .conflictChanged,
+                        message: "The workspace conflict no longer exists; list again")
+                }
+                try store.resolveWorkspaceConflict(
+                    workspaceID: workspaceID, pageID: pageID, body: body,
+                    revision: review.revision)
+            },
+            retryMerge: { _, wikiID, workspaceID in
+                guard let store = storeResolver?(WikiID(rawValue: wikiID)) else {
+                    throw WikiApiFailure(
+                        code: .unavailable, reason: .unavailable,
+                        message: "The wiki's store is not open for the republish",
+                        retryable: true)
+                }
+                return try store.workspaceRetryMergeReturningIDs(workspaceID: workspaceID)
+            },
+            mainIndexVersion: { wikiID in
+                guard let store = storeResolver?(WikiID(rawValue: wikiID)) else {
+                    return nil
+                }
+                do {
+                    return Int64(try store.getWikiIndex().version)
+                } catch {
+                    DebugLog.store("mainIndexVersion read failed: \(error)")
+                    return nil
+                }
             })
     }
 

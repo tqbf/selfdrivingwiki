@@ -149,10 +149,12 @@ public struct JobChangeRecord: Hashable, Codable, Sendable {
 
 /// One committed target of a publication, as recorded in a change row's
 /// `detail` JSON and served by `ListJobChanges`. A `KeepCurrent`-resolved
-/// target commits no version and is never recorded.
+/// target commits no version and is never recorded. `versionID` is nil when
+/// this build cannot resolve the new head version id (absence is the
+/// documented "not resolvable yet" signal, never a synthesized id).
 public enum JobPublicationTarget: Hashable, Codable, Sendable {
     /// A page's committed version.
-    case page(pageID: PageID, versionID: PageVersionID)
+    case page(pageID: PageID, versionID: PageID?)
     /// The wiki index version the publication committed (a numbered
     /// `WikiIndexVersion`, read through ReadContent).
     case index(version: Int64)
@@ -218,6 +220,9 @@ public struct JobConflictRecord: Hashable, Codable, Sendable {
     /// conflict (job, target, generation, and the three texts).
     public let revision: String
     public let status: Status
+    /// The ingestion workspace whose publication raised this conflict — the
+    /// resolve path applies its decision there.
+    public let workspaceID: WorkspaceID?
     /// Epoch milliseconds of the last status change.
     public let updatedAt: Int64
 

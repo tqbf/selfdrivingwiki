@@ -51,7 +51,12 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
     public static let maxPageSize: UInt32 = 1000
 
     /// The capability names this provider serves, as stable dotted names.
-    public static let features: [String] = []
+    /// `job_watch` is advertised exactly when the mount carries a job event
+    /// hub (contract § Events: the feature gate for WatchJobs and the
+    /// ListJobs `snapshot_cursor`).
+    public var features: [String] {
+        jobs.eventHub == nil ? [] : ["job_watch"]
+    }
 
     // MARK: - Seams
 
@@ -80,6 +85,14 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         case sourceContent(sourceID: String, versionID: String?)
         /// A source's converted Markdown.
         case sourceMarkdown(sourceID: String, versionID: String?)
+        /// A numbered wiki index version a publication committed.
+        case wikiIndexVersion(version: Int64)
+        /// One text of a recorded merge conflict, at the revision the client
+        /// reviewed. Served through the job seam (the ledger recomputes the
+        /// token and owns the stored texts).
+        case conflictText(
+            jobID: String, target: Jobs.ConflictTarget,
+            role: Jobs.ConflictTextRole, revision: Data)
     }
 
     /// Full stored bytes for one content target. The seam returns the whole
@@ -283,7 +296,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                 $0.maxReadBytes = Self.maxReadBytes
                 $0.defaultPageSize = Self.defaultPageSize
                 $0.maxPageSize = Self.maxPageSize
-                $0.features = Self.features
+                $0.features = features
                 $0.servedAt = .init(date: Date())
             }
             return GRPCCore.ServerResponse(message: reply)
@@ -473,8 +486,19 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                     code: .resourceExhausted, reason: .tooLarge,
                     message: "ReadContent limit \(message.limit) exceeds \(Self.maxReadBytes)")
             }
-            guard let bytes = try await reads.readContent(session, message.wikiID.value, target) else {
-                throw Self.contentNotFound(target, wikiID: message.wikiID.value)
+            let bytes: ContentBytes
+            switch target {
+            case .conflictText(let jobID, let conflictTarget, let role, let revision):
+                bytes = try await jobs.conflictText(session, .init(
+                    caller: caller(session), wikiID: message.wikiID.value,
+                    jobID: jobID, target: conflictTarget, role: role,
+                    revision: revision))
+            default:
+                guard let read = try await reads.readContent(
+                    session, message.wikiID.value, target) else {
+                    throw Self.contentNotFound(target, wikiID: message.wikiID.value)
+                }
+                bytes = read
             }
             // offset == totalSize reads the (empty) end; a larger offset is
             // REASON_INVALID_REQUEST.
@@ -515,12 +539,40 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             return .pageBody(
                 pageID: reference.pageID.value,
                 versionID: reference.hasVersionID ? reference.versionID.value : nil)
-        case .wikiIndexVersion:
-            throw unimplemented("ReadContent of a wiki index version")
-        case .conflictText:
-            throw unimplemented("ReadContent of a merge conflict text")
+        case .wikiIndexVersion(let reference):
+            // The numbered index version a publication committed.
+            return .wikiIndexVersion(version: reference.version)
+        case .conflictText(let text):
+            return .conflictText(
+                jobID: text.jobID.value,
+                target: Self.seamTarget(of: text.target),
+                role: Self.conflictRole(text.role),
+                revision: text.revision)
         case nil:
             throw WikiApiFailure.invalidRequest("ReadContent requires a content reference")
+        }
+    }
+
+    /// The seam conflict target of a wire `ConflictTarget`.
+    private static func seamTarget(
+        of target: WikiAPIConflictTarget
+    ) -> WikiApiServiceProvider.Jobs.ConflictTarget {
+        switch target.target {
+        case .page(let page): return .page(page.value)
+        case .wikiIndex: return .index
+        case nil: return .index
+        }
+    }
+
+    /// The seam role of a wire `ConflictTextRole`.
+    private static func conflictRole(
+        _ role: WikiAPIConflictTextRole
+    ) -> WikiApiServiceProvider.Jobs.ConflictTextRole {
+        switch role {
+        case .base: return .base
+        case .current: return .current
+        case .proposed: return .proposed
+        case .unspecified, .UNRECOGNIZED: return .proposed
         }
     }
 
@@ -548,6 +600,14 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             return .notFound(
                 reason: .sourceNotFound,
                 message: "No source \(sourceID) in wiki \(wikiID)")
+        case .wikiIndexVersion(let version):
+            return .notFound(
+                reason: .contentNotFound,
+                message: "No wiki index version \(version) in wiki \(wikiID)")
+        case .conflictText(let jobID, _, _, _):
+            return .notFound(
+                reason: .contentNotFound,
+                message: "No conflict text for job \(jobID) in wiki \(wikiID)")
         }
     }
 
@@ -846,44 +906,315 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         }
     }
 
-    // MARK: - Not-yet-served operations
-
-    /// The four operations of the next slice (the change log, the conflict
-    /// list and its resolution, and the watch stream). Each fails typed
-    /// UNIMPLEMENTED carrying REASON_NOT_IMPLEMENTED — polling ListJobs
-    /// still works for every client per the contract.
-    private static func unimplemented(_ operation: String) -> WikiApiFailure {
-        WikiApiFailure(
-            code: .unimplemented, reason: .notImplemented,
-            message: "\(operation) is not served by this server yet")
-    }
+    // MARK: - ListJobChanges
 
     public func listJobChanges(
         request: GRPCCore.ServerRequest<WikiAPIListJobChangesRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIListJobChangesReply> {
-        try await wire(request.metadata) { _ in throw Self.unimplemented("ListJobChanges") }
+        try await wire(request.metadata) { session in
+            let message = request.message
+            guard !message.wikiID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("ListJobChanges requires a wiki id")
+            }
+            guard !message.jobID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("ListJobChanges requires a job id")
+            }
+            let pageSize = message.pageSize == 0
+                ? Self.defaultPageSize
+                : min(message.pageSize, Self.maxPageSize)
+            let (changes, nextCursor) = try await jobs.listChanges(session, .init(
+                caller: caller(session), wikiID: message.wikiID.value,
+                jobID: message.jobID.value,
+                pageSize: pageSize,
+                cursor: message.hasPageCursor ? message.pageCursor : nil))
+            let reply = WikiAPIListJobChangesReply.with {
+                $0.changes = changes.map { change in
+                    .with { wire in
+                        if let pageID = change.pageID {
+                            wire.page = .with { $0.value = pageID }
+                            if let versionID = change.pageVersionID {
+                                wire.pageVersion = .with { $0.value = versionID }
+                            }
+                        } else {
+                            wire.wikiIndex = .with { _ in }
+                            if let indexVersion = change.indexVersion {
+                                wire.indexContent = .with {
+                                    $0.wikiIndexVersion = .with {
+                                        $0.version = indexVersion
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let nextCursor { $0.nextPageCursor = nextCursor }
+            }
+            return GRPCCore.ServerResponse(message: reply)
+        }
     }
+
+    // MARK: - ListJobConflicts
 
     public func listJobConflicts(
         request: GRPCCore.ServerRequest<WikiAPIListJobConflictsRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIListJobConflictsReply> {
-        try await wire(request.metadata) { _ in throw Self.unimplemented("ListJobConflicts") }
+        try await wire(request.metadata) { session in
+            let message = request.message
+            guard !message.wikiID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("ListJobConflicts requires a wiki id")
+            }
+            guard !message.jobID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("ListJobConflicts requires a job id")
+            }
+            let pageSize = message.pageSize == 0
+                ? Self.defaultPageSize
+                : min(message.pageSize, Self.maxPageSize)
+            let (rows, nextCursor) = try await jobs.listConflicts(session, .init(
+                caller: caller(session), wikiID: message.wikiID.value,
+                jobID: message.jobID.value,
+                pageSize: pageSize,
+                cursor: message.hasPageCursor ? message.pageCursor : nil))
+            let reply = WikiAPIListJobConflictsReply.with {
+                $0.conflicts = rows.map { row in
+                    .with { conflict in
+                        switch row.target {
+                        case .page(let pageID):
+                            conflict.target = .with { $0.page = .with { $0.value = pageID } }
+                        case .index:
+                            conflict.target = .with { $0.wikiIndex = .with { _ in } }
+                        }
+                        if let title = row.title { conflict.title = title }
+                        conflict.revision = Self.revisionBytes(row.revisionHex)
+                        if let base = row.baseText {
+                            conflict.base = Self.conflictRef(
+                                jobID: message.jobID.value, target: row.target,
+                                role: .base)
+                            conflict.baseBytes = UInt64(Data(base.utf8).count)
+                        }
+                        if let current = row.currentText {
+                            conflict.current = Self.conflictRef(
+                                jobID: message.jobID.value, target: row.target,
+                                role: .current)
+                            conflict.currentBytes = UInt64(Data(current.utf8).count)
+                        }
+                        conflict.proposed = Self.conflictRef(
+                            jobID: message.jobID.value, target: row.target, role: .proposed)
+                        conflict.proposedBytes = UInt64(Data(row.proposedText.utf8).count)
+                    }
+                }
+                if let nextCursor { $0.nextPageCursor = nextCursor }
+            }
+            return GRPCCore.ServerResponse(message: reply)
+        }
     }
+
+    // MARK: - ResolveJobConflict
 
     public func resolveJobConflict(
         request: GRPCCore.ServerRequest<WikiAPIResolveJobConflictRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIResolveJobConflictReply> {
-        try await wire(request.metadata) { _ in throw Self.unimplemented("ResolveJobConflict") }
+        try await wire(request.metadata) { session in
+            let message = request.message
+            guard !message.wikiID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("ResolveJobConflict requires a wiki id")
+            }
+            guard !message.jobID.value.isEmpty else {
+                throw WikiApiFailure.invalidRequest("ResolveJobConflict requires a job id")
+            }
+            guard message.revision.count > 0 else {
+                throw WikiApiFailure.invalidRequest(
+                    "ResolveJobConflict requires the revision token it reviewed")
+            }
+            let target: Jobs.ConflictTarget
+            switch message.target.target {
+            case .page(let page):
+                guard !page.value.isEmpty else {
+                    throw WikiApiFailure.invalidRequest(
+                        "ResolveJobConflict's page target requires a page id")
+                }
+                target = .page(page.value)
+            case .wikiIndex:
+                target = .index
+            case nil:
+                throw WikiApiFailure.invalidRequest("ResolveJobConflict requires a target")
+            }
+            let resolution: Jobs.ResolutionArm
+            switch message.resolution {
+            case .keepCurrent:
+                resolution = .keepCurrent
+            case .acceptProposed:
+                resolution = .acceptProposed
+            case .mergedBody(let body):
+                switch body.body {
+                case .inline(let data):
+                    guard data.count <= Int(Self.maxInlineBytes) else {
+                        throw WikiApiFailure(
+                            code: .resourceExhausted, reason: .tooLarge,
+                            message: "Merged body carries \(data.count) bytes, "
+                                + "above max_inline_bytes \(Self.maxInlineBytes)")
+                    }
+                    resolution = .mergedBody(inline: data)
+                case .upload(let upload):
+                    guard upload.sha256.count == 32 else {
+                        throw WikiApiFailure.invalidRequest(
+                            "A merged-body upload requires the 32-byte SHA-256")
+                    }
+                    resolution = .mergedBodyUpload(
+                        uploadID: upload.uploadID.value, sha256: upload.sha256)
+                case nil:
+                    throw WikiApiFailure.invalidRequest(
+                        "merged_body requires inline bytes or a sealed upload")
+                }
+            case nil:
+                throw WikiApiFailure.invalidRequest("ResolveJobConflict requires one resolution")
+            }
+            let record = try await jobs.resolve(session, .init(
+                caller: caller(session), wikiID: message.wikiID.value,
+                jobID: message.jobID.value, target: target,
+                revision: message.revision, resolution: resolution))
+            return GRPCCore.ServerResponse(message: .with { $0.job = Self.wireJob(record) })
+        }
     }
+
+    /// The typed UNIMPLEMENTED failure (REASON_NOT_IMPLEMENTED) for the one
+    /// optional operation this mount may not serve: WatchJobs without the
+    /// `job_watch` hub. Polling ListJobs works for every client per the
+    /// contract.
+    static func unimplemented(_ operation: String) -> WikiApiFailure {
+        WikiApiFailure(
+            code: .unimplemented, reason: .notImplemented,
+            message: "\(operation) is not served by this server yet")
+    }
+
+    // MARK: - WatchJobs
 
     public func watchJobs(
         request: GRPCCore.ServerRequest<WikiAPIWatchJobsRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.StreamingServerResponse<WikiAPIJobEvent> {
-        try await wire(request.metadata) { _ in throw Self.unimplemented("WatchJobs") }
+        // Authenticated FIRST (the same wire() gate as every unary call);
+        // the stream body then runs under the session it admitted.
+        guard let session = authorizer.sessionContext(from: request.metadata) else {
+            throw WikiApiFailure(
+                code: .unauthenticated, reason: .unauthenticated,
+                message: "Missing, expired, or revoked session credential")
+                .googleRPCStatus(serverInstanceID: serverInstanceID)
+        }
+        guard let hub = jobs.eventHub else {
+            // A server without the job_watch feature fails typed
+            // UNIMPLEMENTED (contract § Events); polling ListJobs works.
+            throw Self.unimplemented("WatchJobs")
+        }
+        let message = request.message
+        guard !message.wikiID.value.isEmpty else {
+            throw WikiApiFailure.invalidRequest("WatchJobs requires a wiki id")
+        }
+        let resume: WikiApiJobEventHub.Position?
+        if message.hasResumeCursor {
+            resume = .init(
+                epoch: message.resumeCursor.epoch,
+                sequence: message.resumeCursor.sequence)
+        } else {
+            resume = nil
+        }
+        // Registration keyed by a unique per-stream id scoped to THIS
+        // caller — never the session context's credentialHex, which is a
+        // constant for every proxy-admitted call. Opened atomically with the
+        // replay snapshot, so no event falls between replay and live.
+        let opened = try hub.openStream(
+            callerLogin: principal(session).login, wikiID: message.wikiID.value,
+            resumeCursor: resume)
+        let stream = opened.stream
+        let streamEpoch = opened.epoch
+        // The reader loop below is the ONLY writer, and it runs sequentially
+        // inside this one RPC — the box keeps that explicit for Sendable.
+        // swiftlint:disable:next nonisolated_unsafe
+        nonisolated(unsafe) var nextSequence = resume?.sequence
+            ?? hub.position(wikiID: message.wikiID.value).sequence
+        return GRPCCore.StreamingServerResponse(metadata: [:]) { writer in
+            defer { hub.unregister(stream) }
+            // Replay: every retained event after the cursor, once, in order.
+            for event in opened.replay {
+                try await writer.write(Self.wireEvent(event, epoch: streamEpoch))
+                nextSequence = event.sequence
+            }
+            // Live tail: the coalesced tick wakes this loop; the LOG — not
+            // the tick count — is the delivery truth, so a burst collapses
+            // to one tick and the loop drains everything past its cursor.
+            for await _ in opened.ticks {
+                let batch = hub.eventsAfter(stream: stream, after: nextSequence)
+                if batch.beyondRetention {
+                    // The irrecoverable gap (contract § Events: on overflow
+                    // or an epoch change the stream fails and the client
+                    // repeats the ListJobs → subscribe sequence).
+                    throw WikiApiFailure(
+                        code: .failedPrecondition, reason: .resyncRequired,
+                        message: "The job event stream fell behind the retained window")
+                }
+                for event in batch.events {
+                    try await writer.write(Self.wireEvent(event, epoch: streamEpoch))
+                    nextSequence = event.sequence
+                }
+            }
+            // Tick channel finished by unregister (revocation or shutdown):
+            // a plain end, the client resyncs from ListJobs.
+            return GRPCCore.Metadata()
+        }
+    }
+
+    /// The wire `JobEvent` for one hub hint, labeled with the epoch the
+    /// stream was opened under.
+    private static func wireEvent(
+        _ event: WikiApiJobEventHub.Event, epoch: UInt64
+    ) -> WikiAPIJobEvent {
+        .with {
+            $0.cursor = .with {
+                $0.epoch = epoch
+                $0.sequence = event.sequence
+            }
+            $0.jobID = .with { $0.value = event.jobID }
+            $0.revision = event.revision
+        }
+    }
+
+    /// The opaque review token from its ledger hex form.
+    static func revisionBytes(_ hex: String) -> Data {
+        var bytes: [UInt8] = []
+        var index = hex.startIndex
+        while index < hex.endIndex,
+              let next = hex.index(index, offsetBy: 2, limitedBy: hex.endIndex),
+              let byte = UInt8(hex[index ..< next], radix: 16) {
+            bytes.append(byte)
+            index = next
+        }
+        return Data(bytes)
+    }
+
+    /// The `ContentRef` naming one conflict text, carrying the same
+    /// revision token the Conflict listed (contract § Reading a conflict:
+    /// a read cannot mix two versions of a conflict).
+    static func conflictRef(
+        jobID: String, target: Jobs.ConflictTarget, role: Jobs.ConflictTextRole
+    ) -> WikiAPIContentRef {
+        .with { reference in
+            reference.conflictText = .with { text in
+                text.jobID = .with { $0.value = jobID }
+                switch target {
+                case .page(let pageID):
+                    text.target = .with { $0.page = .with { $0.value = pageID } }
+                case .index:
+                    text.target = .with { $0.wikiIndex = .with { _ in } }
+                }
+                switch role {
+                case .base: text.role = .base
+                case .current: text.role = .current
+                case .proposed: text.role = .proposed
+                }
+            }
+        }
     }
 }
 
