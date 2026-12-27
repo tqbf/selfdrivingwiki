@@ -29,5 +29,10 @@
 /// - gRPC retries and hedging are DISABLED end-to-end (no service config
 ///   retry policy is negotiated; clients implement their own bounded
 ///   bootstrap/subscription-recovery backoff only).
+/// - Every RPC carries one api-scope tag in the comment line directly
+///   above it (plans/single-application-api.md, decision D5):
+///   `api-scope: internal` stays on the app–daemon contract;
+///   `api-scope: pending-public(#<issue>)` moves to `wiki.api.v1`, tracked
+///   by the issue. `AppDaemonProtoCoverageTests` enforces the grammar.
 
 // This file contained no messages, enums, or extensions.

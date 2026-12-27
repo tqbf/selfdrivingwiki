@@ -41,6 +41,20 @@ struct DocumentationContractTests {
     ]
     private static let markdownRendererPhase5InventoryPath = "plans/markdown-renderer-phase5-package-inline-test-inventory.json"
     private static let markdownRendererPhase5ProgressHeading = "# Markdown renderer Phase 5 package-inline seam and evidence"
+    private static let singleApplicationAPIPlanPath = "plans/single-application-api.md"
+    private static let singleApplicationAPIProgressHeading = "# One application API plan of record"
+    /// Section headings the one-application-API plan of record must keep.
+    private static let requiredSingleApplicationAPIPlanMarkers = [
+        "## Why this plan exists",
+        "## Decisions",
+        "## Current state",
+        "## The overlap between the two contracts",
+        "## Queue items and jobs",
+        "## Phases",
+        "## Test plan",
+        "## Risks",
+        "## Conditions for full convergence",
+    ]
 
     @Test func pageSourceIDPlanIsIndexedAndComplete() throws {
         let root = try #require(Self.locateRepositoryRoot())
@@ -337,6 +351,44 @@ struct DocumentationContractTests {
             #expect(entry.contents.contains("\n## Progress\n"), "missing progress heading: \(entry.url.lastPathComponent)")
             #expect(entry.contents.contains("\n## Verification\n"), "missing verification heading: \(entry.url.lastPathComponent)")
         }
+    }
+
+    @Test func singleApplicationAPIPlanIsIndexedAndComplete() throws {
+        let root = try #require(Self.locateRepositoryRoot())
+        let plan = try String(
+            contentsOf: root.appendingPathComponent(Self.singleApplicationAPIPlanPath),
+            encoding: .utf8
+        )
+        let index = try String(
+            contentsOf: root.appendingPathComponent("PLAN.md"),
+            encoding: .utf8
+        )
+        let progress = try Self.readProgressEntries(from: root)
+
+        #expect(index.contains("[`\(Self.singleApplicationAPIPlanPath)`](\(Self.singleApplicationAPIPlanPath))"))
+        #expect(progress.contains(Self.singleApplicationAPIProgressHeading))
+        for marker in Self.requiredSingleApplicationAPIPlanMarkers {
+            #expect(plan.contains(marker), "missing documentation marker: \(marker)")
+        }
+    }
+
+    /// The app–daemon migration status must match the record. The store
+    /// cutover landed in #1490–#1508. The one-application-API plan owns the
+    /// remaining convergence. The two stale sentences must not return.
+    @Test func appDaemonMigrationStatusMatchesTheRecord() throws {
+        let root = try #require(Self.locateRepositoryRoot())
+        let wireContract = try String(
+            contentsOf: root.appendingPathComponent("plans/app-daemon-wire-contract.md"),
+            encoding: .utf8
+        )
+        let index = try String(
+            contentsOf: root.appendingPathComponent("PLAN.md"),
+            encoding: .utf8
+        )
+
+        #expect(!wireContract.contains("families NOT migrated"))
+        #expect(wireContract.contains(Self.singleApplicationAPIPlanPath))
+        #expect(!index.contains("Family migration (store/queue/chat) and cutover remain"))
     }
 
     private static func locateRepositoryRoot() -> URL? {
