@@ -112,7 +112,7 @@ jobs:
         # capacity constraint before the second attempt finished).
         timeout-minutes: 45
         env:
-          SKIP: 'CLITantivyLegResolverTests|TantivySmokeTests|TantivyShadowIndexTests|TantivyBM25LegCutoverTests|TantivyAutocompleteTests|RunAwaitsTurnTests|SourceEmbeddingSearchTests|PdfExtractionServiceTests|YouTubeEmbedWebViewTests|QuoteHighlightWebViewTests|SplitDiffSnapshotTests|BlobSchemeHandlerTests|ReaderRenderPerfTests|TransclusionEmbedTests|PageDetailViewHostedTests|PageVersionTests|EnumeratorDeletionTests|BlobVacuumTests|AgentCASTests|GenerationGateLaneTests|WorkspaceStagingTests|WorkspaceMergeCompletenessTests|IngestIsolationTests|IngestGateTests|ChatSummaryTests|ProjectionTreeTests|SessionManagerTests|SidebarDropBuilderIntegrationTests|MediaEmbedPlayerTests|Phase6PinningModelTests|DropLinkTextViewDropTests|ComposerTextViewTests|EditorAutocompleteHostedTests|ComposerAutocompleteHostedTests|ChatAutocompleteSelectionTests|ChatAutocompletePanelPlacementTests|ActivityPermissionPendingRowTests|AddressBarLayoutHostedTests|BookmarkInsertPositionTests|SidebarDragPasteboardBridgeTests|SidebarSelectAllShortcutTests|SourceWebAnchorTests|FootnoteAnchorTests|RetryStuckRegressionTests|ExternalWriteBookmarkRefreshTests|ExternalWriteDraftRefreshTests|RuntimeCommandLocatorIntegrationTests|ManagedExtractorProcessExecutorTests|WikiApiSocketTests'
+          SKIP: 'CLITantivyLegResolverTests|TantivySmokeTests|TantivyShadowIndexTests|TantivyBM25LegCutoverTests|TantivyAutocompleteTests|RunAwaitsTurnTests|SourceEmbeddingSearchTests|PdfExtractionServiceTests|YouTubeEmbedWebViewTests|QuoteHighlightWebViewTests|SplitDiffSnapshotTests|BlobSchemeHandlerTests|ReaderRenderPerfTests|TransclusionEmbedTests|PageDetailViewHostedTests|PageVersionTests|EnumeratorDeletionTests|BlobVacuumTests|AgentCASTests|GenerationGateLaneTests|WorkspaceStagingTests|WorkspaceMergeCompletenessTests|IngestIsolationTests|IngestGateTests|ChatSummaryTests|ProjectionTreeTests|SessionManagerTests|SidebarDropBuilderIntegrationTests|MediaEmbedPlayerTests|Phase6PinningModelTests|DropLinkTextViewDropTests|ComposerTextViewTests|EditorAutocompleteHostedTests|ComposerAutocompleteHostedTests|ChatAutocompleteSelectionTests|ChatAutocompletePanelPlacementTests|ActivityPermissionPendingRowTests|AddressBarLayoutHostedTests|BookmarkInsertPositionTests|SidebarDragPasteboardBridgeTests|SidebarSelectAllShortcutTests|SourceWebAnchorTests|FootnoteAnchorTests|RetryStuckRegressionTests|ExternalWriteBookmarkRefreshTests|ExternalWriteDraftRefreshTests|RuntimeCommandLocatorIntegrationTests|ManagedExtractorProcessExecutorTests|WikiApiSocketTests|WikiApiUploadSocketTests|WikiApiJobSocketTests'
         # The chunk carries timing-sensitive contracts (gate margins,
         # concurrency high-water marks, boot budgets) that intermittently
         # starve on the shared runner pool: 2026-12-15 failed four runs on
@@ -215,10 +215,11 @@ jobs:
         # In the parallel core run on the 3-vCPU runner their RPCs starve past
         # their deadlines, and the starvation cascades into timed waits in
         # unrelated suites (2026-12-26: #1536 failed on two different socket
-        # tests per run, plus SourceEmbeddingSchedulerTests). Serialized here
-        # like the other live-server families; they still run in `make test`.
+        # tests per run, plus SourceEmbeddingSchedulerTests; #1537 also
+        # failed the process-owner readiness test). Serialized here like the
+        # other live-server families; they still run in `make test`.
         timeout-minutes: 15
-        run: scripts/ci-retry.sh env SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect 'WikiApi socket reads' --filter 'WikiApiSocketTests'
+        run: scripts/ci-retry.sh env SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect 'WikiApi socket reads' --filter 'WikiApiSocketTests|WikiApiUploadSocketTests|WikiApiJobSocketTests'
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.0'
