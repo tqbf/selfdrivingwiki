@@ -119,12 +119,13 @@ run the same authorization code and the same tests.
 - **Restart recovery and conflict resolution exist for daemon ingestion**
   (#1524, #1525, `plans/daemon-ingestion-workspaces.md`). Schema v60 links a
   queue item to its workspace.
-- **`wiki.api.v1` is schema-only** (#1526). Its generated Swift is
-  messages-only: `run_codegen` in `scripts/app-daemon-proto.sh` runs
-  `protoc-gen-swift` alone for `PROTO_MODULE=wiki-api`. A service target
-  needs `GRPCCore` and `GRPCProtobuf`, as
+- **`wiki.api.v1` has generated service stubs.** `WikiAPIContract` holds
+  the messages. `WikiAPIGRPC` holds the generated `service.grpc.swift`
+  and links `GRPCCore` and `GRPCProtobuf`, as
   `Protocol/app-daemon/generated/swift/wikid/appdaemon/v1/service.grpc.swift`
-  does.
+  does. `run_codegen` in `scripts/app-daemon-proto.sh` runs
+  `protoc-gen-swift` and `protoc-gen-grpc-swift-2` for
+  `PROTO_MODULE=wiki-api`.
 - **The listener accepts more than one service.** `DaemonGRPCListener.start()`
   builds `GRPCServer(transport:services:)` with a services array
   (`Sources/WikiDaemonGRPC/DaemonGRPCListener.swift`).

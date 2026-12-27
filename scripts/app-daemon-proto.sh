@@ -83,6 +83,11 @@ case "$PROTO_MODULE" in
     CONTRACT_DOC="plans/application-protocol-v1.md"
     GENERATE_TARGET="generate-wiki-api-proto"
     UPDATE_BASELINE_TARGET="update-wiki-api-proto-baseline"
+    # The only schema that declares a service (WikiApi, 19 rpcs). The gRPC
+    # plugin runs on this file alone: emitting per input file, it would
+    # otherwise drop "This file contained no services" stubs next to the
+    # message bindings of the other six schemas.
+    SERVICE_PROTO="wiki/api/v1/service.proto"
     # The canonical breaking edit: remove contract_version from
     # GetCapabilitiesReply WITHOUT reserving the number/name. Not an ID
     # wrapper field — every wrapper's line is identical, so a deleted
@@ -284,8 +289,8 @@ cmd_tools() {
 
 require_tools() {
   # Every module requires all four tools: Buf drives lint + breaking for
-  # every module, and protoc-gen-grpc-swift-2 stays installed even though
-  # wiki-api codegen does not invoke it.
+  # every module, and both modules generate service stubs with
+  # protoc-gen-grpc-swift-2.
   for tool in protoc buf protoc-gen-swift protoc-gen-grpc-swift-2; do
     [ -x "$TOOLS_DIR/bin/$tool" ] || cmd_tools
   done
@@ -316,9 +321,14 @@ run_codegen() {
       )
       ;;
     wiki-api)
-      # Messages only: the application contract ships no service codegen.
-      # Clients speak plain gRPC/gRPC-Web; the generated messages are the
-      # only committed artifact (see plans/application-protocol-v1.md).
+      # Messages plus the WikiApi service client. The gRPC plugin runs in the
+      # SECOND invocation below over SERVICE_PROTO only (same pinned plugin
+      # and Visibility=Public option as the app-daemon arm), so the generated
+      # tree gains exactly one .grpc.swift and the message bindings here stay
+      # byte-identical. See plans/application-protocol-v1.md and
+      # plans/single-application-api.md Phase 2: the client stubs compile in
+      # the WikiAPIGRPC target; the messages remain the plain-contract
+      # surface (WikiAPIContract).
       plugin_args=(
         --plugin=protoc-gen-swift="$TOOLS_DIR/bin/protoc-gen-swift"
         --swift_opt=Visibility=Public
@@ -331,6 +341,24 @@ run_codegen() {
     "${plugin_args[@]}" \
     "${proto_files[@]}") \
     || fail "protoc generation failed"
+  case "$PROTO_MODULE" in
+    wiki-api)
+      # Second invocation: the WikiApi service client (service.grpc.swift),
+      # generated from SERVICE_PROTO alone so no "no services" stubs appear
+      # for the message-only schemas. ExtraModuleImports names the message
+      # target: the plugin assumes messages and stubs share one Swift module
+      # (true for app-daemon), so the stub would not see WikiAPIContract's
+      # types without the explicit import.
+      (cd "$PROTO_DIR" && "$TOOLS_DIR/protoc-dist/bin/protoc" \
+        -I proto -I "$TOOLS_DIR/protoc-dist/include" \
+        --plugin=protoc-gen-grpc-swift-2="$TOOLS_DIR/bin/protoc-gen-grpc-swift-2" \
+        --grpc-swift-2_opt=Visibility=Public \
+        --grpc-swift-2_opt=ExtraModuleImports=WikiAPIContract \
+        --grpc-swift-2_out="$out" \
+        "$SERVICE_PROTO") \
+        || fail "protoc service stub generation failed"
+      ;;
+  esac
 }
 
 write_descriptor_json() {

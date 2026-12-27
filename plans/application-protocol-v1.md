@@ -3,8 +3,9 @@
 The interface between Self Driving Wiki clients and the application server.
 A Mac app, phone, browser, or CLI submits a document and reads the result
 through this contract. The schemas live in
-`Protocol/wiki-api/proto/wiki/api/v1/`; the generated Swift messages are
-committed under `Protocol/wiki-api/generated/swift/`. The gate is
+`Protocol/wiki-api/proto/wiki/api/v1/`; the generated Swift messages and
+the `WikiApi` gRPC client are committed under
+`Protocol/wiki-api/generated/swift/`. The gate is
 `make check-wiki-api-proto`.
 
 This document is the contract the first server implementation is built and
