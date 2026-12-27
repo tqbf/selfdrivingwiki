@@ -277,6 +277,44 @@ struct WikiApiSocketTests {
                     metadata: Self.authorization(bearer)),
                 options: Self.callOptions())
         }
+
+        func listJobChanges(bearer: String?) async throws -> WikiAPIListJobChangesReply {
+            try await stub.listJobChanges(
+                request: ClientRequest(
+                    message: WikiAPIListJobChangesRequest(),
+                    metadata: Self.authorization(bearer)),
+                options: Self.callOptions())
+        }
+
+        func listJobConflicts(bearer: String?) async throws -> WikiAPIListJobConflictsReply {
+            try await stub.listJobConflicts(
+                request: ClientRequest(
+                    message: WikiAPIListJobConflictsRequest(),
+                    metadata: Self.authorization(bearer)),
+                options: Self.callOptions())
+        }
+
+        func resolveJobConflict(bearer: String?) async throws -> WikiAPIResolveJobConflictReply {
+            try await stub.resolveJobConflict(
+                request: ClientRequest(
+                    message: WikiAPIResolveJobConflictRequest(),
+                    metadata: Self.authorization(bearer)),
+                options: Self.callOptions())
+        }
+
+        func watchJobs(bearer: String?) async throws -> Bool {
+            // The typed UNIMPLEMENTED failure surfaces while DRAINING the
+            // response body, not on the call itself — consume the stream.
+            try await stub.watchJobs(
+                request: ClientRequest(
+                    message: WikiAPIWatchJobsRequest(),
+                    metadata: Self.authorization(bearer)),
+                options: Self.callOptions()
+            ) { response in
+                for try await _ in response.messages {}
+                return true
+            }
+        }
     }
 
     // MARK: - Failure assertions
@@ -336,7 +374,8 @@ struct WikiApiSocketTests {
         #expect(reply.contractVersion == WikiApiServiceProvider.contractVersion)
         #expect(reply.principal.login == NSUserName())
         #expect(!reply.principal.hasDisplayName)
-        #expect(reply.supportedIntents.isEmpty)
+        // SubmitJob is served: both v1 intent arms are advertised.
+        #expect(reply.supportedIntents == WikiApiServiceProvider.supportedIntents)
         #expect(reply.features.isEmpty)
         #expect(reply.maxMessageBytes == WikiApiServiceProvider.maxMessageBytes)
         #expect(reply.maxReadBytes == WikiApiServiceProvider.maxReadBytes)
@@ -586,20 +625,48 @@ struct WikiApiSocketTests {
 
     // MARK: - Unserved operations
 
-    @Test("SubmitJob fails UNIMPLEMENTED with a typed detail")
+    /// The next slice serves the change log, the conflict list and its
+    /// resolution, and the watch stream; everything else this phase serves.
+    @Test("The four unserved job operations fail UNIMPLEMENTED with a typed detail")
     func notServedOperationFailsUnimplemented() async throws {
         let harness = try await Harness.make()
         defer { Task { await harness.stop() } }
         let client = try WikiAPIClient(socketPath: harness.listener.socketPath)
         defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "jobs")
 
-        do {
-            _ = try await client.submitJob(bearer: try harness.validBearer(connectionID: "jobs"))
-            Issue.record("SubmitJob is not served in this phase")
-        } catch {
-            let detail = try Self.requireDetail(error, code: .unimplemented, reason: .notImplemented)
-            #expect(!detail.message.isEmpty)
-            #expect(!detail.retryable)
+        func requireUnimplemented(
+            _ name: String, sourceLocation: SourceLocation,
+            _ operation: () async throws -> Void
+        ) async {
+            do {
+                try await operation()
+                Issue.record("\(name) is not served in this phase",
+                             sourceLocation: sourceLocation)
+            } catch {
+                do {
+                    let detail = try Self.requireDetail(
+                        error, code: .unimplemented, reason: .notImplemented,
+                        sourceLocation: sourceLocation)
+                    #expect(!detail.message.isEmpty, sourceLocation: sourceLocation)
+                    #expect(!detail.retryable, sourceLocation: sourceLocation)
+                } catch {
+                    Issue.record("\(error)", sourceLocation: sourceLocation)
+                }
+            }
+        }
+
+        await requireUnimplemented("ListJobChanges", sourceLocation: #_sourceLocation) {
+            _ = try await client.listJobChanges(bearer: bearer)
+        }
+        await requireUnimplemented("ListJobConflicts", sourceLocation: #_sourceLocation) {
+            _ = try await client.listJobConflicts(bearer: bearer)
+        }
+        await requireUnimplemented("ResolveJobConflict", sourceLocation: #_sourceLocation) {
+            _ = try await client.resolveJobConflict(bearer: bearer)
+        }
+        await requireUnimplemented("WatchJobs", sourceLocation: #_sourceLocation) {
+            _ = try await client.watchJobs(bearer: bearer)
         }
     }
 }
