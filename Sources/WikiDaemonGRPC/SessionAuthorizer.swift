@@ -19,7 +19,12 @@ public struct SessionAuthorizer: Sendable {
     /// `DaemonSessionStore.validate(bearerHex:)`.
     public typealias Validator = @Sendable (String) -> DaemonSessionStore.SessionContext?
 
+    /// The credential validator (socket semantics: a session bearer; the
+    /// proxy bridge: an already-admitted asserted login).
     private let validate: Validator
+    /// The whole-request admission (default: shared bearer parse + validate;
+    /// the trusted-proxy mount replaces it with its own two-key decision).
+    private let admit: @Sendable (GRPCCore.Metadata) -> DaemonSessionStore.SessionContext?
 
     /// Production: validate against the daemon's session store.
     public init(store: DaemonSessionStore) {
@@ -29,6 +34,25 @@ public struct SessionAuthorizer: Sendable {
     /// Tests and alternate mounts: validate against any seam.
     public init(validate: @escaping Validator) {
         self.validate = validate
+        self.admit = { metadata in Self.bearerHex(from: metadata).flatMap(validate) }
+    }
+
+    /// Trusted-proxy mounts (D10, Phase 4): the authenticator owns the whole
+    /// admission decision — the proxy's shared credential in its configured
+    /// metadata key and the caller identity assertion in its configured key
+    /// — so the loopback listener and the socket run the SAME authorization
+    /// shape with transport-specific authentication in front.
+    public init(authenticatingWith proxy: TrustedProxyAuthenticator) {
+        self.validate = { proxy.sessionContext(forAssertedLogin: $0) }
+        self.admit = { proxy.sessionContext(from: $0) }
+    }
+
+    private init(
+        validate: @escaping Validator,
+        admit: @escaping @Sendable (GRPCCore.Metadata) -> DaemonSessionStore.SessionContext?
+    ) {
+        self.validate = validate
+        self.admit = admit
     }
 
     /// The bearer credential carried in request metadata, or nil when the
@@ -52,13 +76,13 @@ public struct SessionAuthorizer: Sendable {
         validate(bearerHex)
     }
 
-    /// The session context for a request's bearer credential, or nil when
-    /// the credential is missing or does not validate. Callers that need to
-    /// distinguish "no credential" from "invalid credential" use
-    /// ``bearerHex(from:)`` first.
+    /// The session context for a request's credential, or nil when the
+    /// request is not admitted. Callers that need to distinguish "no
+    /// credential" from "invalid credential" use ``bearerHex(from:)`` first
+    /// (socket mounts only — the proxy's two-key decision has no such split,
+    /// and the contract wants every rejection to look alike).
     public func sessionContext(from metadata: GRPCCore.Metadata) -> DaemonSessionStore.SessionContext? {
-        guard let bearer = Self.bearerHex(from: metadata) else { return nil }
-        return sessionContext(bearerHex: bearer)
+        admit(metadata)
     }
 }
 #endif

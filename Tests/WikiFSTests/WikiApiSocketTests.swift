@@ -121,7 +121,7 @@ struct WikiApiSocketTests {
                 handlers: .init(listWikis: { AppDaemonListWikisReply() }))
             let wikiAPI = WikiApiServiceProvider(
                 authorizer: SessionAuthorizer(store: store),
-                principal: { WikiApiServiceProvider.Principal(login: NSUserName()) },
+                principal: { _ in WikiApiServiceProvider.Principal(login: NSUserName()) },
                 reads: fixtureReads())
             let listener = try DaemonGRPCListener(
                 containerDirectory: base,

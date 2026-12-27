@@ -1,9 +1,11 @@
 # One application API
 
-Status: **Phases 0, 1, and 3 are implemented. Phase 2 is in progress.** The
-daemon serves the `wiki.api.v1` reads on its socket. Uploads, job
-operations, and app adoption remain in Phase 2. Phase 4 and Phase 5
-remain. Decisions D1–D10 were settled in planning on 2026-12-26.
+Status: **Phases 0, 1, 3, and 4 are implemented. Phase 2 is in progress.**
+The daemon serves the reads, the uploads, and six core job operations of
+`wiki.api.v1` on its socket. The application server serves the reads
+behind the trusted proxy. Four job operations and app adoption remain in
+Phase 2. Phase 5 remains gated by its conditions. Decisions D1–D10 were
+settled in planning on 2026-12-26.
 
 ## Why this plan exists
 
