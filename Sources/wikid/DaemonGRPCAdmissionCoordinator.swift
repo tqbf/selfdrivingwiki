@@ -100,11 +100,26 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
     ) -> (appDaemon: AppDaemonServiceProvider, wikiAPI: WikiApiServiceProvider) {
         var handlers = registryMutations ?? AppDaemonServiceProvider.Handlers(listWikis: listWikisHandler)
         handlers.listWikis = listWikisHandler
-        let appDaemon = AppDaemonServiceProvider(store: store, hub: hub, handlers: handlers)
+        let appDaemon = makeProvider(
+            store: store, hub: hub, listWikisHandler: listWikisHandler,
+            registryMutations: registryMutations)
         let wikiAPI = makeWikiAPIProvider(
             store: store, listWikisHandler: listWikisHandler,
             handlers: handlers, sourceReads: wikiAPISourceReads)
         return (appDaemon, wikiAPI)
+    }
+
+    /// The app–daemon provider alone. `makeProviders` builds both mounts for
+    /// the listener; a caller that needs only the app–daemon service (the
+    /// hosted gRPC store suites) uses this.
+    static func makeProvider(
+        store: DaemonSessionStore, hub: DaemonRegistryEventHub,
+        listWikisHandler: @escaping @Sendable () async throws -> AppDaemonListWikisReply,
+        registryMutations: AppDaemonServiceProvider.Handlers?
+    ) -> AppDaemonServiceProvider {
+        var handlers = registryMutations ?? AppDaemonServiceProvider.Handlers(listWikis: listWikisHandler)
+        handlers.listWikis = listWikisHandler
+        return AppDaemonServiceProvider(store: store, hub: hub, handlers: handlers)
     }
 
     /// The WikiApi provider mount (D3 + D9): on the socket the principal is
