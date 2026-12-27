@@ -360,6 +360,11 @@ let package = Package(
             dependencies: [
                 "WikiDaemonContract",
                 "WikiDaemonGRPCContract",
+                // The wiki.api.v1 stubs: WikiApiServiceProvider (mounted by
+                // DaemonGRPCListener) conforms to the generated service
+                // protocol (D3, plans/single-application-api.md Phase 2).
+                "WikiAPIContract",
+                "WikiAPIGRPC",
                 // DebugLog (os_log) — teardown failures must stay visible
                 // in Console.app per the house logging rule.
                 "WikiFSTypes",

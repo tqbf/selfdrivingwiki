@@ -48,6 +48,10 @@ public final class DaemonGRPCListener: @unchecked Sendable {
     public let socketPath: String
     private let directoryPath: String
     private let provider: AppDaemonServiceProvider
+    /// The wiki.api.v1 read service mounted beside the app–daemon service
+    /// (D3, plans/single-application-api.md Phase 2): one component on the
+    /// same Unix-socket endpoint, sharing the socket's session admission.
+    private let wikiAPIProvider: WikiApiServiceProvider
     /// Runs after the serving task winds down, before unlink: the caller
     /// composes session revocation + stream termination + hub close here, so
     /// the ordering "revoke → await listener shutdown → unlink under guard →
@@ -98,12 +102,14 @@ public final class DaemonGRPCListener: @unchecked Sendable {
     public init(
         containerDirectory: URL,
         provider: AppDaemonServiceProvider,
+        wikiAPIProvider: WikiApiServiceProvider,
         onShutdown: @escaping @Sendable () async -> Void,
         servingProbeInterval: Duration = .milliseconds(20)
     ) throws {
         self.socketPath = try DaemonGRPCSocketPaths.socketPath(inContainer: containerDirectory)
         self.directoryPath = DaemonGRPCSocketPaths.directory(inContainer: containerDirectory).path
         self.provider = provider
+        self.wikiAPIProvider = wikiAPIProvider
         self.onShutdown = onShutdown
         self.servingProbeInterval = servingProbeInterval
         self.guardPath = DaemonGRPCSocketPaths.guardPath(inContainer: containerDirectory)
@@ -179,7 +185,7 @@ public final class DaemonGRPCListener: @unchecked Sendable {
         let transport = HTTP2ServerTransport.Posix(
             address: .unixDomainSocket(path: socketPath),
             transportSecurity: .plaintext)
-        let server = GRPCServer(transport: transport, services: [provider])
+        let server = GRPCServer(transport: transport, services: [provider, wikiAPIProvider])
         let failureBox = serverFailure
         let task = Task<Void, Never> {
             do {

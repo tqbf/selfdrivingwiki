@@ -446,6 +446,10 @@ private struct InteropHarness {
         let listener = try DaemonGRPCListener(
             containerDirectory: container,
             provider: provider,
+            wikiAPIProvider: WikiApiServiceProvider(
+                authorizer: SessionAuthorizer(store: store),
+                principal: { WikiApiServiceProvider.Principal(login: NSUserName()) },
+                reads: .init()),
             onShutdown: { store.revokeAll(); hub.closeAll() })
         try listener.start()
         try await listener.waitUntilServing(timeout: .seconds(10))

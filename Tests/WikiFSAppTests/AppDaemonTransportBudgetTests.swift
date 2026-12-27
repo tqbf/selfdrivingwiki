@@ -87,7 +87,13 @@ struct AppDaemonTransportBudgetTests {
         let sessions = DaemonSessionStore()
         let hub = DaemonRegistryEventHub()
         let provider = AppDaemonServiceProvider(store: sessions, hub: hub, handlers: makeGRPCStoreHandlers(daemon: daemon))
-        let listener = try DaemonGRPCListener(containerDirectory: directory, provider: provider) {
+        let listener = try DaemonGRPCListener(
+            containerDirectory: directory,
+            provider: provider,
+            wikiAPIProvider: WikiApiServiceProvider(
+                authorizer: SessionAuthorizer(store: sessions),
+                principal: { WikiApiServiceProvider.Principal(login: NSUserName()) },
+                reads: .init())) {
             sessions.revokeAll()
             hub.closeAll()
         }
