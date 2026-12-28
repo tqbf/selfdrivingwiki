@@ -184,8 +184,8 @@ struct AppDaemonSmoke {
             expiresAt: Date().addingTimeInterval(30)))
         defer { client.close() }
         try await client.bootstrap()
-        let wikis = try await client.listWikis()
-        print("app-daemon-smoke: listed \(wikis.wikis.count) wiki(s) over gRPC")
+        let snapshot = try await client.queueSnapshot()
+        print("app-daemon-smoke: queue snapshot over gRPC (\(snapshot.rows.count) row(s))")
 
         // 3. Live registry event leg: scratch wiki over the gRPC session,
         //    event over the gRPC hub.
@@ -234,7 +234,7 @@ struct AppDaemonSmoke {
             expiresAt: Date().addingTimeInterval(30)))
         defer { newClient.close() }
         try await newClient.bootstrap()
-        _ = try await newClient.listWikis()
+        _ = try await newClient.queueSnapshot()
         print("app-daemon-smoke: reconnected to new instance \(newInstanceID)")
     }
 }

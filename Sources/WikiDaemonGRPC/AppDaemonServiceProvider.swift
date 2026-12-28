@@ -367,17 +367,6 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
 
     // MARK: - Registry
 
-    public func listWikis(
-        request: GRPCCore.ServerRequest<AppDaemonListWikisRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.ServerResponse<AppDaemonListWikisReply> {
-        try await wire {
-            _ = try authenticate(request.metadata)
-            let reply = try await handlers.listWikis()
-            return GRPCCore.ServerResponse(message: reply)
-        }
-    }
-
     // MARK: - Events
 
     public func subscribeEvents(
@@ -599,28 +588,6 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         }
     }
 
-    public func getPage(
-        request: GRPCCore.ServerRequest<AppDaemonGetPageRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.ServerResponse<AppDaemonGetPageReply> {
-        try await wire {
-            let session = try authenticate(request.metadata)
-            let reply = try await handlers.getPage(session, request.message)
-            return GRPCCore.ServerResponse(message: reply)
-        }
-    }
-
-    public func listPages(
-        request: GRPCCore.ServerRequest<AppDaemonListPagesRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.ServerResponse<AppDaemonListPagesReply> {
-        try await wire {
-            let session = try authenticate(request.metadata)
-            let reply = try await handlers.listPages(session, request.message)
-            return GRPCCore.ServerResponse(message: reply)
-        }
-    }
-
     public func upsertPage(
         request: GRPCCore.ServerRequest<AppDaemonUpsertPageRequest>,
         context: GRPCCore.ServerContext
@@ -795,26 +762,6 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         }
     }
 
-    public func enqueueItem(
-        request: GRPCCore.ServerRequest<AppDaemonEnqueueItemRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.ServerResponse<AppDaemonEnqueueItemReply> {
-        try await wire {
-            let session = try authenticate(request.metadata)
-            return .init(message: try await handlers.enqueueItem(session, request.message))
-        }
-    }
-
-    public func cancelItem(
-        request: GRPCCore.ServerRequest<AppDaemonCancelItemRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.ServerResponse<AppDaemonCancelItemReply> {
-        try await wire {
-            let session = try authenticate(request.metadata)
-            return GRPCCore.ServerResponse(message: try await handlers.cancelItem(session, request.message))
-        }
-    }
-
     public func cancelAllInFlight(
         request: GRPCCore.ServerRequest<AppDaemonCancelAllInFlightRequest>,
         context: GRPCCore.ServerContext
@@ -822,16 +769,6 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
         try await wire {
             let session = try authenticate(request.metadata)
             return .init(message: try await handlers.cancelAllInFlight(session, request.message))
-        }
-    }
-
-    public func retryItem(
-        request: GRPCCore.ServerRequest<AppDaemonRetryItemRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.ServerResponse<AppDaemonRetryItemReply> {
-        try await wire {
-            let session = try authenticate(request.metadata)
-            return GRPCCore.ServerResponse(message: try await handlers.retryItem(session, request.message))
         }
     }
 

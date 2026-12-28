@@ -45,7 +45,7 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
     public enum Deadlines {
         /// The bootstrap exchange and the capabilities handshake.
         public static let handshake: Duration = .seconds(10)
-        /// Unary workload calls (first slice: ListWikis).
+        /// Unary workload calls.
         public static let unary: Duration = .seconds(30)
     }
 
@@ -178,19 +178,6 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
         }
     }
 
-    /// List the wiki registry (MRU-ordered). The client's authoritative
-    /// baseline read for the registry family.
-    public func listWikis() async throws -> AppDaemonListWikisReply {
-        let bearer = try requireBearerSync()
-        return try await withDeadline(Deadlines.unary) { options in
-            try await self.stub.listWikis(
-                request: ClientRequest(
-                    message: AppDaemonListWikisRequest(),
-                    metadata: Self.authorization(bearer)),
-                options: options)
-        }
-    }
-
     public func createWiki(_ request: AppDaemonCreateWikiRequest) async throws -> AppDaemonCreateWikiReply {
         let bearer = try requireBearerSync()
         return try await withDeadline(Deadlines.unary) { options in
@@ -210,10 +197,6 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
         _ = try await withDeadline(Deadlines.unary) { options in
             try await stub.deleteWiki(request: ClientRequest(message: request, metadata: Self.authorization(bearer)), options: options)
         }
-    }
-
-    public func enqueue(_ request: AppDaemonEnqueueItemRequest) async throws -> AppDaemonEnqueueItemReply {
-        try await unary(request) { try await stub.enqueueItem(request: $0, options: $1) }
     }
 
     public func queueSnapshot() async throws -> AppDaemonGetQueueSnapshotReply {
@@ -301,14 +284,6 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
         try await unary(request) { try await stub.getChatSessionState(request: $0, options: $1) }
     }
 
-    public func getPage(_ request: AppDaemonGetPageRequest) async throws -> AppDaemonGetPageReply {
-        try await unary(request) { try await stub.getPage(request: $0, options: $1) }
-    }
-
-    public func listPages(_ request: AppDaemonListPagesRequest) async throws -> AppDaemonListPagesReply {
-        try await unary(request) { try await stub.listPages(request: $0, options: $1) }
-    }
-
     public func upsertPage(_ request: AppDaemonUpsertPageRequest) async throws -> AppDaemonUpsertPageReply {
         try await unary(request) { try await stub.upsertPage(request: $0, options: $1) }
     }
@@ -382,24 +357,6 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
         }
     }
 
-    public func cancelItem(_ request: AppDaemonCancelItemRequest) async throws {
-        let bearer = try requireBearerSync()
-        _ = try await withDeadline(Deadlines.unary) { options in
-            try await stub.cancelItem(
-                request: ClientRequest(message: request, metadata: Self.authorization(bearer)),
-                options: options)
-        }
-    }
-
-    public func retryItem(_ request: AppDaemonRetryItemRequest) async throws {
-        let bearer = try requireBearerSync()
-        _ = try await withDeadline(Deadlines.unary) { options in
-            try await stub.retryItem(
-                request: ClientRequest(message: request, metadata: Self.authorization(bearer)),
-                options: options)
-        }
-    }
-
     public func pauseQueue(_ request: AppDaemonPauseQueueRequest) async throws {
         let bearer = try requireBearerSync()
         _ = try await withDeadline(Deadlines.unary) { options in
@@ -452,8 +409,8 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
 
     /// Subscribe to live registry events. Ends on session revocation (plain
     /// end) or fails typed — `resyncRequired` on overflow/epoch — and the
-    /// caller resyncs from authoritative state (``listWikis``) before
-    /// resubscribing. Cancel by cancelling the consumer task.
+    /// caller resyncs from authoritative state before resubscribing. Cancel
+    /// by cancelling the consumer task.
     public func subscribeRegistryEvents() -> AsyncThrowingStream<AppDaemonRegistryEvent, Error> {
         subscribeEvents(families: [.registry])
     }
