@@ -122,11 +122,10 @@ struct AppDaemonProtoCoverageTests {
     /// - `ListWikis`: the public `Wiki` carries only id + display name;
     ///   `WikiDescriptor`'s `createdAt`/`lastUsedAt` are non-optional and
     ///   `homePageID` is absent, so the same model cannot be decoded.
-    /// - `ReadPayloadChunk`: reads opaque session-scoped staged-payload
-    ///   handles by chunk index across the blob family (the
-    ///   ``storeReadHandle`` read-backs and the staged upload handles);
-    ///   `ReadContent` addresses versioned content references only, and
-    ///   this daemon refuses the wiki-index arm.
+    /// - `ReadPayloadChunk`: re-tagged `internal` (2026-12-28) — it reads
+    ///   session-scoped staged-payload handles by chunk index, which the
+    ///   public content-reference model cannot address; adoption is off
+    ///   the table by design, not by a missing field.
     static let adoptedRPCs: Set<String> = []
 
 
@@ -137,9 +136,13 @@ struct AppDaemonProtoCoverageTests {
 
     /// The starting `pending-public` classification of
     /// `plans/single-application-api.md`. Each tag names the tracking
-    /// issue for the move to `wiki.api.v1`.
+    /// issue for the move to `wiki.api.v1`. `ReadPayloadChunk` left this
+    /// set when its tag changed to `internal`: it reads session-scoped
+    /// staged payload handles by chunk index — internal store plumbing
+    /// (staged uploads and blob-family read-backs), not a public content
+    /// read; `wiki.api.v1` `ReadContent` serves the public reads.
     static let pendingPublicRPCs: Set<String> = [
-        "GetCapabilities", "ListWikis", "GetPage", "ListPages", "ReadPayloadChunk",
+        "GetCapabilities", "ListWikis", "GetPage", "ListPages",
         "BeginPayloadUpload", "AppendPayloadChunk", "CommitPayloadUpload",
         "EnqueueItem", "CancelItem", "RetryItem", "SubscribeEvents",
     ]

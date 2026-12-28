@@ -1260,13 +1260,35 @@ func makeWikiAPISourceReads(
         }
 
         reads.readContent = { _, wikiID, target in
+            let store = try preparedStore(wikiID: wikiID)
+            // A page body read: the version id pins the exact version (a
+            // GetPage reply issues it); nil names the current head.
+            if case .pageBody(let pageID, let versionID) = target {
+                do {
+                    let text: String?
+                    if let versionID {
+                        text = try store.pageVersionBody(
+                            versionID: PageVersionID(rawValue: versionID))
+                    } else {
+                        text = try store.getPage(
+                            id: PageID(rawValue: pageID)).bodyMarkdown
+                    }
+                    guard let text else { return nil }
+                    let bytes = Data(text.utf8)
+                    return WikiApiServiceProvider.ContentBytes(
+                        data: bytes, totalSize: UInt64(bytes.count))
+                } catch {
+                    DebugLog.store("wikiapi: pageBody \(pageID) failed: \(error)")
+                    return nil
+                }
+            }
             guard case .sourceContent(let sourceID, nil) = target else {
-                // This build publishes no version ids and serves no page
-                // body through ReadContent, so no other reference is
-                // producible: nil is the typed not-found for all of them.
+                // This build publishes source Markdown version ids nowhere
+                // and serves no wiki-index or conflict documents, so those
+                // references are not producible: nil is the typed
+                // not-found for them.
                 return nil
             }
-            let store = try preparedStore(wikiID: wikiID)
             do {
                 let bytes = try store.sourceContent(id: SourceID(rawValue: sourceID))
                 return WikiApiServiceProvider.ContentBytes(
@@ -1275,6 +1297,17 @@ func makeWikiAPISourceReads(
                 DebugLog.store("wikiapi: sourceContent \(sourceID) failed: \(error)")
                 return nil
             }
+        }
+
+        // The head version id GetPage publishes: resolved from the same
+        // store the page read served. A page edited between the two reads
+        // yields the newer id — the reply is then self-consistent (page
+        // and content reference name that version) and the body read pins
+        // to it.
+        reads.pageHeadVersionID = { _, wikiID, pageID in
+            let store = try preparedStore(wikiID: wikiID)
+            return try store.pageHeadVersionID(
+                pageID: PageID(rawValue: pageID))?.rawValue
         }
     }
 }

@@ -268,7 +268,11 @@ The first call for every client, before any other call. The reply carries:
 ### ListWikis(ListWikisRequest) → ListWikisReply
 
 Every wiki the caller may access. Paged. Order: display name by UTF-8 bytes
-ascending, then `WikiId` ascending.
+ascending, then `WikiId` ascending. Each `Wiki` row carries `wiki_id`,
+`display_name`, `created_at` (when the wiki was created), `last_used_at`
+(when the caller last selected it — most-recently-used ordering input), and
+`home_page_id` (the page the wiki's home navigation points at, when one is
+set).
 
 ### BeginUpload(BeginUploadRequest) → BeginUploadReply
 
@@ -335,13 +339,21 @@ current Markdown version when conversion succeeded, `created_at`.
 
 ### GetPage(GetPageRequest) → GetPageReply
 
-One page at one version. `version` absent means the current head. The
-reply's `content` reference is read through ReadContent.
+One page at one version. `version` absent means the current head. The reply
+carries `page_id`, `title`, `slug`, the resolved `version_id` and
+`version_number`, `created_at`, `updated_at`, `created_by` and
+`last_edited_by` (when the store tracks them), and a `content` reference
+naming the same version. Read the body through ReadContent with that
+reference: the reference pins the version, so the bytes match the metadata
+the reply describes.
 
 ### ListPages(ListPagesRequest) → ListPagesReply
 
-Paged page listing. Order: title by UTF-8 bytes ascending, then `PageId`
-ascending.
+Paged page listing. `sort_by` orders the rows: `PAGE_SORT_BY_LAST_UPDATED`
+(the default when absent), `PAGE_SORT_BY_TITLE_AZ`, or
+`PAGE_SORT_BY_NEWEST_FIRST` (creation, newest first). A cursor binds to the
+sort it was issued under. Each `PageSummary` row carries `page_id`,
+`title`, `slug`, `updated_at`, and `created_at`.
 
 ### ReadContent(ReadContentRequest) → ReadContentReply
 

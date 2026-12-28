@@ -30,6 +30,7 @@ struct WikiApiSocketTests {
     static let fixturePageBody = "Fixture page body, served through ReadContent."
     static let fixtureSourceBytes = Data("Fixture source original bytes".utf8)
     static let fixtureDate = Date(timeIntervalSince1970: 1_700_000_000)
+    static let fixtureHeadVersionID = "01JAAXQ8PJ7RKP3GV9X8QW2T33"
 
     /// The read seams this suite drives: the fixture wiki's data, expressed
     /// in the same reply shapes the app–daemon read handlers return.
@@ -40,6 +41,9 @@ struct WikiApiSocketTests {
                     $0.wikis = [AppDaemonWikiDescriptor.with {
                         $0.id = AppDaemonWikiId.with { $0.value = fixtureWikiID }
                         $0.displayName = "Fixture Wiki"
+                        $0.createdAt = .init(date: fixtureDate)
+                        $0.lastUsedAt = .init(date: fixtureDate.addingTimeInterval(60))
+                        $0.homePageID = AppDaemonPageId.with { $0.value = fixturePageID }
                     }]
                 }
             },
@@ -55,6 +59,8 @@ struct WikiApiSocketTests {
                         $0.slug = "fixture-page"
                         $0.body = fixturePageBody
                         $0.version = 3
+                        $0.createdBy = "fixture-agent"
+                        $0.lastEditedBy = "fixture-editor"
                         $0.createdAt = .init(date: fixtureDate)
                         $0.updatedAt = .init(date: fixtureDate)
                     }
@@ -64,16 +70,19 @@ struct WikiApiSocketTests {
                 guard request.wikiID.value == fixtureWikiID else {
                     throw AppDaemonFailure(code: .wikiNotFound, message: "wiki not found")
                 }
+                Self.recordedSortOrder.set(request.sortOrder)
                 return .with {
                     $0.pages = [
                         .with {
                             $0.pageID = AppDaemonPageId.with { $0.value = fixturePageID }
                             $0.title = "Fixture Page"
+                            $0.createdAt = .init(date: fixtureDate)
                             $0.updatedAt = .init(date: fixtureDate)
                         },
                         .with {
                             $0.pageID = AppDaemonPageId.with { $0.value = fixtureSecondPageID }
                             $0.title = "Second Page"
+                            $0.createdAt = .init(date: fixtureDate.addingTimeInterval(120))
                         },
                     ]
                 }
@@ -92,13 +101,37 @@ struct WikiApiSocketTests {
                     where pageID == fixturePageID && wikiID == fixtureWikiID:
                     let bytes = Data(fixturePageBody.utf8)
                     return .init(data: bytes, totalSize: UInt64(bytes.count))
+                case .pageBody(let pageID, .some(let versionID))
+                    where pageID == fixturePageID && versionID == fixtureHeadVersionID
+                        && wikiID == fixtureWikiID:
+                    let bytes = Data(fixturePageBody.utf8)
+                    return .init(data: bytes, totalSize: UInt64(bytes.count))
                 case .sourceContent(let sourceID, nil)
                     where sourceID == fixtureSourceID && wikiID == fixtureWikiID:
                     return .init(data: fixtureSourceBytes, totalSize: UInt64(fixtureSourceBytes.count))
                 default:
                     return nil
                 }
+            },
+            pageHeadVersionID: { _, wikiID, pageID in
+                guard wikiID == fixtureWikiID, pageID == fixturePageID else { return nil }
+                return fixtureHeadVersionID
             })
+    }
+
+    /// Records the sort order the listPages seam received, so the sort
+    /// mapping is asserted on the request that reaches the store read.
+    private static let recordedSortOrder = RecordedSortOrder()
+
+    private final class RecordedSortOrder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: AppDaemonListPagesRequest.SortOrder?
+        func set(_ newValue: AppDaemonListPagesRequest.SortOrder) {
+            lock.withLock { value = newValue }
+        }
+        var current: AppDaemonListPagesRequest.SortOrder? {
+            lock.withLock { value }
+        }
     }
 
     // MARK: - Harness
@@ -269,11 +302,14 @@ struct WikiApiSocketTests {
                 options: Self.callOptions())
         }
 
-        func listPages(wikiID: String, bearer: String?) async throws -> WikiAPIListPagesReply {
+        func listPages(
+            wikiID: String, sortBy: WikiAPIPageSortBy = .unspecified, bearer: String?
+        ) async throws -> WikiAPIListPagesReply {
             try await stub.listPages(
                 request: ClientRequest(
                     message: WikiAPIListPagesRequest.with {
                         $0.wikiID = .with { $0.value = wikiID }
+                        $0.sortBy = sortBy
                     },
                     metadata: Self.authorization(bearer)),
                 options: Self.callOptions())
@@ -510,6 +546,10 @@ struct WikiApiSocketTests {
         #expect(reply.wikis.count == 1)
         #expect(reply.wikis[0].wikiID.value == Self.fixtureWikiID)
         #expect(reply.wikis[0].displayName == "Fixture Wiki")
+        // The registry's timestamps and home page ride the same row.
+        #expect(reply.wikis[0].createdAt.date == Self.fixtureDate)
+        #expect(reply.wikis[0].lastUsedAt.date == Self.fixtureDate.addingTimeInterval(60))
+        #expect(reply.wikis[0].homePageID.value == Self.fixturePageID)
         #expect(!reply.hasNextPageCursor)
     }
 
@@ -527,6 +567,15 @@ struct WikiApiSocketTests {
         #expect(reply.page.title == "Fixture Page")
         #expect(reply.page.slug == "fixture-page")
         #expect(reply.page.versionNumber == 3)
+        // The resolved head version id names the exact version on the page
+        // AND its content reference, so the body read is pinned.
+        #expect(reply.page.versionID.value == Self.fixtureHeadVersionID)
+        #expect(reply.page.content.pageVersion.versionID.value == Self.fixtureHeadVersionID)
+        // The authorship the app model carries.
+        #expect(reply.page.hasCreatedBy)
+        #expect(reply.page.createdBy == "fixture-agent")
+        #expect(reply.page.hasLastEditedBy)
+        #expect(reply.page.lastEditedBy == "fixture-editor")
         #expect(reply.page.content.pageVersion.pageID.value == Self.fixturePageID)
     }
 
@@ -543,6 +592,35 @@ struct WikiApiSocketTests {
         #expect(reply.pages[0].pageID.value == Self.fixturePageID)
         #expect(reply.pages[0].title == "Fixture Page")
         #expect(reply.pages[0].hasUpdatedAt)
+        // Each row carries its creation time.
+        #expect(reply.pages[0].createdAt.date == Self.fixtureDate)
+        #expect(reply.pages[1].createdAt.date == Self.fixtureDate.addingTimeInterval(120))
+        // An unspecified sort arrives at the store read as the default
+        // (last updated first).
+        #expect(Self.recordedSortOrder.current == .unspecified)
+    }
+
+    @Test("ListPages maps each sort_by onto the store read's sort order")
+    func listPagesMapsEachSortBy() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try WikiAPIClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "sorts")
+
+        let cases: [(WikiAPIPageSortBy, AppDaemonListPagesRequest.SortOrder)] = [
+            (.lastUpdated, .updatedAt),
+            (.titleAz, .title),
+            (.newestFirst, .createdAt),
+        ]
+        for (sortBy, expectedOrder) in cases {
+            Self.recordedSortOrder.set(.unspecified)
+            _ = try await client.listPages(
+                wikiID: Self.fixtureWikiID, sortBy: sortBy, bearer: bearer)
+            #expect(
+                Self.recordedSortOrder.current == expectedOrder,
+                "sort_by \(sortBy) must reach the store read as \(expectedOrder)")
+        }
     }
 
     @Test("GetSource returns the fixture source record")

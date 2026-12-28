@@ -425,6 +425,38 @@ struct WikiAPIContractTests {
             field("retry_of", 14, api("RetryInfo"), optional: true),
             field("permitted_actions", 15, .enumeration("wiki.api.v1.JobAction"), repeated: true),
         ]),
+        ("wiki.api.v1.Wiki", [
+            field("wiki_id", 1, api("WikiId")),
+            field("display_name", 2, .string),
+            field("created_at", 3, timestampType),
+            field("last_used_at", 4, timestampType),
+            field("home_page_id", 5, api("PageId"), optional: true),
+        ]),
+        ("wiki.api.v1.Page", [
+            field("page_id", 1, api("PageId")),
+            field("title", 2, .string),
+            field("slug", 3, .string),
+            field("version_id", 4, api("PageVersionId")),
+            field("version_number", 5, .int64),
+            field("created_at", 6, timestampType),
+            field("updated_at", 7, timestampType),
+            field("content", 8, api("ContentRef")),
+            field("created_by", 9, .string, optional: true),
+            field("last_edited_by", 10, .string, optional: true),
+        ]),
+        ("wiki.api.v1.ListPagesRequest", [
+            field("wiki_id", 1, api("WikiId")),
+            field("page_size", 2, .uint32),
+            field("page_cursor", 3, .string, optional: true),
+            field("sort_by", 4, .enumeration("wiki.api.v1.PageSortBy")),
+        ]),
+        ("wiki.api.v1.PageSummary", [
+            field("page_id", 1, api("PageId")),
+            field("title", 2, .string),
+            field("slug", 3, .string),
+            field("updated_at", 4, timestampType),
+            field("created_at", 5, timestampType),
+        ]),
     ]
 
     private static func checkMessageShapes(_ index: SchemaIndex) throws {

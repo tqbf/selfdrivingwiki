@@ -112,7 +112,7 @@ service AppDaemon {
   rpc AppendPayloadChunk(AppendPayloadChunkRequest) returns (AppendPayloadChunkReply);
   // api-scope: pending-public(#1529)
   rpc CommitPayloadUpload(CommitPayloadUploadRequest) returns (CommitPayloadUploadReply);
-  // api-scope: pending-public(#1528)
+  // api-scope: internal
   rpc ReadPayloadChunk(ReadPayloadChunkRequest) returns (ReadPayloadChunkReply);
 
   // --- Mutation outcome resolution (step 2) ---
