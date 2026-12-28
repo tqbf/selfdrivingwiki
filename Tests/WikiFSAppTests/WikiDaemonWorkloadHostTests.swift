@@ -612,7 +612,7 @@ struct WikiDaemonWorkloadHostTests {
         // A cancelled item is a queue-domain failure, not a transport
         // failure: the wait returns the failure payload without throwing
         // (the app-side completion wait rides the gRPC event stream with
-        // these same semantics — see XPCQueueEngineProxy).
+        // these same semantics — see GRPCQueueEngineProxy).
         let completion = try await daemon.daemonQueueHost.perform { engine in
             await engine.waitForCompletion(of: itemID.value)
         }

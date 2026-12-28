@@ -24,7 +24,7 @@ struct QueueControlXPCSourceContractTests {
     static func proxySource() throws -> String {
         try codeWithoutComments(String(
             contentsOf: repoRoot()
-                .appendingPathComponent("Sources/WikiFS/Queue/XPCQueueEngineProxy.swift"),
+                .appendingPathComponent("Sources/WikiFS/Queue/GRPCQueueEngineProxy.swift"),
             encoding: .utf8))
     }
 

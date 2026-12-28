@@ -22,7 +22,7 @@ Today the app constructs its own in-process `QueueEngine`
 (`Sources/WikiFS/Window/WikiFSApp.swift:204`). Per §12, the daemon owns GRDB and
 the ingestion queue. The daemon owns one `queue.sqlite` with the full
 `QueueEngine` (extraction + ingestion + transcription workers). The app's
-`XPCQueueEngineProxy` is a PURE PASS-THROUGH — all 13 `QueueEngineClient` methods
+`GRPCQueueEngineProxy` is a PURE PASS-THROUGH — all 13 `QueueEngineClient` methods
 proxy to the daemon. No local engine, no snapshot merging, no split DBs.
 
 This eliminates: RC1 (split databases — not needed, one owner), RC3 (proxy
@@ -41,7 +41,7 @@ UI should be just sending commands back to the daemon for logic.
 ### RC1 [critical] — R6 RESOLVED: single owner, no split
 
 The daemon owns `queue.sqlite` exclusively. The app does NOT construct a local
-`QueueEngine`. `XPCQueueEngineProxy` proxies ALL methods to the daemon. One DB,
+`QueueEngine`. `GRPCQueueEngineProxy` proxies ALL methods to the daemon. One DB,
 one engine, one owner — no `SQLITE_BUSY` races, no duplicate dispatch, no snapshot
 merge.
 
@@ -56,7 +56,7 @@ AC.1 and AC.2 get concrete integration tests using the existing XPC harness
 - AC.2 → `testSnapshotRehydratesAfterReconnect`: connect, enqueue, disconnect,
   reconnect, assert `queueSnapshot` shows the completed item.
 
-### RC3 [superseded] — XPCQueueEngineProxy is now pure pass-through
+### RC3 [superseded] — GRPCQueueEngineProxy is now pure pass-through
 
 ALL 13 `QueueEngineClient` methods proxy to the daemon. No dispatch rules, no
 merge logic — every call goes to the daemon's `QueueEngine`. This is simpler
@@ -112,7 +112,7 @@ The daemon needs its own `DaemonQueueIngestionProvider` (replacing
 ### NEW: App-side simplification
 
 `WikiFSApp.swift:204` — delete the `QueueEngine` construction entirely. Replace
-`session.queueEngine` with an `XPCQueueEngineProxy`. The app no longer needs
+`session.queueEngine` with a `GRPCQueueEngineProxy`. The app no longer needs
 `AppQueueExtractionProvider`, `AppQueueIngestionProvider`, `SessionLookupBox`,
 `FileProviderBox` for queue purposes.
 
@@ -138,7 +138,7 @@ ingestion, transcription) with real workers for each.
    with real workers for ALL three QueueKinds. Add `pushQueueEvent`.
 8. **Extend `WikiDaemonProtocol` + exporter + `DaemonWorkloadClient`** (RC4: reply
    always, 30s timeout, error envelope). XPC round-trip tests.
-9. **Add `DaemonQueueEventSink`** (RC7: own AsyncStream) + `XPCQueueEngineProxy`
+9. **Add `DaemonQueueEventSink`** (RC7: own AsyncStream) + `GRPCQueueEngineProxy`
    (pure pass-through, all 13 methods).
 10. **Flip `WikiFSApp.init`** to construct the proxy. Delete local `QueueEngine`.
 11. **Integration tests** (RC2: AC.1/AC.2). Timeout test (RC4).

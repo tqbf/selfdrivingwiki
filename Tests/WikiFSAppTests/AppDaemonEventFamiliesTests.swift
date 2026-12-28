@@ -519,7 +519,7 @@ private struct NoopRegistryInvoker: WikiRegistryDaemonInvoker {
 /// session-scoped commands, the feed-fed sink, and the queue proxy.
 private struct Fixture {
     let sink: DaemonQueueEventSink
-    let proxy: XPCQueueEngineProxy
+    let proxy: GRPCQueueEngineProxy
 
     /// One admitted session client (fresh admission each call).
     static func admittedClient(
@@ -544,7 +544,7 @@ private struct Fixture {
         let feed = GRPCQueueEventFeed(session: commands)
         let sink = DaemonQueueEventSink()
         sink.attach(feed)
-        let proxy = XPCQueueEngineProxy(
+        let proxy = GRPCQueueEngineProxy(
             eventSink: sink,
             queueCommands: GRPCQueueCommandClient(session: commands),
             completionWaitBound: completionWaitBound)

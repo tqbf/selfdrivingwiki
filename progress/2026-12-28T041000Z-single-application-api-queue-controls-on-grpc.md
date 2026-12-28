@@ -13,7 +13,7 @@ This slice of [`plans/single-application-api.md`](../plans/single-application-ap
 
 **Schema (additive).** In `Protocol/app-daemon/proto/wikid/appdaemon/v1/queue.proto`, the `kind` field of `PauseQueueRequest`, `ResumeQueueRequest`, and `HaltQueueRequest` changes its type from `QueueKind` to the existing `QueueWorkKind` at the same field number, 1. The numeric values 0 to 2 are identical on the wire, and `QueueWorkKind` already names the extraction lane as 3. `CancelAllInFlightRequest` gains an optional wiki id. When it is present, the call cancels the running items of that wiki only. When it is absent, the call cancels every running item across all wikis and lanes, which is the scope the app's queue command and quit path rely on.
 
-**Daemon and app.** The four handlers honor the extraction lane. `XPCQueueEngineProxy` routes the four controls through `GRPCQueueCommandClient` for every lane. The proxy's public API did not change, and the Activity window's buttons drive the same methods.
+**Daemon and app.** The four handlers honor the extraction lane. `GRPCQueueEngineProxy` routes the four controls through `GRPCQueueCommandClient` for every lane. The proxy's public API did not change, and the Activity window's buttons drive the same methods.
 
 ## Verification
 

@@ -155,7 +155,7 @@ final class DaemonTransportAppCoordinator {
                 // queue commands. No XPC event-sink registration.
                 let feed = GRPCQueueEventFeed(session: commands)
                 eventSink.attach(feed)
-                let proxy = XPCQueueEngineProxy(
+                let proxy = GRPCQueueEngineProxy(
                     eventSink: eventSink,
                     queueCommands: GRPCQueueCommandClient(session: commands))
                 return (

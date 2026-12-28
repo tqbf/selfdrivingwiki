@@ -428,7 +428,7 @@ closes over them into a `QueueRuntimeFactory` assembly
 owner. When a local engine runs, extraction, ingestion, transcript, and agent
 pipelines all execute IN THE APP PROCESS through these providers. When the
 daemon is active, the controller disposes the local handle and swaps the
-client to `XPCQueueEngineProxy`; the daemon's own providers
+client to `GRPCQueueEngineProxy`; the daemon's own providers
 (`DaemonQueueExtractionProvider`, `DaemonQueueIngestionProvider`) execute
 daemon-side, and the app providers sit idle. The two provider pairs are
 mutually exclusive execution hosts, not a relay.
