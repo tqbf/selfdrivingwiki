@@ -22,8 +22,19 @@ diagnostics, and the pending-permission request ID for permission
 resolution. Chat events still ride the XPC workload client stream until
 the daemon serves `EVENT_FAMILY_CHAT`. `RelinquishQueue` has an XPC
 workload wrapper and no production gRPC call site. `OpenStore`,
-`CloseStore`, `GetStoreChangeToken`, and `ResolveWiki` have no client
-wrapper. [`plans/single-application-api.md`](single-application-api.md)
+`CloseStore`, and `GetStoreChangeToken` have no production call site.
+On 2026-12-28 the six adopted app–daemon RPCs — `GetPage`, `ListPages`,
+`ListWikis`, `EnqueueItem`, `CancelItem`, and `RetryItem` — retired from
+the schema under decision D4 of
+[`plans/single-application-api.md`](single-application-api.md): a
+deliberate, operator-approved breaking change to the internal contract.
+`service.proto` declares 48 RPCs, none tagged `pending-public`; the
+request/reply messages stay because the daemon's own job and read
+operations call the handler functions internally, and only the RPC
+surface and the client wrappers went (`ResolveWiki` carries the interop
+tier's workload read). The wire baseline was refreshed for the removal;
+the schema-edit controls still reject the breaking control.
+[`plans/single-application-api.md`](single-application-api.md)
 owns the remaining convergence and the family status. See
 `plans/daemon-only-access.md` for the daemon-only steps.
 
@@ -138,23 +149,23 @@ negative or event fixtures listed here.
 
 | Family | XPC selector | v1 RPC / message | Corpus coverage | Ledger key |
 |---|---|---|---|---|
-| Registry | `listWikis` | `ListWikis` (existing) | MRU, empty, optional home page | `registry.listWikis` |
+| Registry | `listWikis` | *retired 2026-12-28 (D4): the app reads the registry through `wiki.api.v1` `ListWikis`; the interop read carrier is `ResolveWiki`* | — | `registry.listWikis` |
 | Registry | `createWiki` | `CreateWiki` | Assigned descriptor, default name, created event, failure | `registry.createWiki` |
 | Registry | `deleteWiki` | `DeleteWiki` | Removed identity, deleted event without name, missing wiki | `registry.deleteWiki` |
 | Registry | `renameWiki` | `RenameWiki` | Same identity, renamed event, missing wiki | `registry.renameWiki` |
-| Registry | `resolveWiki` | `ResolveWiki` | ID, name, collision precedence, miss | `registry.resolveWiki` |
+| Registry | `resolveWiki` | `ResolveWiki` | Descriptor value + presence (`resolve-wiki-basic`), typed `WIKI_NOT_FOUND` injection, oversize bound — the interop workload read | `registry.resolveWiki` |
 | Lifecycle | `openStore` | `OpenStore` | First and repeated open, missing wiki, open failure | `lifecycle.openStore` |
 | Lifecycle | `closeStore` | `CloseStore` | Release without forcing an in-use store closed | `lifecycle.closeStore` |
 | Lifecycle | `changeToken` | `GetStoreChangeToken` | Present token vs unavailable token | `lifecycle.changeToken` |
-| Store | `storeOperation` | `GetPage`, `ListPages`, `UpsertPage`, `StoreSmall`, `StoreList`, `StoreBlob`, `StoreMutation`, plus infrastructure below | One typed pair per operation, chunk and outcome sequences, typed failures, post-commit events | `store.<DaemonStoreOperation case>` |
+| Store | `storeOperation` | `UpsertPage`, `StoreSmall`, `StoreList`, `StoreBlob`, `StoreMutation`, plus infrastructure below | One typed pair per operation, chunk and outcome sequences, typed failures, post-commit events | `store.<DaemonStoreOperation case>` |
 | Search | `search` | `Search`, `Autocomplete` | Both modes, empty hits, kind filter, distance bounds, wrong wiki | `search.search`, `search.autocomplete` |
 | Events | `registerEventSink` | `SubscribeEvents` / `SubscribeEventsRequest` | Family selection, unsupported family, cancellation and revocation | `events.registerEventSink` |
 | Events | `WikiDaemonEventSink.deliverEvent` (reverse) | `DaemonEvent` / `RegistryEvent`, `StoreEvent`, `QueueEvent`, `ChatEvent`, `SearchUpgradeProgress` | Each live event variant, unknown tag; no XPC object on wire | `events.deliverEvent` |
 | Queue | `queueSnapshot` | `GetQueueSnapshot` | Active/recent order, run states, empty and paged reads | `queue.queueSnapshot` |
-| Queue | `enqueueItem` | `EnqueueItem` | Typed payload, optional dedupe key, assigned item ID | `queue.enqueueItem` |
-| Queue | `cancelItem` | `CancelItem` | Item identity and cancelled event | `queue.cancelItem` |
+| Queue | `enqueueItem` | *retired 2026-12-28 (D4): the app submits jobs through `wiki.api.v1` `SubmitJob`* | — | `queue.enqueueItem` |
+| Queue | `cancelItem` | *retired 2026-12-28 (D4): the app cancels through `wiki.api.v1` `CancelJob`* | — | `queue.cancelItem` |
 | Queue | `cancelAllInFlight` | `CancelAllInFlight` | Zero and nonzero affected counts | `queue.cancelAllInFlight` |
-| Queue | `retryItem` | `RetryItem` | Failed item retried, invalid state | `queue.retryItem` |
+| Queue | `retryItem` | *retired 2026-12-28 (D4): the app retries through `wiki.api.v1` `RetryJob`* | — | `queue.retryItem` |
 | Queue | `pauseQueue` | `PauseQueue` | Queue kind and paused event | `queue.pauseQueue` |
 | Queue | `resumeQueue` | `ResumeQueue` | Queue kind and running event | `queue.resumeQueue` |
 | Queue | `haltQueue` | `HaltQueue` | Halt distinct from pause, affected live work | `queue.haltQueue` |
@@ -382,6 +393,14 @@ items, queue run states, provider counts, and active ingestion wikis
 state and provider counts rather than string-keyed dictionaries. This is
 the existing workload read. Step 3 decides how it serves as a
 subscription baseline.
+
+`EnqueueItem`, `CancelItem`, and `RetryItem` retired from the schema on
+2026-12-28 (decision D4, a deliberate operator-approved breaking change to
+the internal contract): the app submits, cancels, and retries jobs through
+`wiki.api.v1` (`SubmitJob`, `CancelJob`, `RetryJob`). The prose below
+records the queue-family design those handlers still implement — the
+daemon's own job engine calls the cancel and retry handler functions
+internally, with the same shapes.
 
 `EnqueueItem` carries `WikiId`, queue kind, typed payload, and optional
 dedupe key. The daemon assigns `QueueItemId`, order, attempt, state, and

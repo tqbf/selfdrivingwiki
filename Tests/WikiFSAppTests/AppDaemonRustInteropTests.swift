@@ -93,17 +93,16 @@ struct AppDaemonRustInteropTests {
         defer { client.close() }
         try await client.bootstrap()
         #expect(client.authenticatedInstanceID == "fixture-instance")
-        // Registry read: decoded values + presence against the corpus.
-        let reply = try await client.listWikis()
-        #expect(reply.wikis.count == 2)
-        #expect(reply.wikis[0].id.value == "01HZY4WXQ8PJ7RKP3GV9X8QW2T")
-        #expect(reply.wikis[0].displayName == "Fixture Wiki")
-        #expect(reply.wikis[0].hasCreatedAt)
-        #expect(!reply.wikis[0].hasHomePageID)
-        #expect(reply.wikis[1].displayName == "Second Wiki 兄")
-        #expect(reply.wikis[1].hasHomePageID)
-        #expect(reply.wikis[1].homePageID.value
-            == "01HPAGE0123456789ABCDEFGHIJKLMNOP")
+        // Workload read: decoded values + presence against the corpus
+        // (ResolveWiki is the interop read carrier).
+        let reply = try await client.resolveWiki(.with {
+            $0.id = .with { $0.value = "01HZY4WXQ8PJ7RKP3GV9X8QW2T" }
+        })
+        let descriptor = reply.descriptor
+        #expect(descriptor.id.value == "01HZY4WXQ8PJ7RKP3GV9X8QW2T")
+        #expect(descriptor.displayName == "Fixture Wiki")
+        #expect(descriptor.hasCreatedAt)
+        #expect(!descriptor.hasHomePageID)
 
         // Typed events: the corpus's events, per family, in order. The
         // fixture server serves each requested family's corpus cases (no
@@ -157,7 +156,9 @@ struct AppDaemonRustInteropTests {
         defer { client.close() }
         try await client.bootstrap()
         do {
-            _ = try await client.listWikis()
+            _ = try await client.resolveWiki(.with {
+                $0.id = .with { $0.value = "01HZY4WXQ8PJ7RKP3GV9X8QW2T" }
+            })
             Issue.record("oversized reply must fail at the declared bound")
         } catch let failure as AppDaemonFailure {
             // grpc-swift reports the enforced bound as RESOURCE_EXHAUSTED;
@@ -219,7 +220,9 @@ struct AppDaemonRustInteropTests {
         defer { client.close() }
         try await client.bootstrap()
         do {
-            _ = try await client.listWikis()
+            _ = try await client.resolveWiki(.with {
+                $0.id = .with { $0.value = "01HZY4WXQ8PJ7RKP3GV9X8QW2T" }
+            })
             Issue.record("injected wiki-not-found must fail typed")
         } catch let failure as AppDaemonFailure {
             #expect(failure.code == .wikiNotFound)
@@ -235,12 +238,12 @@ struct AppDaemonRustInteropTests {
     func swiftServesRustProbe() async throws {
         let peer = try Self.requirePeer()
         let corpus = try Self.corpusPath()
-        let reply = try Self.corpusListWikisReply()
+        let reply = try Self.corpusResolveWikiReply()
 
         let socketPath = Self.smokeSocketPath("interop-b")
         let harness = try await InteropHarness.make(
             socketPath: socketPath,
-            listWikis: { reply },
+            resolveWiki: { reply },
             publishEventsOnSubscribe: true)
         defer { harness.stopInBackground() }
 
@@ -261,7 +264,7 @@ struct AppDaemonRustInteropTests {
         let socketPath = Self.smokeSocketPath("interop-b-error")
         let harness = try await InteropHarness.make(
             socketPath: socketPath,
-            listWikis: {
+            resolveWiki: {
                 throw AppDaemonFailure(
                     code: .wikiNotFound,
                     message: "no such wiki",
@@ -287,16 +290,16 @@ struct AppDaemonRustInteropTests {
         let socketPath = Self.smokeSocketPath("interop-b-oversize")
         let harness = try await InteropHarness.make(
             socketPath: socketPath,
-            listWikis: {
+            resolveWiki: {
                 // A reply padded past the declared 4 MiB bound. The probe's
                 // decode limit must reject it predictably.
-                AppDaemonListWikisReply.with {
-                    $0.wikis = [AppDaemonWikiDescriptor.with {
+                AppDaemonResolveWikiReply.with {
+                    $0.descriptor = AppDaemonWikiDescriptor.with {
                         $0.id = AppDaemonWikiId.with {
                             $0.value = "01HZY4WXQ8PJ7RKP3GV9X8QW2T"
                         }
                         $0.displayName = String(repeating: "p", count: 5 * 1024 * 1024)
-                    }]
+                    }
                 }
             },
             publishEventsOnSubscribe: false)
@@ -319,7 +322,7 @@ struct AppDaemonRustInteropTests {
         let socketPath = Self.smokeSocketPath("interop-b-incompatible")
         let harness = try await InteropHarness.make(
             socketPath: socketPath,
-            listWikis: { AppDaemonListWikisReply() },
+            resolveWiki: { AppDaemonResolveWikiReply() },
             publishEventsOnSubscribe: false,
             contractVersion: 2)
         defer { harness.stopInBackground() }
@@ -335,48 +338,46 @@ struct AppDaemonRustInteropTests {
 
     // MARK: - Corpus decode (Swift side)
 
-    /// The corpus's `list-wikis-basic` reply, decoded into the wire type —
+    /// The corpus's `resolve-wiki-basic` reply, decoded into the wire type —
     /// the Swift ENCODER path the Rust probe validates against.
-    static func corpusListWikisReply() throws -> AppDaemonListWikisReply {
+    static func corpusResolveWikiReply() throws -> AppDaemonResolveWikiReply {
         struct Corpus: Decodable {
             struct Case: Decodable {
+                struct Reply: Decodable {
+                    struct Wiki: Decodable {
+                        let id: String
+                        let displayName: String
+                        let createdAt: String
+                        let lastUsedAt: String
+                        let homePageID: String?
+                    }
+                    let descriptor: Wiki?
+                }
                 let id: String
                 let operation: String
                 let reply: Reply?
-            }
-            struct Reply: Decodable {
-                struct Wiki: Decodable {
-                    let id: String
-                    let displayName: String
-                    let createdAt: String
-                    let lastUsedAt: String
-                    let homePageID: String?
-                }
-                let wikis: [Wiki]
             }
             let cases: [Case]
         }
         let data = try Data(contentsOf: URL(fileURLWithPath: corpusPath()))
         let corpus = try JSONDecoder().decode(Corpus.self, from: data)
         guard let basic = corpus.cases
-            .first(where: { $0.id == "list-wikis-basic" && $0.operation == "listWikis" })?
-            .reply
+            .first(where: { $0.id == "resolve-wiki-basic" && $0.operation == "resolveWiki" })?
+            .reply?.descriptor
         else {
             throw AppDaemonFailure(
                 code: .invalidRequest,
-                message: "corpus case list-wikis-basic missing")
+                message: "corpus case resolve-wiki-basic missing")
         }
         let formatter = ISO8601DateFormatter()
-        return AppDaemonListWikisReply.with {
-            $0.wikis = basic.wikis.map { wiki in
-                AppDaemonWikiDescriptor.with {
-                    $0.id = AppDaemonWikiId.with { $0.value = wiki.id }
-                    $0.displayName = wiki.displayName
-                    $0.createdAt = .init(date: Self.decodeDate(formatter, wiki.createdAt))
-                    $0.lastUsedAt = .init(date: Self.decodeDate(formatter, wiki.lastUsedAt))
-                    if let homePageID = wiki.homePageID {
-                        $0.homePageID = AppDaemonPageId.with { $0.value = homePageID }
-                    }
+        return AppDaemonResolveWikiReply.with {
+            $0.descriptor = AppDaemonWikiDescriptor.with {
+                $0.id = AppDaemonWikiId.with { $0.value = basic.id }
+                $0.displayName = basic.displayName
+                $0.createdAt = .init(date: Self.decodeDate(formatter, basic.createdAt))
+                $0.lastUsedAt = .init(date: Self.decodeDate(formatter, basic.lastUsedAt))
+                if let homePageID = basic.homePageID {
+                    $0.homePageID = AppDaemonPageId.with { $0.value = homePageID }
                 }
             }
         }
@@ -509,13 +510,13 @@ private struct InteropHarness {
 
     static func make(
         socketPath: String,
-        listWikis: @escaping @Sendable () async throws -> AppDaemonListWikisReply,
+        resolveWiki: @escaping @Sendable () async throws -> AppDaemonResolveWikiReply,
         publishEventsOnSubscribe: Bool,
         contractVersion: UInt32? = nil
     ) async throws -> InteropHarness {
         let harness = try await InteropHarness.makeLocked(
             socketPath: socketPath,
-            listWikis: listWikis,
+            resolveWiki: resolveWiki,
             publishEventsOnSubscribe: publishEventsOnSubscribe,
             contractVersion: contractVersion)
         return harness
@@ -523,7 +524,7 @@ private struct InteropHarness {
 
     private static func makeLocked(
         socketPath: String,
-        listWikis: @escaping @Sendable () async throws -> AppDaemonListWikisReply,
+        resolveWiki: @escaping @Sendable () async throws -> AppDaemonResolveWikiReply,
         publishEventsOnSubscribe: Bool,
         contractVersion: UInt32?
     ) async throws -> InteropHarness {
@@ -552,7 +553,7 @@ private struct InteropHarness {
         let provider = AppDaemonServiceProvider(
             store: store,
             hub: hub,
-            handlers: .init(listWikis: listWikis),
+            handlers: .init(resolveWiki: { _ in try await resolveWiki() }),
             contractVersion: contractVersion,
             daemonInstanceID: "fixture-instance")
         let listener = try DaemonGRPCListener(

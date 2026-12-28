@@ -69,12 +69,10 @@ struct AppDaemonProtoCoverageTests {
     /// same session once the schema could carry the legacy payloads
     /// (the snapshot envelope bytes + export binding for diagnostics, and
     /// the runtime-derived pending-permission request ID for resolution).
-    /// `GetPage`, `ListPages`, and `ListWikis` left this set on
-    /// 2026-12-28: their production call sites adopted the `wiki.api.v1`
-    /// copies (recorded in ``adoptedRPCs``). `EnqueueItem`, `CancelItem`,
-    /// and `RetryItem` left on the same day when the app's import enqueue,
-    /// cancel, and retry adopted the `wiki.api.v1` job operations
-    /// (decision D7); the queue administration and observation RPCs stay.
+    /// `GetPage`, `ListPages`, `ListWikis`, `EnqueueItem`, `CancelItem`,
+    /// and `RetryItem` are fully retired from the schema (2026-12-28,
+    /// decision D4): their `wiki.api.v1` copies serve the app, and the
+    /// app–daemon copies no longer exist on the wire.
     static let productionRPCs: Set<String> = [
         "AdmitSession", "GetCapabilities", "SubscribeEvents",
         "CreateWiki", "DeleteWiki", "RenameWiki",
@@ -95,75 +93,40 @@ struct AppDaemonProtoCoverageTests {
     /// Schema-only RPCs: schema, generated bindings, and provider slots
     /// exist, but production has no gRPC call site. `OpenStore`,
     /// `CloseStore`, `GetStoreChangeToken`, and `ResolveWiki` have no
-    /// client wrapper. `RelinquishQueue` has an XPC workload wrapper and
+    /// production call site (`ResolveWiki` carries the interop tier's
+    /// workload read). `RelinquishQueue` has an XPC workload wrapper and
     /// no production gRPC call site.
     static let schemaOnlyRPCs: Set<String> = [
         "OpenStore", "CloseStore", "GetStoreChangeToken", "ResolveWiki",
         "RelinquishQueue",
     ]
 
-    /// Adopted RPCs: app–daemon operations the app no longer calls over
-    /// the app–daemon contract because its production call sites use the
-    /// `wiki.api.v1` copy (decision D4 of
-    /// `plans/single-application-api.md`). An operation enters this set
-    /// only when the public copy carries every field the app's decode
-    /// needs — the same-model, same-semantics bar — and each entry keeps
-    /// its `pending-public` tag until the separate breaking-change process
-    /// retires the app–daemon copy (retirement is tracked by the tag's
-    /// issue, never by adoption).
-    ///
-    /// The three reads adopted on 2026-12-28, after the D8 additions gave
-    /// the public wire the fields the decode needed (`Page.created_by` /
-    /// `last_edited_by` / resolved `version_id`, `PageSummary.created_at`,
-    /// `ListPagesRequest.sort_by`, `Wiki.created_at` / `last_used_at` /
-    /// `home_page_id`):
-    /// - `GetPage` (GRPCStoreTransport.swift): metadata + authorship from
-    ///   GetPage, the body pinned through ReadContent's versioned
-    ///   reference.
-    /// - `ListPages` (GRPCStoreTransport+List.swift): rows with
-    ///   `created_at`, sorted by `sort_by`.
-    /// - `ListWikis` (DaemonGRPCSession.swift): descriptors with
-    ///   timestamps and the home page, MRU order served by the daemon.
-    /// The three queue-item operations adopted the same day (decision D7,
-    /// the job ledger is the one record for import work):
-    /// - `EnqueueItem` (DaemonGRPCSession.swift `GRPCQueueCommandClient`
-    ///   `enqueue`): `SubmitJob` accepts the submission (the caller's
-    ///   dedupe key rides `SubmissionId`, or a fresh id) and the accepted
-    ///   job resolves to its queue item through the snapshot's job id.
-    ///   The payload's execution fields ride the additive
-    ///   `SubmitJobRequest.import_options` (D8).
-    /// - `CancelItem` and `RetryItem` (same file): the item's job id comes
-    ///   from the snapshot row, and `CancelJob` / `RetryJob` address the
-    ///   job. `RetryJob` creates a NEW job with `retry_of`, so a retried
-    ///   import appears as a new queue item.
-    /// `ReadPayloadChunk` never adopts: its tag moved to `internal` —
-    /// session-scoped staged-payload handles are store plumbing the
-    /// public content-reference model does not address.
-    static let adoptedRPCs: Set<String> = [
-        "GetPage", "ListPages", "ListWikis",
-        "EnqueueItem", "CancelItem", "RetryItem",
-    ]
-
+    /// Adopted RPCs: EMPTY since 2026-12-28. The set held app–daemon
+    /// operations whose `wiki.api.v1` counterpart had adopted the app's
+    /// call sites while the app–daemon copy still existed on the wire.
+    /// Every entry retired under decision D4 of
+    /// `plans/single-application-api.md`, so the set now means: NO
+    /// app–daemon RPC has a public counterpart the app is still moving
+    /// off — `wiki.api.v1` is the only application API, and the
+    /// app–daemon contract is internal plumbing (plus the session
+    /// handshake and event stream the app itself uses). A non-empty
+    /// adoption round would repopulate this set together with
+    /// `pendingPublicRPCs` and the schema's `pending-public` tags.
+    static let adoptedRPCs: Set<String> = []
 
     /// First-slice RPCs: the production RPCs with corpus families.
     static let firstSliceRPCs: Set<String> = [
-        "AdmitSession", "GetCapabilities", "ListWikis", "SubscribeEvents",
+        "AdmitSession", "GetCapabilities", "SubscribeEvents",
     ]
 
     /// The app–daemon RPCs whose `wiki.api.v1` counterparts the app is
-    /// adopting. Each tag names the tracking issue for the move. An RPC
-    /// leaves this set when the app no longer calls the app–daemon copy
-    /// and the copy retires (decision D4). `ReadPayloadChunk` left as
-    /// internal store plumbing. `GetCapabilities` (the session handshake
-    /// that carries the daemon instance binding), the three staged-upload
-    /// RPCs (the app's writes are internal store operations), and
-    /// `SubscribeEvents` (the app's queue UI needs the full internal event
-    /// vocabulary) are internal: `wiki.api.v1` serves their counterparts to
-    /// remote clients, and the app never moves off these copies.
-    static let pendingPublicRPCs: Set<String> = [
-        "ListWikis", "GetPage", "ListPages",
-        "EnqueueItem", "CancelItem", "RetryItem",
-    ]
+    /// adopting: EMPTY since 2026-12-28. The set mirrors the schema's
+    /// `api-scope: pending-public(#<issue>)` tags; retiring the last six
+    /// adopted RPCs (decision D4) left no RPC carrying that tag, so no
+    /// operation is served to the app twice anymore. The D5 grammar stays
+    /// in the schema and in this gate so a regression — re-tagging an
+    /// RPC `pending-public` — is caught here.
+    static let pendingPublicRPCs: Set<String> = []
 
     /// The api-scope tag carried by the comment line directly above each
     /// `rpc` declaration (decision D5 of `plans/single-application-api.md`).
@@ -208,13 +171,13 @@ struct AppDaemonProtoCoverageTests {
         let corpus = try AppDaemonProtoCoverageTests.corpusSource()
 
         // Exact set equality: no unclassified RPCs, no missing RPCs.
-        // Adopted RPCs stay classified: production no longer calls them
-        // over the app–daemon contract (the wiki.api.v1 copy serves the
-        // app), and their app–daemon copies retire later.
+        // The union of the classification sets must equal the schema's
+        // 48-RPC surface exactly.
         let rpcSet = Set(rpcs)
         let classified = AppDaemonProtoCoverageTests.productionRPCs
             .union(AppDaemonProtoCoverageTests.schemaOnlyRPCs)
             .union(AppDaemonProtoCoverageTests.adoptedRPCs)
+        #expect(rpcs.count == 48, "service.proto must declare exactly 48 RPCs, found \(rpcs.count)")
         #expect(
             rpcSet == classified,
             "unclassified schema RPCs: \(rpcSet.symmetricDifference(classified).sorted())")
@@ -243,12 +206,10 @@ struct AppDaemonProtoCoverageTests {
         }
 
         // Corpus family: admission/capabilities ride the live round trip;
-        // registry read and events have explicit corpus cases.
+        // events have explicit corpus cases, and the interop tier's
+        // workload read (ResolveWiki) has its corpus case.
         for rpc in rpcs where AppDaemonProtoCoverageTests.firstSliceRPCs.contains(rpc) {
             switch rpc {
-            case "ListWikis":
-                #expect(corpus.contains("list-wikis-basic"), "ListWikis needs a corpus case")
-                #expect(corpus.contains("list-wikis-empty"), "ListWikis needs an empty-reply case")
             case "SubscribeEvents":
                 #expect(corpus.contains("event-registry-created"), "events need a corpus case")
                 #expect(corpus.contains("event-registry-deleted-no-name"),
@@ -259,6 +220,12 @@ struct AppDaemonProtoCoverageTests {
                 Issue.record("unclassified first-slice RPC \(rpc) has no corpus family")
             }
         }
+        // The interop read carrier: the corpus drives BOTH peers through
+        // ResolveWiki, so its case must exist even though ResolveWiki is
+        // not a production call site.
+        #expect(
+            corpus.contains("resolve-wiki-basic"),
+            "the interop workload read (ResolveWiki) needs a corpus case")
     }
 
     @Test("every RPC carries one valid api-scope tag (D5)")
@@ -293,135 +260,62 @@ struct AppDaemonProtoCoverageTests {
             taggedAsPendingPublic.insert(rpc)
         }
 
-        // The starting classification of plans/single-application-api.md:
-        // the pending-public set is exactly these twelve RPCs. A tag that
-        // moves to or from pending-public updates that plan's overlap
-        // table and this set together.
+        // The final classification of plans/single-application-api.md:
+        // NO rpc is tagged `pending-public` — the last six adopted RPCs
+        // retired (decision D4), so the set is empty and any tag that
+        // (re)appears is a regression this gate rejects. A future adoption
+        // round would re-tag together with that plan's overlap table and
+        // this set.
         #expect(
             taggedAsPendingPublic == AppDaemonProtoCoverageTests.pendingPublicRPCs,
-            "pending-public set drifted from the starting classification: \(taggedAsPendingPublic.symmetricDifference(AppDaemonProtoCoverageTests.pendingPublicRPCs).sorted())")
+            "pending-public set drifted from the plan's classification: \(taggedAsPendingPublic.symmetricDifference(AppDaemonProtoCoverageTests.pendingPublicRPCs).sorted())")
     }
 
-    @Test("every adopted RPC keeps its pending-public tag (D4/D5)")
-    func adoptedRPCsCarryPendingPublicTags() throws {
+    /// The retirement guard (decision D4 of
+    /// `plans/single-application-api.md`): `service.proto` declares
+    /// exactly 48 RPCs and none of the six retired names survives — not
+    /// as an rpc declaration, a request/reply SERVICE reference, or a
+    /// stale comment promising the old surface. The request/reply MESSAGE
+    /// definitions stay (the daemon's own job and read operations call
+    /// the handler functions internally), so this gate pins the RPC
+    /// surface only.
+    @Test("service.proto declares 48 RPCs and none of the retired names")
+    func retiredRPCsStayRetired() throws {
         let source = try AppDaemonProtoCoverageTests.protoSource()
-        let tags = AppDaemonProtoCoverageTests.apiScopeTags(from: source)
-        // An untagged rpc maps to "" — the prefix check below rejects it
-        // exactly as a nil tag would, naming the rpc either way.
-        let tagByRPC = Dictionary(
-            uniqueKeysWithValues: tags.map { ($0.rpc, $0.tag ?? "") })
-        for rpc in AppDaemonProtoCoverageTests.adoptedRPCs {
-            guard let tag = tagByRPC[rpc], tag.hasPrefix("pending-public(#"),
-                  tag.hasSuffix(")"),
-                  !tag.dropFirst("pending-public(#".count).dropLast().isEmpty
-            else {
-                Issue.record(
-                    "adopted rpc \(rpc) must carry `// api-scope: pending-public(#<issue>)` — retirement is tracked by the tag's issue, never by adoption")
-                continue
-            }
-        }
-    }
-
-    /// Source contract for adoption (D4): an adopted RPC's production call
-    /// sites route through the `wiki.api.v1` session client, and the
-    /// app–daemon wrapper is no longer referenced from the transport or
-    /// the registry session. Comment lines are stripped before matching,
-    /// so a comment cannot satisfy either probe.
-    @Test("adopted RPC call sites route through the wiki.api.v1 session client")
-    func adoptedRPCsLeaveTheAppDaemonWrappers() throws {
-        func source(_ relativePath: String) throws -> String {
-            let raw = try String(
-                contentsOf: AppDaemonProtoCoverageTests.repoRoot()
-                    .appendingPathComponent(relativePath),
-                encoding: .utf8)
-            // Drop whole-line comments so prose cannot satisfy a probe.
-            return raw
-                .split(separator: "\n", omittingEmptySubsequences: false)
-                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
-                .joined(separator: "\n")
-        }
-
-        func assertAdopted(
-            _ rpc: String, forbidden: [(file: String, wrapper: String)],
-            routingFile: String
-        ) throws {
-            for (file, wrapper) in forbidden {
-                let body = try source(file)
-                #expect(
-                    !body.contains(wrapper),
-                    "adopted rpc \(rpc) must not call the app–daemon wrapper `\(wrapper)` in \(file) anymore — route through WikiApiSessionClient")
-            }
-            let routing = try source(routingFile)
+        let rpcs = AppDaemonProtoCoverageTests.schemaRPCs(from: source)
+        #expect(rpcs.count == 48, "expected exactly 48 RPCs, found \(rpcs.count)")
+        let retired = [
+            "GetPage", "ListPages", "ListWikis",
+            "EnqueueItem", "CancelItem", "RetryItem",
+        ]
+        for name in retired {
             #expect(
-                routing.contains("WikiApiSessionClient"),
-                "adopted rpc \(rpc) call site must reference WikiApiSessionClient in \(routingFile)")
+                !rpcs.contains(name),
+                "retired rpc \(name) must not reappear in service.proto (decision D4: wiki.api.v1 is the only application API)")
+            #expect(
+                !source.contains("rpc \(name)("),
+                "retired rpc \(name) still has an rpc declaration in service.proto")
         }
-
-        // Per-adopted-RPC probes: the app–daemon wrapper call syntax each
-        // read used, and the file that must carry the wiki.api.v1 routing.
-        for rpc in AppDaemonProtoCoverageTests.adoptedRPCs {
-            switch rpc {
-            case "GetPage":
-                try assertAdopted(
-                    rpc,
-                    forbidden: [(
-                        "Sources/WikiCtlCore/GRPCStoreTransport.swift", "session.getPage("
-                    )],
-                    routingFile: "Sources/WikiCtlCore/GRPCStoreTransport.swift")
-            case "ListPages":
-                try assertAdopted(
-                    rpc,
-                    forbidden: [(
-                        "Sources/WikiCtlCore/GRPCStoreTransport+List.swift", "session.listPages("
-                    )],
-                    routingFile: "Sources/WikiCtlCore/GRPCStoreTransport+List.swift")
-            case "ListWikis":
-                try assertAdopted(
-                    rpc,
-                    forbidden: [(
-                        "Sources/WikiCtlCore/DaemonGRPCSession.swift", "client.listWikis("
-                    )],
-                    routingFile: "Sources/WikiCtlCore/DaemonGRPCSession.swift")
-            case "EnqueueItem":
-                try assertAdopted(
-                    rpc,
-                    forbidden: [(
-                        "Sources/WikiCtlCore/DaemonGRPCSession.swift", "client.enqueue("
-                    )],
-                    routingFile: "Sources/WikiCtlCore/DaemonGRPCSession.swift")
-            case "CancelItem":
-                try assertAdopted(
-                    rpc,
-                    forbidden: [(
-                        "Sources/WikiCtlCore/DaemonGRPCSession.swift", "client.cancelItem("
-                    )],
-                    routingFile: "Sources/WikiCtlCore/DaemonGRPCSession.swift")
-            case "RetryItem":
-                try assertAdopted(
-                    rpc,
-                    forbidden: [(
-                        "Sources/WikiCtlCore/DaemonGRPCSession.swift", "client.retryItem("
-                    )],
-                    routingFile: "Sources/WikiCtlCore/DaemonGRPCSession.swift")
-            case "ReadPayloadChunk":
-                for file in [
-                    "Sources/WikiCtlCore/GRPCStoreTransport.swift",
-                    "Sources/WikiCtlCore/GRPCStoreTransport+Blob.swift",
-                ] {
-                    let body = try source(file)
-                    #expect(
-                        !body.contains("session.readPayloadChunk("),
-                        "adopted rpc ReadPayloadChunk must not call the app–daemon wrapper `session.readPayloadChunk(` in \(file)")
-                }
-                try assertAdopted(
-                    rpc,
-                    forbidden: [],
-                    routingFile: "Sources/WikiCtlCore/GRPCStoreTransport+Blob.swift")
-            default:
-                Issue.record("adopted rpc \(rpc) has no source-contract probe")
-            }
+        // Parsed tags, not a substring probe: the schema header keeps
+        // documenting the D5 grammar (the gate must catch a regression),
+        // so only a tag CARRIED by an rpc is a violation.
+        let tags = AppDaemonProtoCoverageTests.apiScopeTags(from: source)
+        for (rpc, tag, _) in tags where tag?.hasPrefix("pending-public") == true {
+            Issue.record(
+                "rpc \(rpc) carries a pending-public tag after the D4 retirement: \(tag ?? "")")
         }
     }
+
+    /// Source contract for adoption (D4, retired with the adoption round):
+    /// this probe used to assert that each adopted RPC's production call
+    /// sites route through the `wiki.api.v1` session client and no longer
+    /// touch the app–daemon wrappers. With `adoptedRPCs` empty and the six
+    /// wrappers deleted from `AppDaemonSessionClient`, the wrapper call
+    /// sites cannot exist — the compiler enforces what this probe checked,
+    /// and ``retiredRPCsStayRetired`` guards the schema surface. The
+    /// request-type probe below still runs: the message types remain
+    /// generated for the daemon's internal handler calls, and the app's
+    /// trees must keep naming none of them.
 
     /// Source contract for the import-work adoption (decision D7 of
     /// `plans/single-application-api.md` — the job ledger is the one record

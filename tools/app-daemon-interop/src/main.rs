@@ -123,7 +123,7 @@ async fn main() {
             let probe_args = probe::ProbeArgs {
                 socket: args.socket.clone(),
                 corpus_path: args.corpus_path.clone(),
-                list_case: args.case.clone().unwrap_or_else(|| "list-wikis-basic".into()),
+                resolve_case: args.case.clone().unwrap_or_else(|| "resolve-wiki-basic".into()),
                 expect_error: args.expect_error.clone(),
                 expect_oversize: args.expect_oversize,
                 expect_incompatible: args.expect_incompatible,

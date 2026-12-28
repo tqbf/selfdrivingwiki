@@ -45,7 +45,9 @@ struct AppDaemonAdmissionTests {
         let client = try AppDaemonSessionClient(admission: offer.admission)
         defer { client.close() }
         try await client.bootstrap()
-        _ = try await client.listWikis()
+        _ = try await client.resolveWiki(.with {
+            $0.id = .with { $0.value = TestHarness.fixtureWikiID }
+        })
     }
 
     /// A socket file that outlived its guard process is provably ownerless:
@@ -67,7 +69,7 @@ struct AppDaemonAdmissionTests {
         #expect(await DaemonGRPCListener.endpointAccepts(path: stalePath))
     }
 
-    /// Full path: admission → capabilities → ListWikis → typed events.
+    /// Full path: admission → capabilities → resolve → typed events.
     /// The in-process half of the signed smoke's read/event legs (the
     /// signed app harness exercises them through launchd separately).
     @Test("live round trip: admission, capabilities, list, events")
@@ -85,11 +87,13 @@ struct AppDaemonAdmissionTests {
         try await client.bootstrap()
         #expect(client.authenticatedInstanceID == offer.admission.daemonInstanceID)
 
-        let wikis = try await client.listWikis()
-        #expect(wikis.wikis.count == 1)
-        #expect(wikis.wikis[0].displayName == "Fixture Wiki")
-        #expect(wikis.wikis[0].id.value == TestHarness.fixtureWikiID)
-        #expect(!wikis.wikis[0].hasHomePageID)
+        let reply = try await client.resolveWiki(.with {
+            $0.id = .with { $0.value = TestHarness.fixtureWikiID }
+        })
+        let resolved = reply.descriptor
+        #expect(resolved.displayName == "Fixture Wiki")
+        #expect(resolved.id.value == TestHarness.fixtureWikiID)
+        #expect(!resolved.hasHomePageID)
 
         let stream = client.subscribeRegistryEvents()
         // The stream carries no replay: publish only after the server has
@@ -130,8 +134,10 @@ struct AppDaemonAdmissionTests {
             expiresAt: Date()))
         defer { anonymous.close() }
         do {
-            _ = try await anonymous.listWikis()
-            Issue.record("anonymous listWikis must fail")
+            _ = try await anonymous.resolveWiki(.with {
+                $0.id = .with { $0.value = "01HZY4WXQ8PJ7RKP3GV9X8QW2T" }
+            })
+            Issue.record("anonymous resolveWiki must fail")
         } catch let failure as AppDaemonFailure {
             // The client-side bootstrap gate fires before any RPC; the
             // typed code is what the contract requires (fail before
@@ -195,7 +201,9 @@ struct AppDaemonAdmissionTests {
         }
 
         do {
-            _ = try await client.listWikis()
+            _ = try await client.resolveWiki(.with {
+                $0.id = .with { $0.value = TestHarness.fixtureWikiID }
+            })
             Issue.record("revoked bearer must fail workload dispatch")
         } catch let failure as AppDaemonFailure {
             // Server-side rejection: the details carry the daemon instance.
@@ -290,9 +298,9 @@ private struct TestHarness {
         let provider = AppDaemonServiceProvider(
             store: store,
             hub: hub,
-            handlers: .init(listWikis: {
-                AppDaemonListWikisReply.with {
-                    $0.wikis = [fixtureDescriptor()]
+            handlers: .init(resolveWiki: { _ in
+                AppDaemonResolveWikiReply.with {
+                    $0.descriptor = fixtureDescriptor()
                 }
             }))
         let listener = try DaemonGRPCListener(
@@ -340,7 +348,7 @@ private struct TestHarness {
         let providerHub = DaemonRegistryEventHub()
         return AppDaemonServiceProvider(
             store: providerStore, hub: providerHub,
-            handlers: .init(listWikis: { AppDaemonListWikisReply() }))
+            handlers: .init(resolveWiki: { _ in AppDaemonResolveWikiReply() }))
     }
 
     func stopInBackground() {

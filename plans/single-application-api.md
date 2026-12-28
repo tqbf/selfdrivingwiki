@@ -4,10 +4,14 @@ Status: **Phases 0, 1, 3, and 4 are implemented. Phase 2 is in progress.**
 Every operation of `wiki.api.v1` is served on the socket. The application
 server serves the reads behind the trusted proxy. The app reads pages,
 page lists, and wikis through `wiki.api.v1`, and submits, cancels, and
-retries jobs through it (2026-12-28). The app–daemon workload
+retries jobs through it (2026-12-28). The six adopted app–daemon copies —
+`GetPage`, `ListPages`, `ListWikis`, `EnqueueItem`, `CancelItem`, and
+`RetryItem` — retired from the schema the same day (D4): no operation is
+served to the app twice anymore, and no RPC carries a `pending-public`
+tag. The app–daemon workload
 contract is gRPC only, and XPC carries admission and the service
-lifecycle. Adoption of uploads and the retirement of the
-adopted app–daemon copies remain in Phase 2. Phase 5 remains gated by its
+lifecycle. Adoption of uploads remains in
+Phase 2. Phase 5 remains gated by its
 conditions. Decisions D1–D10 were settled in planning on 2026-12-26.
 
 ## Why this plan exists
@@ -49,7 +53,10 @@ identity check at the transport boundary on the socket.
 **D4. One-way rule.** An operation in `wiki.api.v1` is never also served to
 the app through the app–daemon contract. When both contracts have an
 operation, the app uses `wiki.api.v1`. The app–daemon copy retires under the
-breaking-change rules of `plans/app-daemon-wire-contract.md`.
+breaking-change rules of `plans/app-daemon-wire-contract.md`. The rule is
+fully enforced since 2026-12-28: the six adopted app–daemon copies retired
+from the schema, so no operation is served to the app twice, and
+`AppDaemonProtoCoverageTests.retiredRPCsStayRetired` guards the surface.
 
 **D5. Every app–daemon RPC carries one tag.** The tag is the comment line
 directly above the `rpc` in
@@ -62,7 +69,11 @@ directly above the `rpc` in
 
 `AppDaemonProtoCoverageTests` fails on an untagged RPC, on an unknown tag
 value, and on a `pending-public` tag with no issue number. A retired
-operation takes its tag with it.
+operation takes its tag with it. Since the 2026-12-28 retirement no RPC
+carries a `pending-public` tag: the set is empty, and the gate asserts that
+emptiness, so a tag that (re)appears is a rejected regression. The grammar
+stays in the schema header and in the gate — it is unused, not removed, so
+the gate can catch a regression.
 
 **D6. Share tooling, not types.** Both packages use the same pinned
 toolchain, the same check pipeline, and the same conventions. They do not
@@ -155,36 +166,37 @@ run the same authorization code and the same tests.
 
 ## The overlap between the two contracts
 
-`service.proto` declares 54 RPCs. This is the classification for the
-tags of D5 after Phase 0 and the read adoption corrected it. A
-`pending-public` tag means the app is moving off the app–daemon copy. Six
-RPCs carry it.
+`service.proto` declares 48 RPCs. This is the final classification: the
+D4 retirement removed the six adopted app–daemon copies on 2026-12-28, so
+no RPC carries a `pending-public` tag and no operation is served to the
+app twice. Every remaining RPC carries `internal`.
 
-**`pending-public` (6).** Each has a counterpart in `wiki.api.v1`:
+**Retired (6).** The app–daemon copies left the schema; `wiki.api.v1`
+serves the app:
 
-| `wikid.appdaemon.v1` | `wiki.api.v1` |
+| `wikid.appdaemon.v1` (retired) | `wiki.api.v1` |
 | --- | --- |
 | `ListWikis` | `ListWikis` |
 | `GetPage`, `ListPages` | `GetPage`, `ListPages` |
 | `EnqueueItem`, `CancelItem`, `RetryItem` | `SubmitJob`, `CancelJob`, `RetryJob` |
 
-The three reads were adopted 2026-12-28, and the job operations joined
-them the same day. The app calls `GetPage`, `ListPages`, and `ListWikis`
-through `wiki.api.v1` and no longer calls the app–daemon copies, and it
-submits, cancels, and retries jobs through `wiki.api.v1` (`SubmitJob`,
-`CancelJob`, `RetryJob`), so `EnqueueItem`, `CancelItem`, and `RetryItem`
-no longer serve the app. The
-copies stay in the schema with their tags until they retire under D4.
-`AppDaemonProtoCoverageTests` keeps them in `adoptedRPCs`. The read
-adoption needed additive fields on `wiki.api.v1` first (D8): authorship and
-a resolved version id on `GetPage`, `created_at` on `PageSummary`, a sort
-order on `ListPages`, and `created_at`, `last_used_at`, and
-`home_page_id` on `Wiki`. The job adoption needed `SubmitJobRequest
-.import_options` (D8): the payload's execution fields — multi-source
-ingest, the lint selection, stage routing, the transcription and workload
-intents, and recorded display names — ride it; the caller's dedupe key
-maps onto `SubmissionId`, and the queue snapshot row gained the linked
-job id so the app maps an item to its job.
+The three reads were adopted 2026-12-28 and the job operations joined them
+the same day; all six retired the same day under the breaking-change rules
+of `plans/app-daemon-wire-contract.md` (baseline refreshed deliberately).
+`AppDaemonProtoCoverageTests.retiredRPCsStayRetired` guards the surface:
+exactly 48 RPCs, none of the six names. The read adoption needed additive
+fields on `wiki.api.v1` first (D8): authorship and a resolved version id
+on `GetPage`, `created_at` on `PageSummary`, a sort order on `ListPages`,
+and `created_at`, `last_used_at`, and `home_page_id` on `Wiki`. The job
+adoption needed `SubmitJobRequest.import_options` (D8): the payload's
+execution fields — multi-source ingest, the lint selection, stage routing,
+the transcription and workload intents, and recorded display names — ride
+it; the caller's dedupe key maps onto `SubmissionId`, and the queue
+snapshot row carries the linked job id so the app maps an item to its job.
+The daemon's own operations still call the retired RPCs' handler
+FUNCTIONS internally (the job engine calls the cancel and retry handlers,
+the read seams call the page and registry handlers); only the RPC surface
+and the client wrappers went.
 
 **Internal for the app, public for remote clients (5).** `wiki.api.v1`
 serves the counterparts to remote clients. The app keeps the app–daemon
@@ -218,6 +230,9 @@ copies, because each one does internal work:
 ten chat RPCs. A tag changes to `pending-public(#issue)` when public search,
 editing, or chat becomes a product decision. A public version is designed
 fresh. It is not a promotion of the internal messages.
+
+5 + 29 + 14 = 48: the five dual-serving RPCs, the 29 plain-internal ones,
+and the 14 waiting on a product decision account for the whole schema.
 
 ## Queue items and jobs
 
