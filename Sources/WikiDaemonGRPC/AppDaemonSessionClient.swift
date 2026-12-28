@@ -178,6 +178,13 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
         }
     }
 
+    /// Resolve a wiki selector (id or display name) to its descriptor. The
+    /// interop tier's workload read: the shared corpus drives both peers
+    /// through this one call, comparing descriptor values and presence.
+    public func resolveWiki(_ request: AppDaemonResolveWikiRequest) async throws -> AppDaemonResolveWikiReply {
+        try await unary(request) { try await stub.resolveWiki(request: $0, options: $1) }
+    }
+
     public func createWiki(_ request: AppDaemonCreateWikiRequest) async throws -> AppDaemonCreateWikiReply {
         let bearer = try requireBearerSync()
         return try await withDeadline(Deadlines.unary) { options in

@@ -53,7 +53,10 @@ pub struct Case {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reply {
-    pub wikis: Vec<WikiCase>,
+    /// ResolveWiki-style reply: the matched wiki descriptor (values and
+    /// presence — `home_page_id` null means absent on the wire).
+    #[serde(default)]
+    pub descriptor: Option<WikiCase>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

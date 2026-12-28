@@ -1,7 +1,8 @@
 //! The fixture CLIENT role (probe): validates the PRODUCTION Swift server
-//! against the same corpus — admission, capabilities, registry read, typed
-//! events, typed errors, and the oversized-response bound. Exit code 0
-//! means every check passed; failures print the reason and exit 1.
+//! against the same corpus — admission, capabilities, the ResolveWiki
+//! workload read, typed events, typed errors, and the oversized-response
+//! bound. Exit code 0 means every check passed; failures print the reason
+//! and exit 1.
 
 use std::path::PathBuf;
 
@@ -15,7 +16,7 @@ use crate::corpus;
 use crate::proto as v1;
 use crate::proto::app_daemon_client::AppDaemonClient;
 use crate::proto::{
-    AdmitSessionRequest, GetCapabilitiesRequest, ListWikisRequest, SubscribeEventsRequest,
+    AdmitSessionRequest, GetCapabilitiesRequest, ResolveWikiRequest, SubscribeEventsRequest,
 };
 
 const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -24,11 +25,12 @@ const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 pub struct ProbeArgs {
     pub socket: PathBuf,
     pub corpus_path: PathBuf,
-    pub list_case: String,
-    /// When set: expect ListWikis to fail with this corpus error case and
+    /// The corpus resolveWiki case to read and compare.
+    pub resolve_case: String,
+    /// When set: expect resolveWiki to fail with this corpus error case and
     /// verify the decoded details.
     pub expect_error: Option<String>,
-    /// Expect the ListWikis reply to exceed the declared bound and fail
+    /// Expect the resolveWiki reply to exceed the declared bound and fail
     /// with RESOURCE_EXHAUSTED.
     pub expect_oversize: bool,
     /// Expect the capabilities handshake to fail (incompatible contract
@@ -134,163 +136,179 @@ pub async fn run(args: ProbeArgs) -> Result<(), String> {
         ),
     )?;
 
-    // 3. Registry read: decoded values AND presence against the corpus.
+    // 3. Workload read: decoded values AND presence against the corpus.
+    //    ResolveWiki is the read carrier: resolve by the corpus descriptor's
+    //    id and compare the reply's descriptor against the corpus.
+    let case = corpus.case(&args.resolve_case)?;
+    let want = case
+        .reply
+        .as_ref()
+        .ok_or_else(|| format!("corpus case '{}' has no reply", case.id))?
+        .descriptor
+        .as_ref()
+        .ok_or_else(|| format!("corpus case '{}' has no descriptor reply", case.id))?;
+    let selector =
+        v1::resolve_wiki_request::Selector::Id(v1::WikiId { value: want.id.clone() });
+    let mut request = Request::new(ResolveWikiRequest {
+        selector: Some(selector),
+    });
+    request.metadata_mut().insert("authorization", bearer.clone());
+    let result = client.resolve_wiki(request).await;
+    if let Some(case_id) = args.expect_error.as_ref() {
+        let error_case = corpus.case(case_id)?;
+        let error = error_case
+            .error
+            .as_ref()
+            .ok_or_else(|| format!("corpus case '{case_id}' has no error"))?;
+        let status = match &result {
+            Err(status) => status.clone(),
+            Ok(_) => {
+                return Err(format!(
+                    "expected corpus error '{case_id}' but resolveWiki succeeded"
+                ))
+            }
+        };
+        // Status is consumed below only via references; keep `result`
+        // alive for the oversize branch.
+        let _ = &result;
+        check(
+            status.code() == grpc_code_of(error.grpc_code.as_str())?,
+            format!(
+                "grpc code mismatch: got {:?}, want {}",
+                status.code(),
+                error.grpc_code
+            ),
+        )?;
+        let details = corpus::unpack_details(&status).ok_or(
+            "error status carries no decodable ErrorDetails",
+        )?;
+        // The typed CODE is the dispatch key — verify it explicitly,
+        // not just the prose fields around it.
+        check(
+            details.code == details_code_of(error.details_code.as_str())?,
+            format!(
+                "details code mismatch: got {}, want {}",
+                details.code, error.details_code
+            ),
+        )?;
+        check(
+            details.version == error.details_version,
+            format!(
+                "details version mismatch: got {}, want {}",
+                details.version, error.details_version
+            ),
+        )?;
+        check(
+            details.message == error.message,
+            format!(
+                "details message mismatch: got '{}', want '{}'",
+                details.message, error.message
+            ),
+        )?;
+        check(
+            details.daemon_instance_id == error.daemon_instance_id,
+            format!(
+                "details instance mismatch: got '{}', want '{}'",
+                details.daemon_instance_id, error.daemon_instance_id
+            ),
+        )?;
+        check(
+            !details.retryable && !error.retryable,
+            "error retryability mismatch".to_string(),
+        )?;
+    }
+    if args.expect_oversize {
+        // tonic reports the enforced decode limit as OutOfRange; grpc-swift
+        // reports the same bound as ResourceExhausted. The contract's
+        // requirement is that the oversized message FAILS at the declared
+        // bound — either code is a predictable rejection.
+        let rejected = match &result {
+            Err(status) => matches!(
+                status.code(),
+                tonic::Code::ResourceExhausted | tonic::Code::OutOfRange
+            ),
+            Ok(_) => false,
+        };
+        check(
+            rejected,
+            "oversized reply must fail at the declared bound \
+             (ResourceExhausted/OutOfRange)"
+                .to_string(),
+        )?;
+    }
     if args.expect_error.is_some() || args.expect_oversize {
-        let mut request = Request::new(ListWikisRequest {});
-        request.metadata_mut().insert("authorization", bearer.clone());
-        let result = client.list_wikis(request).await;
-        if let Some(case_id) = args.expect_error.as_ref() {
-            let case = corpus.case(case_id)?;
-            let error = case
-                .error
-                .as_ref()
-                .ok_or_else(|| format!("corpus case '{case_id}' has no error"))?;
-            let status = match &result {
-                Err(status) => status.clone(),
-                Ok(_) => {
-                    return Err(format!(
-                        "expected corpus error '{case_id}' but ListWikis succeeded"
-                    ))
-                }
-            };
-            // Status is consumed below only via references; keep `result`
-            // alive for the oversize branch.
-            let _ = &result;
-            check(
-                status.code() == grpc_code_of(error.grpc_code.as_str())?,
-                format!(
-                    "grpc code mismatch: got {:?}, want {}",
-                    status.code(),
-                    error.grpc_code
-                ),
-            )?;
-            let details = corpus::unpack_details(&status).ok_or(
-                "error status carries no decodable ErrorDetails",
-            )?;
-            // The typed CODE is the dispatch key — verify it explicitly,
-            // not just the prose fields around it.
-            check(
-                details.code == details_code_of(error.details_code.as_str())?,
-                format!(
-                    "details code mismatch: got {}, want {}",
-                    details.code, error.details_code
-                ),
-            )?;
-            check(
-                details.version == error.details_version,
-                format!(
-                    "details version mismatch: got {}, want {}",
-                    details.version, error.details_version
-                ),
-            )?;
-            check(
-                details.message == error.message,
-                format!(
-                    "details message mismatch: got '{}', want '{}'",
-                    details.message, error.message
-                ),
-            )?;
-            check(
-                details.daemon_instance_id == error.daemon_instance_id,
-                format!(
-                    "details instance mismatch: got '{}', want '{}'",
-                    details.daemon_instance_id, error.daemon_instance_id
-                ),
-            )?;
-            check(
-                !details.retryable && !error.retryable,
-                "error retryability mismatch".to_string(),
-            )?;
-        }
-        if args.expect_oversize {
-            // tonic reports the enforced decode limit as OutOfRange; grpc-swift
-            // reports the same bound as ResourceExhausted. The contract's
-            // requirement is that the oversized message FAILS at the declared
-            // bound — either code is a predictable rejection.
-            let rejected = match &result {
-                Err(status) => matches!(
-                    status.code(),
-                    tonic::Code::ResourceExhausted | tonic::Code::OutOfRange
-                ),
-                Ok(_) => false,
-            };
-            check(
-                rejected,
-                "oversized reply must fail at the declared bound \
-                 (ResourceExhausted/OutOfRange)"
-                    .to_string(),
-            )?;
-        }
         return Ok(());
     }
 
-    let mut request = Request::new(ListWikisRequest {});
-    request.metadata_mut().insert("authorization", bearer.clone());
-    let reply = client
-        .list_wikis(request)
-        .await
-        .map_err(|e| format!("list_wikis failed: {e}"))?
+    let reply = result
+        .map_err(|e| format!("resolve_wiki failed: {e}"))?
         .into_inner();
-    let case = corpus.case(&args.list_case)?;
-    let expected = case
-        .reply
-        .as_ref()
-        .ok_or_else(|| format!("corpus case '{}' has no reply", case.id))?;
+    let want_proto = corpus::Corpus::descriptor(want).map_err(|e| e)?;
     check(
-        reply.wikis.len() == expected.wikis.len(),
+        reply.descriptor.is_some(),
+        "resolveWiki reply carried no descriptor for a known id".to_string(),
+    )?;
+    let Some(wire) = reply.descriptor.as_ref() else {
+        return Ok(());
+    };
+    check(
+        wire.id.as_ref().map(|i| &i.value) == want_proto.id.as_ref().map(|i| &i.value),
         format!(
-            "wiki count mismatch: got {}, want {}",
-            reply.wikis.len(),
-            expected.wikis.len()
+            "wiki id mismatch: got {:?}, want {:?}",
+            wire.id.as_ref().map(|i| &i.value),
+            want_proto.id.as_ref().map(|i| &i.value)
         ),
     )?;
-    for (wire, want) in reply.wikis.iter().zip(expected.wikis.iter()) {
-        let want_proto = corpus::Corpus::descriptor(want).map_err(|e| e)?;
+    check(
+        wire.display_name == want_proto.display_name,
+        format!(
+            "displayName mismatch: got '{}', want '{}'",
+            wire.display_name, want_proto.display_name
+        ),
+    )?;
+    // Presence comparison: hasCreated/hasLastUsed/hasHomePageID.
+    check(
+        wire.created_at.is_some() == want_proto.created_at.is_some(),
+        "createdAt presence mismatch".to_string(),
+    )?;
+    if let (Some(wire_ts), Some(want_ts)) = (wire.created_at.as_ref(), want_proto.created_at.as_ref()) {
         check(
-            wire.id.as_ref().map(|i| &i.value) == want_proto.id.as_ref().map(|i| &i.value),
+            corpus::format_timestamp(wire_ts) == corpus::format_timestamp(want_ts),
             format!(
-                "wiki id mismatch: got {:?}, want {:?}",
-                wire.id.as_ref().map(|i| &i.value),
-                want_proto.id.as_ref().map(|i| &i.value)
+                "createdAt mismatch: got {}, want {}",
+                corpus::format_timestamp(wire_ts),
+                corpus::format_timestamp(want_ts)
             ),
         )?;
+    }
+    check(
+        wire.last_used_at.is_some() == want_proto.last_used_at.is_some(),
+        "lastUsedAt presence mismatch".to_string(),
+    )?;
+    if let (Some(wire_ts), Some(want_ts)) = (wire.last_used_at.as_ref(), want_proto.last_used_at.as_ref()) {
         check(
-            wire.display_name == want_proto.display_name,
+            corpus::format_timestamp(wire_ts) == corpus::format_timestamp(want_ts),
             format!(
-                "displayName mismatch: got '{}', want '{}'",
-                wire.display_name, want_proto.display_name
+                "lastUsedAt mismatch: got {}, want {}",
+                corpus::format_timestamp(wire_ts),
+                corpus::format_timestamp(want_ts)
             ),
         )?;
-        // Presence comparison: hasCreated/hasLastUsed/hasHomePageID.
+    }
+    check(
+        wire.home_page_id.is_some() == want_proto.home_page_id.is_some(),
+        "homePageID presence mismatch".to_string(),
+    )?;
+    if let (Some(wire_page), Some(want_page)) =
+        (wire.home_page_id.as_ref(), want_proto.home_page_id.as_ref())
+    {
         check(
-            wire.created_at.is_some() == want_proto.created_at.is_some(),
-            "createdAt presence mismatch".to_string(),
+            wire_page.value == want_page.value,
+            format!(
+                "homePageID mismatch: got '{}', want '{}'",
+                wire_page.value, want_page.value
+            ),
         )?;
-        if let (Some(wire_ts), Some(want_ts)) = (wire.created_at.as_ref(), want_proto.created_at.as_ref()) {
-            check(
-                corpus::format_timestamp(wire_ts) == corpus::format_timestamp(want_ts),
-                format!(
-                    "createdAt mismatch: got {}, want {}",
-                    corpus::format_timestamp(wire_ts),
-                    corpus::format_timestamp(want_ts)
-                ),
-            )?;
-        }
-        check(
-            wire.home_page_id.is_some() == want_proto.home_page_id.is_some(),
-            "homePageID presence mismatch".to_string(),
-        )?;
-        if let (Some(wire_page), Some(want_page)) =
-            (wire.home_page_id.as_ref(), want_proto.home_page_id.as_ref())
-        {
-            check(
-                wire_page.value == want_page.value,
-                format!(
-                    "homePageID mismatch: got '{}', want '{}'",
-                    wire_page.value, want_page.value
-                ),
-            )?;
-        }
     }
 
     // 4. Typed events: subscribe and consume every corpus event case, per

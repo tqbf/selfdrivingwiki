@@ -12,31 +12,17 @@
   },
   "cases": [
     {
-      "id": "list-wikis-basic",
-      "operation": "listWikis",
+      "id": "resolve-wiki-basic",
+      "operation": "resolveWiki",
       "reply": {
-        "wikis": [
-          {
-            "id": "01HZY4WXQ8PJ7RKP3GV9X8QW2T",
-            "displayName": "Fixture Wiki",
-            "createdAt": "2023-11-14T22:13:20Z",
-            "lastUsedAt": "2023-11-14T22:14:20Z",
-            "homePageID": null
-          },
-          {
-            "id": "01JABCDEF0123456789ABCDEF0",
-            "displayName": "Second Wiki 兄",
-            "createdAt": "2024-01-02T03:04:05Z",
-            "lastUsedAt": "2024-02-03T04:05:06Z",
-            "homePageID": "01HPAGE0123456789ABCDEFGHIJKLMNOP"
-          }
-        ]
+        "descriptor": {
+          "id": "01HZY4WXQ8PJ7RKP3GV9X8QW2T",
+          "displayName": "Fixture Wiki",
+          "createdAt": "2023-11-14T22:13:20Z",
+          "lastUsedAt": "2023-11-14T22:14:20Z",
+          "homePageID": null
+        }
       }
-    },
-    {
-      "id": "list-wikis-empty",
-      "operation": "listWikis",
-      "reply": { "wikis": [] }
     },
     {
       "id": "event-registry-created",
