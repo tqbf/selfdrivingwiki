@@ -163,6 +163,13 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         /// request's wiki id.
         public var readContent: @Sendable (DaemonSessionStore.SessionContext, String, ContentTarget) async throws
             -> ContentBytes?
+        /// The head version id of one page (wiki id, page id), or nil when
+        /// the mount cannot resolve version ids. `GetPage` publishes the
+        /// resolved id on the page AND its content reference, so a client's
+        /// body read through ReadContent is pinned to the version the
+        /// metadata describes instead of racing the head.
+        public var pageHeadVersionID: @Sendable (DaemonSessionStore.SessionContext, String, String) async throws
+            -> String?
 
         public init(
             listWikis: @escaping @Sendable (DaemonSessionStore.SessionContext) async throws
@@ -189,13 +196,18 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                 -> ContentBytes? = { _, _, _ in
                     throw WikiApiFailure(code: .unavailable, reason: .unavailable,
                                          message: "readContent is not wired", retryable: true)
-                }
+                },
+            // Absent on existing mounts: version ids stay unset on the
+            // wire, the documented "this build cannot resolve it" signal.
+            pageHeadVersionID: @escaping @Sendable (DaemonSessionStore.SessionContext, String, String) async throws
+                -> String? = { _, _, _ in nil }
         ) {
             self.listWikis = listWikis
             self.getPage = getPage
             self.listPages = listPages
             self.getSource = getSource
             self.readContent = readContent
+            self.pageHeadVersionID = pageHeadVersionID
         }
     }
 
@@ -316,6 +328,14 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                     .with {
                         $0.wikiID = .with { $0.value = descriptor.id.value }
                         $0.displayName = descriptor.displayName
+                        // The registry read's same data the app–daemon
+                        // reply carries: creation/selection timestamps and
+                        // the home page, each absent when unset.
+                        if descriptor.hasCreatedAt { $0.createdAt = descriptor.createdAt }
+                        if descriptor.hasLastUsedAt { $0.lastUsedAt = descriptor.lastUsedAt }
+                        if descriptor.hasHomePageID {
+                            $0.homePageID = .with { $0.value = descriptor.homePageID.value }
+                        }
                     }
                 }
                 // The whole listing fits one page here, so the reply is the
@@ -379,8 +399,10 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             guard !message.pageID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("GetPage requires a page id")
             }
-            // Absent version = the current head; a named version cannot
-            // exist here because no reply ever issued a version id.
+            // Absent version = the current head. The store read behind the
+            // seam serves the head; the reply now publishes its version id
+            // (below), and a client pins the BODY through ReadContent's
+            // versioned reference — GetPage itself stays a head read.
             guard !message.hasVersion else {
                 throw WikiApiFailure.notFound(
                     reason: .contentNotFound,
@@ -407,21 +429,34 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                     message: "No page \(message.pageID.value) in wiki \(message.wikiID.value)")
             }
             let page = reply.page
+            // The head version id pins the body read: the page and its
+            // content reference name the same version, so a ReadContent of
+            // the reference cannot skew to a later version. A mount that
+            // cannot resolve ids (nil) leaves both unset — the documented
+            // absence signal, never a synthesized id.
+            let versionID = try await reads.pageHeadVersionID(
+                session, message.wikiID.value, page.pageID.value)
             let mapped = WikiAPIGetPageReply.with {
                 $0.page = .with {
                     $0.pageID = .with { $0.value = page.pageID.value }
                     $0.title = page.title
                     $0.slug = page.slug
-                    // The app–daemon page data carries a version number but
-                    // no version id, so versionID stays unset: absence is
-                    // the documented "this build cannot resolve it" signal,
-                    // never a synthesized id.
+                    if let versionID {
+                        $0.versionID = .with { $0.value = versionID }
+                    }
                     $0.versionNumber = page.version
                     if page.hasCreatedAt { $0.createdAt = page.createdAt }
                     if page.hasUpdatedAt { $0.updatedAt = page.updatedAt }
+                    // The authorship the app model carries: absent when the
+                    // store has none (pre-provenance pages).
+                    if page.hasCreatedBy { $0.createdBy = page.createdBy }
+                    if page.hasLastEditedBy { $0.lastEditedBy = page.lastEditedBy }
                     $0.content = .with {
                         $0.pageVersion = .with {
                             $0.pageID = .with { $0.value = page.pageID.value }
+                            if let versionID {
+                                $0.versionID = .with { $0.value = versionID }
+                            }
                         }
                     }
                 }
@@ -443,6 +478,15 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             }
             let appRequest = AppDaemonListPagesRequest.with {
                 $0.wikiID = .with { $0.value = message.wikiID.value }
+                // The requested order maps onto the same sort the app–daemon
+                // read serves; UNSPECIFIED stays unset, which that read
+                // serves as its default (last updated first).
+                switch message.sortBy {
+                case .lastUpdated: $0.sortOrder = .updatedAt
+                case .titleAz: $0.sortOrder = .title
+                case .newestFirst: $0.sortOrder = .createdAt
+                case .unspecified, .UNRECOGNIZED: break
+                }
                 // The continuation cursor passes through unchanged; the
                 // page-size bounds are advisory here because the read
                 // serves the whole remaining listing in one page.
@@ -455,6 +499,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                         $0.pageID = .with { $0.value = row.pageID.value }
                         $0.title = row.title
                         if row.hasUpdatedAt { $0.updatedAt = row.updatedAt }
+                        if row.hasCreatedAt { $0.createdAt = row.createdAt }
                     }
                 }
                 if reply.hasNextPageToken { $0.nextPageCursor = reply.nextPageToken }

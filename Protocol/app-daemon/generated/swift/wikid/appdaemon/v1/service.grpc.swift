@@ -1228,7 +1228,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1528)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonReadPayloadChunkRequest` messages.
@@ -2224,7 +2224,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1528)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonReadPayloadChunkRequest` message.
@@ -3219,7 +3219,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1528)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonReadPayloadChunkRequest` message.
@@ -6231,7 +6231,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1528)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonReadPayloadChunkRequest` message.
@@ -7734,7 +7734,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1528)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonReadPayloadChunkRequest` message.
@@ -9478,7 +9478,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > api-scope: pending-public(#1528)
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonReadPayloadChunkRequest` message.
@@ -11140,7 +11140,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > api-scope: pending-public(#1528)
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.

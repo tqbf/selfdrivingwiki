@@ -64,10 +64,13 @@ struct AppDaemonProtoCoverageTests {
     /// command RPCs the app coordinator wires to gRPC (#1498), and the
     /// Phase 3 chat move that routed `StartChat`, `ContinueChat`, and
     /// `SendChatMessage` through the coordinator's gRPC session.
+    /// `GetPage`, `ListPages`, and `ListWikis` left this set on
+    /// 2026-12-28: their production call sites adopted the `wiki.api.v1`
+    /// copies (recorded in ``adoptedRPCs``).
     static let productionRPCs: Set<String> = [
-        "AdmitSession", "GetCapabilities", "ListWikis", "SubscribeEvents",
+        "AdmitSession", "GetCapabilities", "SubscribeEvents",
         "CreateWiki", "DeleteWiki", "RenameWiki",
-        "GetPage", "ListPages", "UpsertPage",
+        "UpsertPage",
         "StoreSmall", "StoreList", "StoreBlob", "StoreMutation",
         "BeginPayloadUpload", "AppendPayloadChunk", "CommitPayloadUpload", "ReadPayloadChunk",
         "ResolveStoreOutcome", "GetStoreSessionBootstrap", "GetStoreSinkHandshake",
@@ -98,6 +101,36 @@ struct AppDaemonProtoCoverageTests {
         "GetChatDiagnostics", "ResetChatDiagnostics", "ResolveChatPermission",
     ]
 
+    /// Adopted RPCs: app–daemon operations the app no longer calls over
+    /// the app–daemon contract because its production call sites use the
+    /// `wiki.api.v1` copy (decision D4 of
+    /// `plans/single-application-api.md`). An operation enters this set
+    /// only when the public copy carries every field the app's decode
+    /// needs — the same-model, same-semantics bar — and each entry keeps
+    /// its `pending-public` tag until the separate breaking-change process
+    /// retires the app–daemon copy (retirement is tracked by the tag's
+    /// issue, never by adoption).
+    ///
+    /// The three reads adopted on 2026-12-28, after the D8 additions gave
+    /// the public wire the fields the decode needed (`Page.created_by` /
+    /// `last_edited_by` / resolved `version_id`, `PageSummary.created_at`,
+    /// `ListPagesRequest.sort_by`, `Wiki.created_at` / `last_used_at` /
+    /// `home_page_id`):
+    /// - `GetPage` (GRPCStoreTransport.swift): metadata + authorship from
+    ///   GetPage, the body pinned through ReadContent's versioned
+    ///   reference.
+    /// - `ListPages` (GRPCStoreTransport+List.swift): rows with
+    ///   `created_at`, sorted by `sort_by`.
+    /// - `ListWikis` (DaemonGRPCSession.swift): descriptors with
+    ///   timestamps and the home page, MRU order served by the daemon.
+    /// `ReadPayloadChunk` never adopts: its tag moved to `internal` —
+    /// session-scoped staged-payload handles are store plumbing the
+    /// public content-reference model does not address.
+    static let adoptedRPCs: Set<String> = [
+        "GetPage", "ListPages", "ListWikis",
+    ]
+
+
     /// First-slice RPCs: the production RPCs with corpus families.
     static let firstSliceRPCs: Set<String> = [
         "AdmitSession", "GetCapabilities", "ListWikis", "SubscribeEvents",
@@ -105,9 +138,13 @@ struct AppDaemonProtoCoverageTests {
 
     /// The starting `pending-public` classification of
     /// `plans/single-application-api.md`. Each tag names the tracking
-    /// issue for the move to `wiki.api.v1`.
+    /// issue for the move to `wiki.api.v1`. `ReadPayloadChunk` left this
+    /// set when its tag changed to `internal`: it reads session-scoped
+    /// staged payload handles by chunk index — internal store plumbing
+    /// (staged uploads and blob-family read-backs), not a public content
+    /// read; `wiki.api.v1` `ReadContent` serves the public reads.
     static let pendingPublicRPCs: Set<String> = [
-        "GetCapabilities", "ListWikis", "GetPage", "ListPages", "ReadPayloadChunk",
+        "GetCapabilities", "ListWikis", "GetPage", "ListPages",
         "BeginPayloadUpload", "AppendPayloadChunk", "CommitPayloadUpload",
         "EnqueueItem", "CancelItem", "RetryItem", "SubscribeEvents",
     ]
@@ -155,14 +192,25 @@ struct AppDaemonProtoCoverageTests {
         let corpus = try AppDaemonProtoCoverageTests.corpusSource()
 
         // Exact set equality: no unclassified RPCs, no missing RPCs.
+        // Adopted RPCs stay classified: production no longer calls them
+        // over the app–daemon contract (the wiki.api.v1 copy serves the
+        // app), and their app–daemon copies retire later.
         let rpcSet = Set(rpcs)
         let classified = AppDaemonProtoCoverageTests.productionRPCs
             .union(AppDaemonProtoCoverageTests.schemaOnlyRPCs)
+            .union(AppDaemonProtoCoverageTests.adoptedRPCs)
         #expect(
             rpcSet == classified,
             "unclassified schema RPCs: \(rpcSet.symmetricDifference(classified).sorted())")
         #expect(
             AppDaemonProtoCoverageTests.productionRPCs.isDisjoint(
+                with: AppDaemonProtoCoverageTests.schemaOnlyRPCs))
+        #expect(
+            AppDaemonProtoCoverageTests.adoptedRPCs.isDisjoint(
+                with: AppDaemonProtoCoverageTests.productionRPCs),
+            "an adopted RPC must leave productionRPCs when it enters adoptedRPCs")
+        #expect(
+            AppDaemonProtoCoverageTests.adoptedRPCs.isDisjoint(
                 with: AppDaemonProtoCoverageTests.schemaOnlyRPCs))
 
         for rpc in rpcs where AppDaemonProtoCoverageTests.productionRPCs.contains(rpc) {
@@ -236,6 +284,106 @@ struct AppDaemonProtoCoverageTests {
         #expect(
             taggedAsPendingPublic == AppDaemonProtoCoverageTests.pendingPublicRPCs,
             "pending-public set drifted from the starting classification: \(taggedAsPendingPublic.symmetricDifference(AppDaemonProtoCoverageTests.pendingPublicRPCs).sorted())")
+    }
+
+    @Test("every adopted RPC keeps its pending-public tag (D4/D5)")
+    func adoptedRPCsCarryPendingPublicTags() throws {
+        let source = try AppDaemonProtoCoverageTests.protoSource()
+        let tags = AppDaemonProtoCoverageTests.apiScopeTags(from: source)
+        // An untagged rpc maps to "" — the prefix check below rejects it
+        // exactly as a nil tag would, naming the rpc either way.
+        let tagByRPC = Dictionary(
+            uniqueKeysWithValues: tags.map { ($0.rpc, $0.tag ?? "") })
+        for rpc in AppDaemonProtoCoverageTests.adoptedRPCs {
+            guard let tag = tagByRPC[rpc], tag.hasPrefix("pending-public(#"),
+                  tag.hasSuffix(")"),
+                  !tag.dropFirst("pending-public(#".count).dropLast().isEmpty
+            else {
+                Issue.record(
+                    "adopted rpc \(rpc) must carry `// api-scope: pending-public(#<issue>)` — retirement is tracked by the tag's issue, never by adoption")
+                continue
+            }
+        }
+    }
+
+    /// Source contract for adoption (D4): an adopted RPC's production call
+    /// sites route through the `wiki.api.v1` session client, and the
+    /// app–daemon wrapper is no longer referenced from the transport or
+    /// the registry session. Comment lines are stripped before matching,
+    /// so a comment cannot satisfy either probe.
+    @Test("adopted RPC call sites route through the wiki.api.v1 session client")
+    func adoptedRPCsLeaveTheAppDaemonWrappers() throws {
+        func source(_ relativePath: String) throws -> String {
+            let raw = try String(
+                contentsOf: AppDaemonProtoCoverageTests.repoRoot()
+                    .appendingPathComponent(relativePath),
+                encoding: .utf8)
+            // Drop whole-line comments so prose cannot satisfy a probe.
+            return raw
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+                .joined(separator: "\n")
+        }
+
+        func assertAdopted(
+            _ rpc: String, forbidden: [(file: String, wrapper: String)],
+            routingFile: String
+        ) throws {
+            for (file, wrapper) in forbidden {
+                let body = try source(file)
+                #expect(
+                    !body.contains(wrapper),
+                    "adopted rpc \(rpc) must not call the app–daemon wrapper `\(wrapper)` in \(file) anymore — route through WikiApiSessionClient")
+            }
+            let routing = try source(routingFile)
+            #expect(
+                routing.contains("WikiApiSessionClient"),
+                "adopted rpc \(rpc) call site must reference WikiApiSessionClient in \(routingFile)")
+        }
+
+        // Per-adopted-RPC probes: the app–daemon wrapper call syntax each
+        // read used, and the file that must carry the wiki.api.v1 routing.
+        for rpc in AppDaemonProtoCoverageTests.adoptedRPCs {
+            switch rpc {
+            case "GetPage":
+                try assertAdopted(
+                    rpc,
+                    forbidden: [(
+                        "Sources/WikiCtlCore/GRPCStoreTransport.swift", "session.getPage("
+                    )],
+                    routingFile: "Sources/WikiCtlCore/GRPCStoreTransport.swift")
+            case "ListPages":
+                try assertAdopted(
+                    rpc,
+                    forbidden: [(
+                        "Sources/WikiCtlCore/GRPCStoreTransport+List.swift", "session.listPages("
+                    )],
+                    routingFile: "Sources/WikiCtlCore/GRPCStoreTransport+List.swift")
+            case "ListWikis":
+                try assertAdopted(
+                    rpc,
+                    forbidden: [(
+                        "Sources/WikiCtlCore/DaemonGRPCSession.swift", "client.listWikis("
+                    )],
+                    routingFile: "Sources/WikiCtlCore/DaemonGRPCSession.swift")
+            case "ReadPayloadChunk":
+                for file in [
+                    "Sources/WikiCtlCore/GRPCStoreTransport.swift",
+                    "Sources/WikiCtlCore/GRPCStoreTransport+Blob.swift",
+                ] {
+                    let body = try source(file)
+                    #expect(
+                        !body.contains("session.readPayloadChunk("),
+                        "adopted rpc ReadPayloadChunk must not call the app–daemon wrapper `session.readPayloadChunk(` in \(file)")
+                }
+                try assertAdopted(
+                    rpc,
+                    forbidden: [],
+                    routingFile: "Sources/WikiCtlCore/GRPCStoreTransport+Blob.swift")
+            default:
+                Issue.record("adopted rpc \(rpc) has no source-contract probe")
+            }
+        }
     }
 
     @Test("apiScopeTags parses the D5 grammar, including its failure shapes")

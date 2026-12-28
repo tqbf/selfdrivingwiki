@@ -89,6 +89,20 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
         lock.withLock { session?.instanceID }
     }
 
+    /// The shared connection for the sibling `wiki.api.v1` session client:
+    /// one socket, one transport — `WikiApiSessionClient` never opens its
+    /// own connection to the endpoint.
+    var sharedConnection: GRPCClient<HTTP2ClientTransport.Posix> {
+        client
+    }
+
+    /// The verified session bearer for the sibling `wiki.api.v1` session
+    /// client. The daemon's `WikiApi` provider authenticates the same
+    /// bearer through the one `SessionAuthorizer` (decision D10).
+    func sessionBearer() throws -> String {
+        try requireBearerSync()
+    }
+
     public init(admission: AppDaemonAdmission) throws {
         self.admission = admission
         // Plaintext loopback over the private Unix domain socket. The

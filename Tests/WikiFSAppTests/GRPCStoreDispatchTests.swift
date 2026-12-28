@@ -13,6 +13,41 @@ import WikiDaemonGRPCContract
 import WikiFSEngine
 @testable import wikid
 
+/// The wiki.api.v1 read seams wired to the same store handlers the
+/// app–daemon fixture serves: the adopted GetPage/ListPages reads answer
+/// through the same daemon the fixture drives, and the pinned body read
+/// resolves versions from the daemon's per-wiki store. Shared by the gRPC
+/// transport fixtures that mount a listener (D4 adoption fixtures).
+func fixtureWikiApiReads(
+    handlers: AppDaemonServiceProvider.Handlers, daemon: WikiDaemon
+) -> WikiApiServiceProvider.Reads {
+    .init(
+        listWikis: { _ in AppDaemonListWikisReply() },
+        getPage: { session, request in try await handlers.getPage(session, request) },
+        listPages: { session, request in try await handlers.listPages(session, request) },
+        readContent: { _, wikiID, target in
+            guard case .pageBody(let pageID, let versionID) = target else { return nil }
+            let store = try await daemon.domainCommandStore(wikiID: WikiID(rawValue: wikiID))
+            let text: String?
+            if let versionID {
+                text = try await store.pageVersionBody(
+                    versionID: PageVersionID(rawValue: versionID))
+            } else {
+                text = try await store.getPage(
+                    id: PageID(rawValue: pageID)).bodyMarkdown
+            }
+            guard let text else { return nil }
+            let bytes = Data(text.utf8)
+            return WikiApiServiceProvider.ContentBytes(
+                data: bytes, totalSize: UInt64(bytes.count))
+        },
+        pageHeadVersionID: { _, wikiID, pageID in
+            let store = try await daemon.domainCommandStore(wikiID: WikiID(rawValue: wikiID))
+            return try await store.pageHeadVersionID(
+                pageID: PageID(rawValue: pageID))?.rawValue
+        })
+    }
+
 @Suite(.serialized, .timeLimit(.minutes(3)))
 struct GRPCStoreDispatchTests {
     private static let noRequestDTO: Set<DaemonStoreOperation> = [
@@ -59,7 +94,7 @@ struct GRPCStoreDispatchTests {
             sourceID: source.id.rawValue, dryRun: true,
             stamp: DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)))
 
-        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon), daemon: daemon) { transport in
             let unstamped = try await send(.dedupProcessedMarkdown, payload: payload, wiki: wiki, transport: transport)
             // gRPC rejects the missing envelope stamp before store dispatch.
             expectUnexpected(unstamped, containing: "mutation stamp")
@@ -131,7 +166,7 @@ struct GRPCStoreDispatchTests {
             events.continuation.finish()
         }
 
-        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon), daemon: daemon) { transport in
             let remote = RemoteWikiStore(transport: transport, wikiID: wiki)
             let bytes = try await stage(Data(body.utf8)) { operation, payload, stamp in
                 let reply = try await send(operation, payload: payload, wiki: wiki, transport: transport, stamp: stamp)
@@ -198,7 +233,7 @@ struct GRPCStoreDispatchTests {
         let snapshot = try #require(try store.sourceEmbeddingSnapshot(sourceID: source.id, model: model))
         #expect(try store.publishSourceEmbedding(snapshot, chunks: [certifiedVector]) == .published)
 
-        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon), daemon: daemon) { transport in
             let remote = RemoteWikiStore(transport: transport, wikiID: wiki)
             try await remote.storeSourceChunks(id: source.id, chunks: [Data([0, 0, 0, 0])])
             #expect(try store.sourceEmbeddingWork(model: model, kind: .upgrade, limit: 10).isEmpty)
@@ -300,7 +335,7 @@ struct GRPCStoreDispatchTests {
         let events = Mutex<[String]>([])
         bus.subscribe(.page) { event in events.withLock { $0.append(event.id) } }
         a.eventBus = bus
-        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon),
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon), daemon: daemon,
                               sessionReady: { value in client.withLock { $0 = value } }) { _ in
             try await a.warmSession()
             try await b.warmSession()
@@ -336,7 +371,7 @@ struct GRPCStoreDispatchTests {
         handlers.stopChat = { _, _ in .init() }
         let nextClient = Mutex<AppDaemonSessionClient?>(nil)
         let storeClient = Mutex<AppDaemonSessionClient?>(nil)
-        try await withSession(in: original, handlers: handlers,
+        try await withSession(in: original, handlers: handlers, daemon: daemon,
                               sessionReady: { value in oldClient.withLock { $0 = value } },
                               sessionStoreReady: { value in oldStore.withLock { $0 = value } },
                               extraClientReady: { value in storeClient.withLock { $0 = value } }) { raw in
@@ -359,7 +394,7 @@ struct GRPCStoreDispatchTests {
             _ = try await queue.snapshot()
             let before = try await send(.sinkHandshake, payload: payload, wiki: wiki, transport: grpc)
             #expect(before.error == nil)
-            try await withSession(in: replacement, handlers: handlers,
+            try await withSession(in: replacement, handlers: handlers, daemon: daemon,
                                   sessionReady: { value in nextClient.withLock { $0 = value } },
                                   extraClientReady: { value in storeClient.withLock { $0 = value } }) { _ in
                 try #require(oldStore.withLock { $0 }).revokeAll()
@@ -446,7 +481,7 @@ struct GRPCStoreDispatchTests {
             }
             try await produce(request, write)
         }
-        try await withSession(in: directory, handlers: handlers,
+        try await withSession(in: directory, handlers: handlers, daemon: daemon,
                               deliverEvent: { data in grpc.withLock { $0.append(data) } }) { transport in
             let request = try JSONEncoder().encode(DaemonSinkHandshakeRequest())
             let reply = try await send(.sinkHandshake, payload: request, wiki: wiki, transport: transport)
@@ -504,7 +539,7 @@ struct GRPCStoreDispatchTests {
             return reply
         }
         var session: AppDaemonSessionClient?
-        try await withSession(in: directory, handlers: handlers,
+        try await withSession(in: directory, handlers: handlers, daemon: daemon,
                               deliverEvent: { data in events.withLock { $0.append(data) } },
                               streamFailed: { _, error in
             guard let failure = error as? AppDaemonFailure else {
@@ -553,7 +588,7 @@ struct GRPCStoreDispatchTests {
         let endSequence = baseline.sequence + UInt64(pageIDs.count)
         try await waitUntil { daemon.storeEvents.startCursor(wikiID: wiki).sequence == endSequence }
         var session: AppDaemonSessionClient?
-        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon),
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon), daemon: daemon,
                               sessionReady: { session = $0 }) { _ in
             let client = try #require(session)
             let events = Mutex<[AppDaemonDaemonEvent]>([])
@@ -599,7 +634,7 @@ struct GRPCStoreDispatchTests {
         let payload = try JSONEncoder().encode(DaemonSinkHandshakeRequest())
         let legacy = try await legacyReply(.sinkHandshake, payload: payload, wiki: first,
                                            exporter: WikiDaemonExporter(daemon: daemon))
-        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon), daemon: daemon) { transport in
             let reply = try await send(.sinkHandshake, payload: payload, wiki: first, transport: transport)
             #expect(reply.error == nil)
             let decoded = try JSONDecoder().decode(DaemonSinkHandshakeReply.self, from: #require(reply.result))
@@ -616,6 +651,7 @@ struct GRPCStoreDispatchTests {
 
     private func withSession(
         in directory: URL, handlers: AppDaemonServiceProvider.Handlers,
+        daemon: WikiDaemon? = nil,
         deliverEvent: (@Sendable (Data) -> Void)? = nil,
         streamFailed: @escaping @Sendable (WikiID, any Error) -> Void = { _, error in Issue.record("Unexpected stream failure: \(error)") },
         sessionReady: (AppDaemonSessionClient) -> Void = { _ in },
@@ -632,7 +668,7 @@ struct GRPCStoreDispatchTests {
             wikiAPIProvider: WikiApiServiceProvider(
                 authorizer: SessionAuthorizer(store: sessions),
                 principal: { _ in WikiApiServiceProvider.Principal(login: NSUserName()) },
-                reads: .init())) {
+                reads: daemon.map { fixtureWikiApiReads(handlers: handlers, daemon: $0) } ?? .init())) {
             sessions.revokeAll()
             hub.closeAll()
         }
@@ -758,7 +794,7 @@ struct GRPCStoreDispatchTests {
         let wiki = try createWiki(daemon)
         let legacyWiki = try createWiki(daemon, name: "Legacy mutation fixture")
         let exporter = WikiDaemonExporter(daemon: daemon)
-        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon), daemon: daemon) { transport in
             func compare<Input: Encodable, Reply: Decodable>(
                 _ operation: DaemonStoreOperation, _ input: Input, legacyInput: Input? = nil,
                 as type: Reply.Type, outcome: KeyPath<Reply, DaemonMutationOutcome>,
@@ -817,7 +853,7 @@ struct GRPCStoreDispatchTests {
         let stamp = DaemonMutationStamp(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
         let input = DaemonAppendLogRequest(kind: .lint, title: "Fixture", note: "Retry")
         let payload = try GRPCStoreMapping.encodeLegacyRequest(input)
-        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon), daemon: daemon) { transport in
             let first = try await send(operation, payload: payload, wiki: wiki, transport: transport, stamp: stamp)
             let replay = try await send(operation, payload: payload, wiki: wiki, transport: transport, stamp: stamp)
             #expect(first.error == replay.error)
@@ -856,7 +892,7 @@ struct GRPCStoreDispatchTests {
         func stamp() -> DaemonMutationStamp {
             .init(requestID: ULID.generate(), expectedEpoch: daemon.daemonEpoch)
         }
-        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon), daemon: daemon) { transport in
             let encoder = JSONEncoder()
             let decoder = JSONDecoder()
             let key = "stamp-parity"
@@ -896,7 +932,7 @@ struct GRPCStoreDispatchTests {
         let daemon = WikiDaemon(containerDirectory: directory)
         let wiki = try createWiki(daemon)
         let exporter = WikiDaemonExporter(daemon: daemon)
-        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon), daemon: daemon) { transport in
             if withStrategy {
                 let instructions = try await stage(Data("Keep references current.".utf8)) { operation, payload, stamp in
                     let reply = try await send(operation, payload: payload, wiki: wiki,
@@ -927,7 +963,7 @@ struct GRPCStoreDispatchTests {
         let daemon = WikiDaemon(containerDirectory: directory)
         let wiki = try createWiki(daemon)
         let exporter = WikiDaemonExporter(daemon: daemon)
-        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon), daemon: daemon) { transport in
             let remote = RemoteWikiStore(transport: transport, wikiID: wiki)
             let encoder = JSONEncoder()
             func stamp() -> DaemonMutationStamp {
@@ -1006,7 +1042,7 @@ struct GRPCStoreDispatchTests {
         let daemon = WikiDaemon(containerDirectory: directory)
         let wiki = try createWiki(daemon)
         let exporter = WikiDaemonExporter(daemon: daemon)
-        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon), daemon: daemon) { transport in
             let encoder = JSONEncoder()
             let decoder = JSONDecoder()
             let remote = RemoteWikiStore(transport: transport, wikiID: wiki)
@@ -1066,15 +1102,15 @@ struct GRPCStoreDispatchTests {
             let appResult = try await remote.sendStore(.getPage, payload: read)
             #expect(try decoder.decode(DaemonGetPageReply.self, from: appResult).page == legacyPage.page)
 
-            let grpcRead = try encoder.encode(DaemonPayloadReadRequest(handleID: grpcPage.body.id, chunkIndex: 0))
+            // The adopted GetPage answers the body INLINE through ReadContent
+            // (verified above by the digest and byte-count parity), so its
+            // handle names the pinned version rather than a staged payload
+            // handle. The legacy chunk read-back applies to the legacy reply
+            // alone.
             let legacyRead = try encoder.encode(DaemonPayloadReadRequest(handleID: legacyPage.body.id, chunkIndex: 0))
-            let grpcChunk = try await send(.payloadRead, payload: grpcRead, wiki: wiki, transport: transport)
             let legacyChunk = try await legacyReply(.payloadRead, payload: legacyRead, wiki: wiki, exporter: exporter)
-            #expect(grpcChunk.error == legacyChunk.error)
-            let grpcBytes = try decoder.decode(DaemonPayloadReadReply.self, from: #require(grpcChunk.result)).bytes
             let legacyBytes = try decoder.decode(DaemonPayloadReadReply.self, from: #require(legacyChunk.result)).bytes
-            #expect(grpcBytes == legacyBytes)
-            #expect(grpcBytes == body)
+            #expect(legacyBytes == body)
 
             let indexHandle = try await stage(body) { operation, payload, stamp in
                 try await remote.sendStore(operation, payload: payload, stamp: stamp)
@@ -1248,7 +1284,7 @@ struct GRPCStoreDispatchTests {
         let grpcWiki = try createWiki(daemon)
         let legacyWiki = try createWiki(daemon, name: "Legacy write fixture")
         let exporter = WikiDaemonExporter(daemon: daemon)
-        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon), daemon: daemon) { transport in
             func grpc(_ operation: DaemonStoreOperation, _ payload: Data, _ stamp: DaemonMutationStamp?) async throws -> Data {
                 let reply = try await send(operation, payload: payload, wiki: grpcWiki, transport: transport, stamp: stamp)
                 return try #require(reply.result)
@@ -1333,7 +1369,7 @@ struct GRPCStoreDispatchTests {
         let daemon = WikiDaemon(containerDirectory: directory)
         let wiki = try createWiki(daemon)
         let exporter = WikiDaemonExporter(daemon: daemon)
-        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon)) { transport in
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon), daemon: daemon) { transport in
             func compare<Input: Encodable, Reply: Decodable & Equatable>(
                 _ operation: DaemonStoreOperation, _ input: Input, as type: Reply.Type,
                 matches: (Reply, Reply) -> Bool = { $0 == $1 }

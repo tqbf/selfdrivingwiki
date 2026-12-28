@@ -45,6 +45,49 @@ fileprivate nonisolated struct _GeneratedWithProtocGenSwiftVersion: SwiftProtobu
   typealias Version = _2
 }
 
+/// The orders ListPages can serve. Values append only.
+public nonisolated enum WikiAPIPageSortBy: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case lastUpdated // = 1
+  case titleAz // = 2
+  case newestFirst // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .lastUpdated
+    case 2: self = .titleAz
+    case 3: self = .newestFirst
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .lastUpdated: return 1
+    case .titleAz: return 2
+    case .newestFirst: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [WikiAPIPageSortBy] = [
+    .unspecified,
+    .lastUpdated,
+    .titleAz,
+    .newestFirst,
+  ]
+
+}
+
 public nonisolated struct WikiAPIGetCapabilitiesRequest: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -251,11 +294,45 @@ public nonisolated struct WikiAPIWiki: Sendable {
   /// At most 1024 UTF-8 bytes; the server truncates a longer stored name.
   public var displayName: String = String()
 
+  /// When the wiki was created.
+  public var createdAt: SwiftProtobuf.Google_Protobuf_Timestamp {
+    get {_createdAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_createdAt = newValue}
+  }
+  /// Returns true if `createdAt` has been explicitly set.
+  public var hasCreatedAt: Bool {self._createdAt != nil}
+  /// Clears the value of `createdAt`. Subsequent reads from it will return its default value.
+  public mutating func clearCreatedAt() {self._createdAt = nil}
+
+  /// When the caller last selected the wiki (most-recently-used ordering
+  /// input).
+  public var lastUsedAt: SwiftProtobuf.Google_Protobuf_Timestamp {
+    get {_lastUsedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_lastUsedAt = newValue}
+  }
+  /// Returns true if `lastUsedAt` has been explicitly set.
+  public var hasLastUsedAt: Bool {self._lastUsedAt != nil}
+  /// Clears the value of `lastUsedAt`. Subsequent reads from it will return its default value.
+  public mutating func clearLastUsedAt() {self._lastUsedAt = nil}
+
+  /// The page the wiki's home navigation points at, when one is set.
+  public var homePageID: WikiAPIPageId {
+    get {_homePageID ?? WikiAPIPageId()}
+    set {_homePageID = newValue}
+  }
+  /// Returns true if `homePageID` has been explicitly set.
+  public var hasHomePageID: Bool {self._homePageID != nil}
+  /// Clears the value of `homePageID`. Subsequent reads from it will return its default value.
+  public mutating func clearHomePageID() {self._homePageID = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _wikiID: WikiAPIWikiId? = nil
+  fileprivate var _createdAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+  fileprivate var _lastUsedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+  fileprivate var _homePageID: WikiAPIPageId? = nil
 }
 
 public nonisolated struct WikiAPIListWikisReply: Sendable {
@@ -447,7 +524,9 @@ public nonisolated struct WikiAPIGetPageRequest: Sendable {
 }
 
 /// One wiki page at one version. Content is read through ReadContent with
-/// the `content` reference.
+/// the `content` reference; the reference carries the same `version_id` the
+/// page names, so the body read is pinned to the version the metadata
+/// describes.
 public nonisolated struct WikiAPIPage: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -506,6 +585,28 @@ public nonisolated struct WikiAPIPage: Sendable {
   /// Clears the value of `content`. Subsequent reads from it will return its default value.
   public mutating func clearContent() {self._content = nil}
 
+  /// Which agent/model created the page, when the store tracks it ("user"
+  /// for a human, a model name for an agent).
+  public var createdBy: String {
+    get {_createdBy ?? String()}
+    set {_createdBy = newValue}
+  }
+  /// Returns true if `createdBy` has been explicitly set.
+  public var hasCreatedBy: Bool {self._createdBy != nil}
+  /// Clears the value of `createdBy`. Subsequent reads from it will return its default value.
+  public mutating func clearCreatedBy() {self._createdBy = nil}
+
+  /// Which agent/model last edited the page, when one is recorded and it
+  /// differs from created_by.
+  public var lastEditedBy: String {
+    get {_lastEditedBy ?? String()}
+    set {_lastEditedBy = newValue}
+  }
+  /// Returns true if `lastEditedBy` has been explicitly set.
+  public var hasLastEditedBy: Bool {self._lastEditedBy != nil}
+  /// Clears the value of `lastEditedBy`. Subsequent reads from it will return its default value.
+  public mutating func clearLastEditedBy() {self._lastEditedBy = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -515,6 +616,8 @@ public nonisolated struct WikiAPIPage: Sendable {
   fileprivate var _createdAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
   fileprivate var _updatedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
   fileprivate var _content: WikiAPIContentRef? = nil
+  fileprivate var _createdBy: String? = nil
+  fileprivate var _lastEditedBy: String? = nil
 }
 
 public nonisolated struct WikiAPIGetPageReply: Sendable {
@@ -565,6 +668,11 @@ public nonisolated struct WikiAPIListPagesRequest: Sendable {
   /// Clears the value of `pageCursor`. Subsequent reads from it will return its default value.
   public mutating func clearPageCursor() {self._pageCursor = nil}
 
+  /// The row order. Absent (UNSPECIFIED) is the server default,
+  /// PAGE_SORT_BY_LAST_UPDATED. A cursor binds to the sort it was issued
+  /// under; pass it back with the same request shape.
+  public var sortBy: WikiAPIPageSortBy = .unspecified
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -601,12 +709,22 @@ public nonisolated struct WikiAPIPageSummary: Sendable {
   /// Clears the value of `updatedAt`. Subsequent reads from it will return its default value.
   public mutating func clearUpdatedAt() {self._updatedAt = nil}
 
+  public var createdAt: SwiftProtobuf.Google_Protobuf_Timestamp {
+    get {_createdAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_createdAt = newValue}
+  }
+  /// Returns true if `createdAt` has been explicitly set.
+  public var hasCreatedAt: Bool {self._createdAt != nil}
+  /// Clears the value of `createdAt`. Subsequent reads from it will return its default value.
+  public mutating func clearCreatedAt() {self._createdAt = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _pageID: WikiAPIPageId? = nil
   fileprivate var _updatedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+  fileprivate var _createdAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
 }
 
 public nonisolated struct WikiAPIListPagesReply: Sendable {
@@ -696,6 +814,10 @@ public nonisolated struct WikiAPIReadContentReply: Sendable {
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
 
 fileprivate nonisolated let _protobuf_package = "wiki.api.v1"
+
+nonisolated extension WikiAPIPageSortBy: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PAGE_SORT_BY_UNSPECIFIED\0\u{1}PAGE_SORT_BY_LAST_UPDATED\0\u{1}PAGE_SORT_BY_TITLE_AZ\0\u{1}PAGE_SORT_BY_NEWEST_FIRST\0")
+}
 
 nonisolated extension WikiAPIGetCapabilitiesRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GetCapabilitiesRequest"
@@ -957,7 +1079,7 @@ nonisolated extension WikiAPIListWikisRequest: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension WikiAPIWiki: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Wiki"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}wiki_id\0\u{3}display_name\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}wiki_id\0\u{3}display_name\0\u{3}created_at\0\u{3}last_used_at\0\u{3}home_page_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -967,6 +1089,9 @@ nonisolated extension WikiAPIWiki: SwiftProtobuf.Message, SwiftProtobuf._Message
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularMessageField(value: &self._wikiID) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.displayName) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._createdAt) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._lastUsedAt) }()
+      case 5: try { try decoder.decodeSingularMessageField(value: &self._homePageID) }()
       default: break
       }
     }
@@ -983,12 +1108,24 @@ nonisolated extension WikiAPIWiki: SwiftProtobuf.Message, SwiftProtobuf._Message
     if !self.displayName.isEmpty {
       try visitor.visitSingularStringField(value: self.displayName, fieldNumber: 2)
     }
+    try { if let v = self._createdAt {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
+    try { if let v = self._lastUsedAt {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
+    try { if let v = self._homePageID {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: WikiAPIWiki, rhs: WikiAPIWiki) -> Bool {
     if lhs._wikiID != rhs._wikiID {return false}
     if lhs.displayName != rhs.displayName {return false}
+    if lhs._createdAt != rhs._createdAt {return false}
+    if lhs._lastUsedAt != rhs._lastUsedAt {return false}
+    if lhs._homePageID != rhs._homePageID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1216,7 +1353,7 @@ nonisolated extension WikiAPIGetPageRequest: SwiftProtobuf.Message, SwiftProtobu
 
 nonisolated extension WikiAPIPage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Page"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}page_id\0\u{1}title\0\u{1}slug\0\u{3}version_id\0\u{3}version_number\0\u{3}created_at\0\u{3}updated_at\0\u{1}content\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}page_id\0\u{1}title\0\u{1}slug\0\u{3}version_id\0\u{3}version_number\0\u{3}created_at\0\u{3}updated_at\0\u{1}content\0\u{3}created_by\0\u{3}last_edited_by\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1232,6 +1369,8 @@ nonisolated extension WikiAPIPage: SwiftProtobuf.Message, SwiftProtobuf._Message
       case 6: try { try decoder.decodeSingularMessageField(value: &self._createdAt) }()
       case 7: try { try decoder.decodeSingularMessageField(value: &self._updatedAt) }()
       case 8: try { try decoder.decodeSingularMessageField(value: &self._content) }()
+      case 9: try { try decoder.decodeSingularStringField(value: &self._createdBy) }()
+      case 10: try { try decoder.decodeSingularStringField(value: &self._lastEditedBy) }()
       default: break
       }
     }
@@ -1266,6 +1405,12 @@ nonisolated extension WikiAPIPage: SwiftProtobuf.Message, SwiftProtobuf._Message
     try { if let v = self._content {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
     } }()
+    try { if let v = self._createdBy {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 9)
+    } }()
+    try { if let v = self._lastEditedBy {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 10)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1278,6 +1423,8 @@ nonisolated extension WikiAPIPage: SwiftProtobuf.Message, SwiftProtobuf._Message
     if lhs._createdAt != rhs._createdAt {return false}
     if lhs._updatedAt != rhs._updatedAt {return false}
     if lhs._content != rhs._content {return false}
+    if lhs._createdBy != rhs._createdBy {return false}
+    if lhs._lastEditedBy != rhs._lastEditedBy {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1319,7 +1466,7 @@ nonisolated extension WikiAPIGetPageReply: SwiftProtobuf.Message, SwiftProtobuf.
 
 nonisolated extension WikiAPIListPagesRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ListPagesRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}wiki_id\0\u{3}page_size\0\u{3}page_cursor\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}wiki_id\0\u{3}page_size\0\u{3}page_cursor\0\u{3}sort_by\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1330,6 +1477,7 @@ nonisolated extension WikiAPIListPagesRequest: SwiftProtobuf.Message, SwiftProto
       case 1: try { try decoder.decodeSingularMessageField(value: &self._wikiID) }()
       case 2: try { try decoder.decodeSingularUInt32Field(value: &self.pageSize) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self._pageCursor) }()
+      case 4: try { try decoder.decodeSingularEnumField(value: &self.sortBy) }()
       default: break
       }
     }
@@ -1349,6 +1497,9 @@ nonisolated extension WikiAPIListPagesRequest: SwiftProtobuf.Message, SwiftProto
     try { if let v = self._pageCursor {
       try visitor.visitSingularStringField(value: v, fieldNumber: 3)
     } }()
+    if self.sortBy != .unspecified {
+      try visitor.visitSingularEnumField(value: self.sortBy, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1356,6 +1507,7 @@ nonisolated extension WikiAPIListPagesRequest: SwiftProtobuf.Message, SwiftProto
     if lhs._wikiID != rhs._wikiID {return false}
     if lhs.pageSize != rhs.pageSize {return false}
     if lhs._pageCursor != rhs._pageCursor {return false}
+    if lhs.sortBy != rhs.sortBy {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1363,7 +1515,7 @@ nonisolated extension WikiAPIListPagesRequest: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension WikiAPIPageSummary: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".PageSummary"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}page_id\0\u{1}title\0\u{1}slug\0\u{3}updated_at\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}page_id\0\u{1}title\0\u{1}slug\0\u{3}updated_at\0\u{3}created_at\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1375,6 +1527,7 @@ nonisolated extension WikiAPIPageSummary: SwiftProtobuf.Message, SwiftProtobuf._
       case 2: try { try decoder.decodeSingularStringField(value: &self.title) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.slug) }()
       case 4: try { try decoder.decodeSingularMessageField(value: &self._updatedAt) }()
+      case 5: try { try decoder.decodeSingularMessageField(value: &self._createdAt) }()
       default: break
       }
     }
@@ -1397,6 +1550,9 @@ nonisolated extension WikiAPIPageSummary: SwiftProtobuf.Message, SwiftProtobuf._
     try { if let v = self._updatedAt {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
     } }()
+    try { if let v = self._createdAt {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1405,6 +1561,7 @@ nonisolated extension WikiAPIPageSummary: SwiftProtobuf.Message, SwiftProtobuf._
     if lhs.title != rhs.title {return false}
     if lhs.slug != rhs.slug {return false}
     if lhs._updatedAt != rhs._updatedAt {return false}
+    if lhs._createdAt != rhs._createdAt {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

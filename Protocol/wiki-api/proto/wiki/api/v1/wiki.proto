@@ -107,6 +107,13 @@ message Wiki {
   WikiId wiki_id = 1;
   // At most 1024 UTF-8 bytes; the server truncates a longer stored name.
   string display_name = 2;
+  // When the wiki was created.
+  google.protobuf.Timestamp created_at = 3;
+  // When the caller last selected the wiki (most-recently-used ordering
+  // input).
+  google.protobuf.Timestamp last_used_at = 4;
+  // The page the wiki's home navigation points at, when one is set.
+  optional PageId home_page_id = 5;
 }
 
 message ListWikisReply {
@@ -147,7 +154,9 @@ message GetPageRequest {
 }
 
 // One wiki page at one version. Content is read through ReadContent with
-// the `content` reference.
+// the `content` reference; the reference carries the same `version_id` the
+// page names, so the body read is pinned to the version the metadata
+// describes.
 message Page {
   PageId page_id = 1;
   // At most 1024 UTF-8 bytes; the server truncates a longer stored title.
@@ -159,6 +168,12 @@ message Page {
   google.protobuf.Timestamp created_at = 6;
   google.protobuf.Timestamp updated_at = 7;
   ContentRef content = 8;
+  // Which agent/model created the page, when the store tracks it ("user"
+  // for a human, a model name for an agent).
+  optional string created_by = 9;
+  // Which agent/model last edited the page, when one is recorded and it
+  // differs from created_by.
+  optional string last_edited_by = 10;
 }
 
 message GetPageReply {
@@ -171,6 +186,18 @@ message ListPagesRequest {
   uint32 page_size = 2;
   // Opaque continuation from a previous reply's next_page_cursor.
   optional string page_cursor = 3;
+  // The row order. Absent (UNSPECIFIED) is the server default,
+  // PAGE_SORT_BY_LAST_UPDATED. A cursor binds to the sort it was issued
+  // under; pass it back with the same request shape.
+  PageSortBy sort_by = 4;
+}
+
+// The orders ListPages can serve. Values append only.
+enum PageSortBy {
+  PAGE_SORT_BY_UNSPECIFIED = 0;
+  PAGE_SORT_BY_LAST_UPDATED = 1;
+  PAGE_SORT_BY_TITLE_AZ = 2;
+  PAGE_SORT_BY_NEWEST_FIRST = 3;
 }
 
 // One row of the page listing.
@@ -179,6 +206,7 @@ message PageSummary {
   string title = 2;
   string slug = 3;
   google.protobuf.Timestamp updated_at = 4;
+  google.protobuf.Timestamp created_at = 5;
 }
 
 message ListPagesReply {
