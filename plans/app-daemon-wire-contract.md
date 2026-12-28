@@ -121,10 +121,17 @@ four staging, two mutation/session, and two event-tier operations
 `upgradeSearchIndex` is the eighth. Count DTO pairs and registry tags
 separately.
 
-`Sources/WikiDaemonContract/WikiDaemonProtocol.swift:13–208` declares
-**40 selectors**: 38 production workload selectors, one production
-admission selector, and one test-only probe. The reverse callback at
-line 297 is additional. Each unary RPC below has an `<Rpc>Request` and
+`Sources/WikiDaemonContract/WikiDaemonProtocol.swift` declares
+**2 selectors** after the workload cutover: the production admission
+selector (`grpcAdmission`) and the test-only signed-extractor probe. The
+app's health check probes the admitted gRPC path
+(`DaemonGRPCSession.bootstrap` — admission → channel connect → exchange →
+capabilities), not XPC; the reverse event-sink callback (`deliverEvent` on
+`WikiDaemonEventSink`) is gone with the firehose: events ride the gRPC
+`SubscribeEvents` stream. The workload contract is gRPC; every workload
+selector in the ledger below was REMOVED from the XPC protocol at cutover
+(the ledger records what moved, keyed by the selector it replaced). Each
+unary RPC below has an `<Rpc>Request` and
 `<Rpc>Reply` unless noted. The ledger key names the coverage-test entry.
 Each workload entry requires a success fixture and the applicable
 negative or event fixtures listed here.

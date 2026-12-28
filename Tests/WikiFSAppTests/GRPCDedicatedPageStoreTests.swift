@@ -16,7 +16,7 @@ struct GRPCDedicatedPageStoreTests {
     private struct Fixture {
         let directory: URL
         let daemon: WikiDaemon
-        let exporter: WikiDaemonExporter
+        let exporter: FixtureStoreExporter
         let handlers: AppDaemonServiceProvider.Handlers
         let wiki: WikiID
         let session = DaemonSessionStore.SessionContext(
@@ -27,7 +27,7 @@ struct GRPCDedicatedPageStoreTests {
             directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             daemon = WikiDaemon(containerDirectory: directory)
-            exporter = WikiDaemonExporter(daemon: daemon)
+            exporter = FixtureStoreExporter(daemon: daemon)
             handlers = makeGRPCStoreHandlers(daemon: daemon)
             do {
                 wiki = try JSONDecoder().decode(WikiDescriptor.self,
@@ -59,7 +59,7 @@ struct GRPCDedicatedPageStoreTests {
 
         func xpc<Reply: Decodable>(_ type: Reply.Type, _ operation: DaemonStoreOperation,
                                    payload: Data, stamp: DaemonMutationStamp? = nil) async throws -> Reply {
-            let transport = XPCStoreTransport(invoker: { wiki, request, reply in
+            let transport = InProcessStoreTransport(invoker: { wiki, request, reply in
                 exporter.storeOperation(wiki, request: request, reply: reply)
             })
             let envelope = try GRPCStoreMapping.storeEnvelope(wikiID: wiki.rawValue,

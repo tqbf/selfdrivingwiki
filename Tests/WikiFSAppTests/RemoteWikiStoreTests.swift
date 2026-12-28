@@ -70,22 +70,17 @@ struct RemoteWikiStoreTests {
             containerDirectory: container, timeout: timeout))
     }
 
-    /// The in-process executor path with sink correlation — the same
-    /// `sinkRegistrationID` threading the XPC exporter performs for a
-    /// registered connection (`WikiDaemon.storeOperation`).
+    /// The in-process executor path — the same `DaemonStoreCommandExecutor`
+    /// seam the gRPC store transport serves.
     private struct ExecutorTransport: RemoteWikiStoreTransport {
         let daemon: WikiDaemon
-        let boundSinkRegistrationID: UUID?
 
         var connectionIdentifier: String? { nil }
 
         func send(
-            _ request: DaemonDomainRequest,
-            sinkRegistrationID: UUID?
+            _ request: DaemonDomainRequest
         ) async throws -> DaemonDomainReply {
-            await daemon.storeCommandExecutor().handleStoreOperation(
-                request,
-                sinkRegistrationID: sinkRegistrationID ?? boundSinkRegistrationID)
+            await daemon.storeCommandExecutor().handleStoreOperation(request)
         }
     }
 
@@ -424,8 +419,7 @@ struct RemoteWikiStoreTests {
         func reconstruct(_ wire: DaemonStoreError) -> Error {
             RemoteWikiStore(
                 transport: ExecutorTransport(
-                    daemon: makeDaemon(try! makeContainer()),
-                    boundSinkRegistrationID: nil),
+                    daemon: makeDaemon(try! makeContainer())),
                 wikiID: WikiID(rawValue: "01WIKI0000000000000000AA")
             ).reconstructStoreError(wire)
         }
@@ -582,7 +576,7 @@ struct RemoteWikiStoreTests {
             as? RemoteStoreClientError == .outcomeUnknown("evicted"))
     }
 
-    // MARK: - Event feed (in-process sink correlation)
+    // MARK: - Event feed (gRPC store stream delivery)
 
     @Test func oneCommitFeedsExactlyOneBusEventAfterTheHandshakeBarrier()
         async throws {
@@ -592,7 +586,7 @@ struct RemoteWikiStoreTests {
 
         let recorder = BusRecorder()
         let remote = RemoteWikiStore(
-            transport: ExecutorTransport(daemon: daemon, boundSinkRegistrationID: nil),
+            transport: ExecutorTransport(daemon: daemon),
             wikiID: wikiID)
         let bus = WikiEventBus(wikiID: wikiID)
         remote.eventBus = bus
@@ -600,17 +594,25 @@ struct RemoteWikiStoreTests {
             recorder.record(event)
         }
 
-        // The store IS the connection's sink (the app wiring's shape); the
-        // registration id the daemon assigned is what the handshake must
-        // correlate — the exporter threads the connection's own id, never
-        // one the client invents.
-        let registrationID = daemon.registerEventSink(remote)
-        remote.registerSink(registrationID: registrationID)
+        // The gRPC store stream is the delivery channel: warm the session
+        // (the handshake barrier), then replay what the daemon's
+        // coordinator stamped — exactly what a fresh stream delivers.
         try await remote.warmSession()
 
         // One commit → exactly one bus event (the fixture's seeded Home
         // event replays first: sequences 1, then 2 for our commit).
         try await commitPage(daemon, wikiID: wikiID, title: "Bus Commit")
+        // Ingest rides the bus's async handler tasks; wait for the
+        // daemon-side stamp before replaying.
+        try await waitFor(
+            { daemon.storeEvents.ingestedSequenceCount(wikiID: wikiID.rawValue) >= 2 },
+            what: "the Home replay + the commit to stamp daemon-side")
+        var cursor = daemon.storeEvents.startCursor(wikiID: wikiID)
+        cursor.sequence = 0
+        while let event = try daemon.storeEvents.nextEvent(wikiID: wikiID, cursor: &cursor) {
+            remote.deliverEvent(try JSONEncoder().encode(
+                DaemonStoreEventEnvelope(event: event)))
+        }
         try await waitFor(
             { recorder.snapshot().count >= 2 },
             what: "the Home replay + the commit to reach the bus")
@@ -630,7 +632,7 @@ struct RemoteWikiStoreTests {
 
         let recorder = BusRecorder()
         let remote = RemoteWikiStore(
-            transport: ExecutorTransport(daemon: daemon, boundSinkRegistrationID: nil),
+            transport: ExecutorTransport(daemon: daemon),
             wikiID: wikiID)
         let bus = WikiEventBus(wikiID: wikiID)
         remote.eventBus = bus
@@ -1133,8 +1135,8 @@ struct RemoteWikiStoreTests {
 
         // The REAL exporter (the same object an XPC connection vends) drives
         // the storeOperation selector in-process: the fixture XPC path.
-        let exporter = WikiDaemonExporter(daemon: daemon)
-        let transport = XPCStoreTransport(
+        let exporter = FixtureStoreExporter(daemon: daemon)
+        let transport = InProcessStoreTransport(
             invoker: { wikiID, request, reply in
                 exporter.storeOperation(
                     wikiID, request: request, reply: reply)
@@ -1159,7 +1161,7 @@ struct RemoteWikiStoreTests {
         // A wedged selector: neither reply nor error handler ever fires —
         // the transport's timeout backstop must answer typed (the #884
         // lesson), never stall the caller.
-        let transport = XPCStoreTransport(
+        let transport = InProcessStoreTransport(
             invoker: { _, _, _ in /* never replies */ },
             timeout: 0.2)
         let store = RemoteWikiStore(

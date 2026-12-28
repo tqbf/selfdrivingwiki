@@ -30,25 +30,20 @@ import WikiFSCore
 ///   reply payload is the unchanged `SearchRPCReply` JSON from
 ///   `WikiDaemon.searchData`. PR #1460's search behavior is untouched.
 /// - `queue`  — the payload is the unchanged `QueueRPCEnvelope` JSON pair.
-///   Routing reuses `WikiDaemonExporter`'s queue handlers verbatim (the same
-///   code the app's XPC surface serves), so the queue error taxonomy and
-///   engine-less stubs stay identical on both transports.
+///   Routing goes through `DaemonQueueWorkload`, so the queue error taxonomy
+///   and engine-less stubs stay identical across transports.
 /// - `wiki`   — registry + lifecycle: `listWikis`, `createWiki`, `deleteWiki`,
 ///   `renameWiki`, `resolveWiki`, each routing to the daemon's existing
 ///   registry methods (Phase 2). Delete inherits the daemon's full eviction.
 //
 // Sendable invariant: both stored fields are immutable after init and the
-// dispatcher holds no mutable state of its own; `WikiDaemon` and
-// `WikiDaemonExporter` are internally synchronized (the daemon's queue
-// discipline), so concurrent handler calls are safe.
+// dispatcher holds no mutable state of its own; `WikiDaemon` is internally
+// synchronized (the daemon's queue discipline), so concurrent handler calls
+// are safe.
 // swiftlint:disable:next unchecked_sendable
 final class DaemonDomainSocketDispatcher: @unchecked Sendable {
 
     private let daemon: WikiDaemon
-    /// The XPC-shaped exporter the queue family routes through. It is a thin
-    /// `Data`-reply wrapper over `WikiDaemon` — no listener, no sink — so a
-    /// second instance here shares nothing mutable with the app's exporter.
-    private let exporter: WikiDaemonExporter
     /// The Phase 3 command-family executor: runs the CLI's read-only command
     /// layer against the daemon's prepared services (plans/cli-domain-commands.md).
     private let commands: DaemonDomainCommands
@@ -67,7 +62,6 @@ final class DaemonDomainSocketDispatcher: @unchecked Sendable {
 
     init(daemon: WikiDaemon, runRegistry: DaemonRunRegistry = DaemonRunRegistry()) {
         self.daemon = daemon
-        self.exporter = WikiDaemonExporter(daemon: daemon)
         self.commands = DaemonDomainCommands(daemon: daemon)
         self.runRegistry = runRegistry
         self.scopeGuard = DaemonScopedRequestGuard(
@@ -311,26 +305,22 @@ final class DaemonDomainSocketDispatcher: @unchecked Sendable {
     // MARK: - queue
 
     private func queueReply(for request: DaemonDomainRequest) async throws -> Data {
-        // Each verb routes through the SAME exporter handler the app's XPC
-        // surface serves, so the daemon-side queue logic — error envelopes,
-        // ownership epoch stamps, engine-less stubs — is identical on both
-        // transports. The exporter always invokes the reply closure exactly
-        // once; its bytes are the envelope payload unchanged.
+        // Each verb routes through the SAME shared handler (`DaemonQueueWorkload`),
+        // so the daemon-side
+        // queue logic — error envelopes, ownership epoch stamps — is
+        // identical on both transports. The bytes are the envelope payload
+        // unchanged.
         let replyData: Data
         switch request.operation {
         case DaemonDomainOperation.Queue.queueSnapshot:
-            replyData = await awaitExporterReply { reply in
-                self.exporter.queueSnapshot(reply: reply)
-            }
+            replyData = await DaemonQueueWorkload.queueSnapshot(daemon: daemon)
         case DaemonDomainOperation.Queue.enqueueItem:
             guard let payload = request.payload else {
                 throw DaemonDomainError(
                     code: .invalidRequest,
                     message: "enqueueItem carries no payload")
             }
-            replyData = await awaitExporterReply { reply in
-                self.exporter.enqueueItem(request: payload, reply: reply)
-            }
+            replyData = await DaemonQueueWorkload.enqueueItem(daemon: daemon, request: payload)
         case DaemonDomainOperation.Queue.pauseQueue, DaemonDomainOperation.Queue.resumeQueue,
             DaemonDomainOperation.Queue.haltQueue:
             guard let payload = request.payload else {
@@ -346,21 +336,8 @@ final class DaemonDomainSocketDispatcher: @unchecked Sendable {
                     code: .invalidRequest,
                     message: "\(request.operation) payload could not be decoded")
             }
-            let queue = control.queue
-            switch request.operation {
-            case DaemonDomainOperation.Queue.pauseQueue:
-                replyData = await awaitExporterReply { reply in
-                    self.exporter.pauseQueue(queue: queue, reply: reply)
-                }
-            case DaemonDomainOperation.Queue.resumeQueue:
-                replyData = await awaitExporterReply { reply in
-                    self.exporter.resumeQueue(queue: queue, reply: reply)
-                }
-            default:
-                replyData = await awaitExporterReply { reply in
-                    self.exporter.haltQueue(queue: queue, reply: reply)
-                }
-            }
+            replyData = await DaemonQueueWorkload.laneControl(
+                daemon: daemon, operation: request.operation, queue: control.queue)
         case DaemonDomainOperation.Queue.queueWikiItems:
             // Phase 3: the durable per-wiki read behind `wikictl job list/get`
             // — full terminal history + the extraction-completed wiki leg.
@@ -383,18 +360,6 @@ final class DaemonDomainSocketDispatcher: @unchecked Sendable {
             family: .queue,
             operation: request.operation,
             payload: replyData))
-    }
-
-    /// Bridges the exporter's XPC-shaped `(Data) -> Void` reply closure into
-    /// async. The closure fires exactly once on every exporter path (success
-    /// and typed-failure envelopes alike); the resume-once box absorbs a
-    /// straggler rather than double-resuming, which would trap.
-    private func awaitExporterReply(
-        _ send: @escaping @Sendable (_ reply: @escaping @Sendable (Data) -> Void) -> Void
-    ) async -> Data {
-        let box = ExporterReplyBox()
-        send { box.fulfill($0) }
-        return await box.wait()
     }
 
     // MARK: - wiki (Phase 2)
@@ -517,60 +482,6 @@ final class DaemonDomainSocketDispatcher: @unchecked Sendable {
         } catch {
             DebugLog.store("wikid: domain reply encoding failed: \(error)")
             return Data()
-        }
-    }
-}
-
-/// Resume-once carrier for one exporter queue reply: the exporter's reply
-/// closure fulfils the box exactly once; a second invocation is absorbed
-/// instead of double-resuming the continuation (which traps). The NSLock is
-/// the Sendable invariant for the single mutable field.
-// swiftlint:disable:next unchecked_sendable
-private final class ExporterReplyBox: @unchecked Sendable {
-
-    private enum Payload {
-        case idle
-        case waiting(CheckedContinuation<Data, Never>)
-        case settled(Data)
-    }
-
-    private let lock = NSLock()
-    private var payload: Payload = .idle
-
-    func fulfill(_ data: Data) {
-        lock.lock()
-        let continuation: CheckedContinuation<Data, Never>?
-        switch payload {
-        case .idle:
-            payload = .settled(data)
-            continuation = nil
-        case .waiting(let waiting):
-            payload = .settled(data)
-            continuation = waiting
-        case .settled:
-            // Resume-once: a straggling second reply is discarded.
-            continuation = nil
-        }
-        lock.unlock()
-        continuation?.resume(returning: data)
-    }
-
-    func wait() async -> Data {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Data, Never>) in
-            lock.lock()
-            switch payload {
-            case .idle:
-                payload = .waiting(continuation)
-                lock.unlock()
-            case .settled(let data):
-                lock.unlock()
-                continuation.resume(returning: data)
-            case .waiting:
-                // One box serves one reply and one waiter; a second waiter is
-                // a caller bug — fail it with empty data, never double-resume.
-                lock.unlock()
-                continuation.resume(returning: Data())
-            }
         }
     }
 }

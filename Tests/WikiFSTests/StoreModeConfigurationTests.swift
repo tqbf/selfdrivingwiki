@@ -49,7 +49,7 @@ struct StoreModeConfigurationTests {
         let modeBeforeTheFailure = StoreModeConfiguration.resolvedMode
 
         let store = RemoteWikiStore(
-            transport: XPCStoreTransport(
+            transport: InProcessStoreTransport(
                 invoker: { _, _, _ in /* never replies — the daemon is down */ },
                 timeout: 0.2),
             wikiID: WikiID(rawValue: "store-mode-daemon-down"),

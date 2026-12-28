@@ -3,9 +3,11 @@ import Foundation
 import Testing
 @testable import WikiCtlCore
 import WikiDaemonContract
+import WikiDaemonGRPCContract
 import WikiFSCore
 import WikiFSEngine
 @testable import WikiFS
+@testable import wikid
 
 @MainActor
 @Suite("Daemon health monitor adapter", .serialized, .timeLimit(.minutes(1)))
@@ -107,25 +109,118 @@ private actor ServiceRecorder {
     private func recordReconnect() { reconnectCount += 1 }
 }
 
-/// Characterization tests for the unchanged low-level XPC health boundary.
+/// Characterization tests for the gRPC health boundary: the probe is a full
+/// session bootstrap (XPC admission → channel connect → exchange →
+/// capabilities) raced against the caller's timeout bound.
 struct WikiDaemonConnectionHealthTests {
+    /// An in-process XPC listener exporting the fixture daemon's
+    /// `WikiDaemonExporter` — the XPC leg of the connection is genuinely up;
+    /// whether the gRPC path answers is decided by what the fixture daemon
+    /// has installed. The delegate is returned because `NSXPCListener`'s
+    /// `delegate` property is a weak reference — the caller must hold it for
+    /// the fixture's lifetime.
+    private func makeFixtureConnection(
+        daemon: WikiDaemon
+    ) throws -> (connection: WikiDaemonConnection, listener: NSXPCListener, delegate: NSObject) {
+        let listener = NSXPCListener.anonymous()
+        final class ExportDelegate: NSObject, NSXPCListenerDelegate {
+            let exporter: WikiDaemonExporter
+            init(exporter: WikiDaemonExporter) { self.exporter = exporter }
+
+            func listener(
+                _ listener: NSXPCListener,
+                shouldAcceptNewConnection newConnection: NSXPCConnection
+            ) -> Bool {
+                newConnection.exportedInterface =
+                    NSXPCInterface(with: WikiDaemonProtocol.self)
+                newConnection.exportedObject = exporter
+                newConnection.resume()
+                return true
+            }
+        }
+        let delegate = ExportDelegate(exporter: WikiDaemonExporter(daemon: daemon))
+        listener.delegate = delegate
+        listener.resume()
+
+        let xpc = NSXPCConnection(listenerEndpoint: listener.endpoint)
+        xpc.remoteObjectInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
+        xpc.resume()
+        return (WikiDaemonConnection(connection: xpc), listener, delegate)
+    }
+
+    @Test("healthCheck reports healthy when the fixture daemon's gRPC path answers")
+    func healthCheckSucceedsWhenGRPCServes() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("health-ok-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let daemon = WikiDaemon(containerDirectory: directory)
+        defer { Task { await daemon.shutdown() } }
+
+        // The fixture daemon serves a REAL gRPC endpoint: admission mints a
+        // session for a live listener, and the bootstrap's capabilities
+        // check answers. Readiness lags the listener bind, so poll the
+        // probe itself with a bounded wait.
+        let coordinator = try DaemonGRPCAdmissionCoordinator(
+            containerDirectory: directory,
+            listWikisHandler: { AppDaemonListWikisReply() },
+            registryMutations: makeGRPCStoreHandlers(daemon: daemon))
+        daemon.installGRPCAdmissionCoordinator(coordinator)
+
+        let (connection, listener, delegate) = try makeFixtureConnection(daemon: daemon)
+        defer {
+            _ = delegate // NSXPCListener.delegate is weak — hold it to scope exit
+            listener.invalidate()
+            connection.invalidate()
+            Task { await coordinator.stop() }
+        }
+
+        let start = Date()
+        var healthy = false
+        var probeFailure: String?
+        while Date().timeIntervalSince(start) < 10 {
+            do {
+                let client = try await DaemonGRPCSession.bootstrap(connection: connection)
+                client.close()
+                healthy = true
+                break
+            } catch {
+                probeFailure = String(describing: error)
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        if !healthy {
+            Issue.record("probe never succeeded; last bootstrap failure: \(probeFailure ?? "nil")")
+        }
+        #expect(healthy, "the probe must answer true once the gRPC path serves")
+        #expect(Date().timeIntervalSince(start) < 30)
+    }
+
+    @Test("healthCheck reports degraded when XPC is up but the gRPC path is not")
+    func healthCheckFailsWhenGRPCPathIsDown() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("health-down-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let daemon = WikiDaemon(containerDirectory: directory)
+        defer { Task { await daemon.shutdown() } }
+
+        // NO gRPC coordinator installed: admission answers
+        // `endpointAvailable == false` — the XPC leg is up, the gRPC path is
+        // down, and the probe must report unhealthy.
+        let (connection, listener, delegate) = try makeFixtureConnection(daemon: daemon)
+        defer {
+            _ = delegate // NSXPCListener.delegate is weak — hold it to scope exit
+            listener.invalidate()
+            connection.invalidate()
+        }
+
+        let healthy = await connection.healthCheck(timeout: 10)
+        #expect(!healthy, "XPC up + gRPC down must report unhealthy")
+    }
+
     @Test func healthCheckReturnsFalseForInvalidatedConnection() async throws {
         let connection = try #require(try? WikiDaemonConnection.connect())
         connection.invalidate()
         #expect(await connection.healthCheck(timeout: 2) == false)
-    }
-
-    @Test func daemonProxyReturnsProxyOnFreshConnection() throws {
-        let connection = try #require(try? WikiDaemonConnection.connect())
-        _ = try connection.daemonProxy()
-        connection.invalidate()
-    }
-
-    @Test func daemonProxyUsesGuardLetNotForceCast() throws {
-        let connection = try #require(try? WikiDaemonConnection.connect())
-        do { _ = try connection.daemonProxy() }
-        catch { #expect(error is WikiDaemonError) }
-        connection.invalidate()
     }
 
     @Test func setInvalidationHandlerIsCallable() throws {

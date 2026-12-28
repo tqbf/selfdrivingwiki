@@ -384,30 +384,9 @@ struct DaemonSearchClientTests {
 
     // MARK: - SearchServices adapter
 
-    @Test func daemonSearchServicesBindsWikiAndDelegatesBothOperations() async throws {
-        let recorder = RequestRecorder()
-        let transport = ControlledTransport(behavior: .hold)
-        let client = DaemonSearchClient(
-            transport: recordingTransport(recorder, transport),
-            timeout: Self.testTimeout)
-
-        let services = DaemonSearchServices(wikiID: Self.wikiID, client: client)
-        transport.setBehavior(.replyImmediately(Self.successReplyData([Self.hit(ulid: "01GGGG", score: 1)])))
-        let results = try await services.search(query: "ownership", kinds: [.page], limit: 4)
-        #expect(results.map(\.ulid) == ["01GGGG"])
-
-        transport.setBehavior(.replyImmediately(Self.successReplyData([])))
-        let suggestions = try await services.autocomplete(
-            partial: "own", kinds: [.page, .chat], distance: 1, limit: 6)
-        #expect(suggestions.isEmpty)
-
-        let sent = recorder.snapshot()
-        #expect(sent.count == 2)
-        #expect(sent[0].wikiID == Self.wikiID.rawValue)
-        #expect(sent[0].operation == .search(query: "ownership", kinds: ["page"], limit: 4))
-        // UInt8 distance crosses the seam as the wire's Int.
-        #expect(sent[1].operation == .autocomplete(
-            partial: "own", kinds: ["chat", "page"], distance: 1, limit: 6))
-    }
+    // (The former `DaemonSearchServices` binding was removed with the dead
+    // XPC search path; the app session boots `GRPCSearchServices`, and the
+    // transport-level decode/timeout contracts above still pin the CLI's
+    // socket search leg.)
 }
 #endif

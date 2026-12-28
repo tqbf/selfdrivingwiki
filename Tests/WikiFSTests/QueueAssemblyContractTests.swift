@@ -32,36 +32,39 @@ struct QueueAssemblyContractTests {
         }
     }
 
-    @Test("every daemon queue selector routes through the queue host")
+    @Test("every daemon queue verb routes through the queue host admission")
     func daemonQueueSelectorsUseHostAdmission() throws {
         let root = repositoryRoot()
-        let completeSource = try String(
+        let workloadSource = try String(
             contentsOf: root.appendingPathComponent("Sources/wikid/main.swift"),
             encoding: .utf8)
-        let productionSource = try #require(
-            completeSource.components(separatedBy: "    #else\n    // Linux stubs").first)
-        let admittedSelectors = [
-            "queueSnapshot", "enqueueItem", "cancelItem", "cancelAllInFlight",
-            "retryItem", "pauseQueue", "resumeQueue", "haltQueue", "reorderItem",
-            "hasActiveWork", "waitForCompletion", "loadTranscript",
-            "loadAllActivitySnapshots",
-        ]
+        // The shared queue verb handlers (domain socket + wikictl):
+        // the macOS enum body between its declaration and the engine-less
+        // `#else` fallback.
+        let workloadStart = try #require(
+            workloadSource.range(of: "enum DaemonQueueWorkload {"))
+        let workloadEnd = try #require(
+            workloadSource.range(of: "    }\n}\n#else", range: workloadStart.upperBound..<workloadSource.endIndex))
+        let body = String(workloadSource[workloadStart.upperBound..<workloadEnd.lowerBound])
 
-        for selector in admittedSelectors {
-            let body = try #require(functionSource(named: selector, in: productionSource))
+        // Each verb performs through DaemonQueueHost (never a raw store path).
+        for verb in ["static func queueSnapshot(daemon: WikiDaemon)",
+                     "static func enqueueItem(daemon: WikiDaemon, request: Data)",
+                     "static func laneControl("] {
             #expect(
-                body.contains("queueReply(") || body.contains("queueControlReply("),
-                "Queue selector bypasses DaemonQueueHost admission: \(selector)")
+                body.contains(verb),
+                "queue verb missing from DaemonQueueWorkload: \(verb)")
         }
-        let controlHelper = try #require(
-            functionSource(named: "queueControlReply", in: productionSource))
-        #expect(controlHelper.contains("performQueueOperation"))
-        let status = try #require(
-            functionSource(named: "queueOwnershipStatus", in: productionSource))
-        #expect(status.contains("queueHostStatus"))
-        let relinquish = try #require(
-            functionSource(named: "relinquishQueue", in: productionSource))
-        #expect(relinquish.contains("daemon.relinquishQueue"))
+        let performCount = body.matches(of: /performQueueOperation/).count
+        #expect(
+            performCount >= 3,
+            "each queue verb must admit through DaemonQueueHost; found \(performCount)")
+        // The shared failure path stamps the daemon's ownership status.
+        #expect(body.contains("queueHostStatus"))
+        // The gRPC handlers reach the same admission through the daemon.
+        #expect(workloadSource.contains("daemon.performQueueOperation"))
+        #expect(workloadSource.contains("daemon.queueHostStatus"))
+        #expect(workloadSource.contains("daemon.relinquishQueue"))
     }
 
     @Test("the daemon is the only queue construction root; the app keeps the hot-swap client")

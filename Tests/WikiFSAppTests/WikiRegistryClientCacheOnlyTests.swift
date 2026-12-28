@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import WikiDaemonContract
 import WikiCtlCore
+import WikiDaemonGRPCContract
 import WikiFSCore
 import WikiFSTypes
 @testable import wikid
@@ -111,24 +112,6 @@ struct WikiRegistryClientCacheOnlyTests {
         }
     }
 
-    /// A `WikiDaemonEventSink` double that records every `deliverEvent`
-    /// payload (lock-guarded — deliveries arrive on arbitrary threads).
-    private final class RecordingSink: NSObject, WikiDaemonEventSink, @unchecked Sendable {
-        // swiftlint:disable:next unchecked_sendable
-        private let lock = NSLock()
-        private var payloads: [Data] = []
-
-        func deliverEvent(_ payload: Data) {
-            lock.lock()
-            payloads.append(payload)
-            lock.unlock()
-        }
-
-        func snapshot() -> [Data] {
-            lock.withLock { payloads }
-        }
-    }
-
     /// Non-blocking completion poll (AGENTS.md #1051).
     private func waitFor(
         _ condition: @autoclosure () async -> Bool,
@@ -142,25 +125,6 @@ struct WikiRegistryClientCacheOnlyTests {
             }
             try await Task.sleep(for: .milliseconds(20))
         }
-    }
-
-    /// Decode the REGISTRY-grammar payloads only. The firehose also carries
-    /// store envelopes (the fixture daemon's seeded Home commit emits one) —
-    /// the pairwise-disjoint grammars make the filter deterministic.
-    private func decodedRegistryPayloads(_ payloads: [Data])
-        -> [DaemonRegistryEventEnvelope] {
-        payloads.compactMap { data -> DaemonRegistryEventEnvelope? in
-            guard let envelope = try? JSONDecoder().decode(
-                DaemonRegistryEventEnvelope.self, from: data),
-                envelope.wire == DaemonRegistryEventWire.marker
-            else { return nil }
-            return envelope
-        }
-    }
-
-    /// Non-throwing registry-payload count for the completion polls.
-    private func registryEventCount(_ sink: RecordingSink) -> Int {
-        decodedRegistryPayloads(sink.snapshot()).count
     }
 
     // MARK: - Mediated lifecycle ops (remote mode, stubbed daemon)
@@ -267,10 +231,11 @@ struct WikiRegistryClientCacheOnlyTests {
     // MARK: - Registry events (the read cache's refresh path)
 
     /// A registry event routed through ``DaemonRegistryEventFeed`` refreshes
-    /// the cache; non-registry payloads (store, queue grammars) miss the
-    /// decode and leave the cache untouched — the two-way disjointness in
-    /// action at the feed.
-    @Test func registryEventRefreshesTheReadCacheAndNonRegistryPayloadsMiss() async throws {
+    /// A gRPC REGISTRY-family frame refreshes the read cache; a frame with
+    /// an unknown kind is dropped after logging (the feed's typed-miss
+    /// contract — the daemon hub never publishes one, so a hit is a
+    /// protocol bug, never a guess).
+    @Test func registryEventFrameRefreshesTheReadCacheAndUnknownKindMisses() async throws {
         let dir = try tempContainer()
         let invoker = RecordingInvoker(containerDirectory: dir)
         let client = WikiRegistryClient(
@@ -286,12 +251,14 @@ struct WikiRegistryClientCacheOnlyTests {
         onDisk.add(second)
         try onDisk.save(to: dir)
 
-        // The daemon's `wikid.registry-event.v1` envelope for that second
-        // wiki — exactly what the fixture daemon pushes on its create path.
-        let envelope = DaemonRegistryEventEnvelope(event: DaemonRegistryEvent(
-            kind: .created, wikiID: second.id.rawValue, displayName: second.displayName))
-        let routed = DaemonRegistryEventFeed.route(
-            try JSONEncoder().encode(envelope), into: client)
+        // The daemon's REGISTRY-family frame for that second wiki — what
+        // the gRPC event hub publishes on its create path.
+        let frame = AppDaemonRegistryEvent.with {
+            $0.kind = .created
+            $0.wikiID = .with { $0.value = second.id.rawValue }
+            $0.displayName = second.displayName
+        }
+        let routed = DaemonRegistryEventFeed.route(frame, into: client)
 
         #expect(routed?.kind == .created)
         #expect(routed?.wikiID == second.id.rawValue)
@@ -299,19 +266,13 @@ struct WikiRegistryClientCacheOnlyTests {
             client.wikis.map(\.displayName) == ["Event Added", "Event Source"],
             "the registry event must have triggered reloadFromDisk()")
 
-        // A STORE-event payload fails the registry decode (no `kind` field on
-        // the inner event) and is ignored, cache untouched.
-        let storeEnvelope = DaemonStoreEventEnvelope(event: DaemonStoreEvent(
-            epoch: 1, wikiID: created.id.rawValue, sequence: 1,
-            changeToken: "1:2", batch: []))
-        #expect(
-            DaemonRegistryEventFeed.route(
-                try JSONEncoder().encode(storeEnvelope), into: client) == nil)
+        // An unknown kind never reaches the cache: dropped after logging.
+        let unknown = AppDaemonRegistryEvent.with {
+            $0.kind = .unspecified
+            $0.wikiID = .with { $0.value = second.id.rawValue }
+        }
+        #expect(DaemonRegistryEventFeed.route(unknown, into: client) == nil)
         #expect(client.wikis.map(\.displayName) == ["Event Added", "Event Source"])
-
-        // A queue-grammar payload fails too (no `wire` key).
-        let queuePayload = Data(#"{"itemID":"x","kind":"enqueued","payload":{}}"#.utf8)
-        #expect(DaemonRegistryEventFeed.route(queuePayload, into: client) == nil)
     }
 
     // MARK: - Local control (DEBUG local dev is unchanged)
@@ -426,29 +387,15 @@ struct WikiRegistryClientCacheOnlyTests {
     // MARK: - Lifecycle round trip over the fixture daemon
 
     /// The full mediated chain against the REAL fixture daemon: create → the
-    /// client cache shows it (reply + registry event) → rename → delete, with
-    /// one `wikid.registry-event.v1` envelope per mutation arriving on the
-    /// sink and each event refreshing the cache through the feed.
-    @Test func lifecycleRoundTripOverFixtureDaemonWithRegistryEvents() async throws {
+    /// client cache shows it (the reply merge) → rename → delete. (Registry
+    /// change events ride the daemon's gRPC event hub — covered by the
+    /// hosted event-family suites, not by a firehose sink here.)
+    @Test func lifecycleRoundTripOverFixtureDaemon() async throws {
         let dir = try tempContainer()
         let daemon = WikiDaemon(containerDirectory: dir)
         let invoker = FixtureDaemonInvoker(daemon: daemon)
         let client = WikiRegistryClient(
             containerDirectory: dir, accessMode: .remote, daemonInvoker: invoker)
-
-        // Flip a sink LIVE (register + acknowledged handshake) so the
-        // daemon's registry events flow.
-        let sink = RecordingSink()
-        let registrationID = daemon.registerEventSink(sink)
-        let handshakeRequest = DaemonStoreRequest(
-            wikiID: "", operation: DaemonStoreOperation.sinkHandshake.rawValue,
-            stamp: nil, payload: try JSONEncoder().encode(DaemonSinkHandshakeRequest()))
-        let handshakeDomain = DaemonDomainRequest(
-            requestID: UUID().uuidString, family: .store,
-            operation: DaemonStoreOperation.sinkHandshake.rawValue,
-            payload: try DaemonStoreWire.encode(handshakeRequest))
-        _ = await daemon.storeCommandExecutor()
-            .handleStoreOperation(handshakeDomain, sinkRegistrationID: registrationID)
 
         // CREATE — through the client, executed by the daemon.
         let created = try #require(await client.createWiki(displayName: "Roundtrip"))
@@ -461,38 +408,18 @@ struct WikiRegistryClientCacheOnlyTests {
             atPath: dir.appendingPathComponent("\(created.id.rawValue).sqlite").path),
             "the DAEMON created the DB file")
 
-        // The created registry event reached the sink; the feed routes it and
-        // the reload is idempotent against the reply merge.
-        try await waitFor(registryEventCount(sink) >= 1, what: "the created registry event")
-        let registryPayloads = decodedRegistryPayloads(sink.snapshot())
-        #expect(registryPayloads.count == 1)
-        #expect(registryPayloads.first?.event.kind == .created)
-        #expect(registryPayloads.first?.event.wikiID == created.id.rawValue)
-        #expect(registryPayloads.first?.event.displayName == "Roundtrip")
-        #expect(registryPayloads.first?.wire == DaemonRegistryEventWire.marker)
-        #expect(
-            DaemonRegistryEventFeed.route(try #require(sink.snapshot().first), into: client) != nil)
-        #expect(client.wikis.map(\.displayName) == ["Roundtrip"])
-
         // RENAME — through the client, executed by the daemon.
         await client.renameWiki(id: created.id, to: "Renamed Roundtrip")
-        try await waitFor(registryEventCount(sink) >= 2, what: "the renamed registry event")
         #expect(client.wikis.map(\.displayName) == ["Renamed Roundtrip"])
 
         // DELETE — through the client, executed by the daemon; both the
         // registry row and the DB file are gone daemon-side.
         await client.deleteWiki(id: created.id)
-        try await waitFor(registryEventCount(sink) >= 3, what: "the deleted registry event")
         #expect(client.wikis.isEmpty)
         #expect(client.activeWikiID == nil)
         let onDisk = try WikiRegistry.loadStrictly(from: dir)
         #expect(onDisk.isEmpty)
         #expect(!FileManager.default.fileExists(
             atPath: dir.appendingPathComponent("\(created.id.rawValue).sqlite").path))
-
-        // Exactly the three lifecycle events, in order, all registry grammar.
-        let all = decodedRegistryPayloads(sink.snapshot())
-        #expect(all.map(\.event.kind) == [.created, .renamed, .deleted])
-        #expect(all.map(\.event.wikiID) == [created.id.rawValue, created.id.rawValue, created.id.rawValue])
     }
 }

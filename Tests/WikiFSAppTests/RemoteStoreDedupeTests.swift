@@ -82,23 +82,17 @@ struct RemoteStoreDedupeTests {
         }
     }
 
-    /// A registered client-shaped sink: the store IS the connection's sink
-    /// (the app wiring's shape), so commits replay onto the bus recorder.
-    /// The sink's transport is the IN-PROCESS executor — the domain socket
-    /// has no reverse-push channel, so the handshake's sink correlation
-    /// (flipping the sink live) only works through the executor path
-    /// (RemoteWikiStoreTests' established pattern).
+    /// The in-process executor path — the same `DaemonStoreCommandExecutor`
+    /// seam the gRPC store transport serves.
     private struct ExecutorTransport: RemoteWikiStoreTransport {
         let daemon: WikiDaemon
 
         var connectionIdentifier: String? { nil }
 
         func send(
-            _ request: DaemonDomainRequest,
-            sinkRegistrationID: UUID?
+            _ request: DaemonDomainRequest
         ) async throws -> DaemonDomainReply {
-            await daemon.storeCommandExecutor().handleStoreOperation(
-                request, sinkRegistrationID: sinkRegistrationID)
+            await daemon.storeCommandExecutor().handleStoreOperation(request)
         }
     }
 
@@ -113,8 +107,6 @@ struct RemoteStoreDedupeTests {
         _ = bus.subscribe(nil) { [recorder] event in
             recorder.record(event)
         }
-        let registrationID = daemon.registerEventSink(remote)
-        remote.registerSink(registrationID: registrationID)
         return (remote, recorder)
     }
 
@@ -131,6 +123,46 @@ struct RemoteStoreDedupeTests {
                 return
             }
             try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Replay what the daemon's coordinator has stamped — exactly what a
+    /// fresh gRPC store stream delivers — then wait for the recorder to
+    /// reach `count`. Replays are idempotent: the store's watermark dedupe
+    /// drops sequences it has already consumed.
+    private func pumpStreamDelivery(
+        _ daemon: WikiDaemon, remote: RemoteWikiStore, wikiID: WikiID,
+        recorder: BusRecorder, count: Int, what: String,
+        timeout: Duration = .seconds(10)
+    ) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while recorder.snapshot().count < count {
+            if ContinuousClock.now >= deadline {
+                Issue.record("timed out waiting for \(what)")
+                return
+            }
+            var cursor = daemon.storeEvents.startCursor(wikiID: wikiID)
+            cursor.sequence = 0
+            while let event = try daemon.storeEvents.nextEvent(
+                wikiID: wikiID, cursor: &cursor) {
+                remote.deliverEvent(try JSONEncoder().encode(
+                    DaemonStoreEventEnvelope(event: event)))
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// One delivery pass over everything the daemon's coordinator has
+    /// stamped so far (a fresh gRPC store stream's initial replay).
+    private func drainStreamDelivery(
+        _ daemon: WikiDaemon, remote: RemoteWikiStore, wikiID: WikiID
+    ) throws {
+        var cursor = daemon.storeEvents.startCursor(wikiID: wikiID)
+        cursor.sequence = 0
+        while let event = try daemon.storeEvents.nextEvent(
+            wikiID: wikiID, cursor: &cursor) {
+            remote.deliverEvent(try JSONEncoder().encode(
+                DaemonStoreEventEnvelope(event: event)))
         }
     }
 
@@ -175,8 +207,7 @@ struct RemoteStoreDedupeTests {
             requestID: UUID().uuidString, family: .store,
             operation: storeRequest.operation,
             payload: try DaemonStoreWire.encode(storeRequest))
-        let reply = try await transport.send(
-            domainRequest, sinkRegistrationID: nil)
+        let reply = try await transport.send(domainRequest)
         if let domainError = reply.error {
             Issue.record(
                 "domain rejection \(domainError.code.rawValue): \(domainError.message)")
@@ -209,8 +240,12 @@ struct RemoteStoreDedupeTests {
             daemon: daemon, container: container, wikiID: wikiID)
         try await sink.remote.warmSession()
         let epoch = try #require(sink.remote.sessionEpoch())
-        // Settle the fixture's Home replay so the baseline is quiet.
-        try await Task.sleep(for: .milliseconds(300))
+        // Settle the fixture's Home replay so the baseline is quiet: one
+        // stream pass drains everything stamped so far (dedupe keeps the
+        // re-deliveries idempotent), then the baseline is exact.
+        try drainStreamDelivery(daemon, remote: sink.remote, wikiID: wikiID)
+        try await Task.sleep(for: .milliseconds(100))
+        try drainStreamDelivery(daemon, remote: sink.remote, wikiID: wikiID)
         let baseline = sink.recorder.snapshot().count
 
         let transport = try socketTransport(container)
@@ -254,8 +289,9 @@ struct RemoteStoreDedupeTests {
 
         // ONE store commit: exactly one created event beyond the baseline,
         // and exactly one page with the title.
-        try await waitFor(
-            { sink.recorder.snapshot().count > baseline },
+        try await pumpStreamDelivery(
+            daemon, remote: remote, wikiID: wikiID,
+            recorder: sink.recorder, count: baseline + 1,
             what: "the joined commit's event to reach the bus")
         try await Task.sleep(for: .milliseconds(300))
         let newEvents = sink.recorder.snapshot()[baseline...]
@@ -464,6 +500,11 @@ struct RemoteStoreDedupeTests {
         let metadata = try JSONDecoder().decode(
             DaemonGetMetadataReply.self, from: #require(read.result))
         #expect(metadata.value == "v0")
+        try await pumpStreamDelivery(
+            daemon, remote: sink.remote, wikiID: wikiID,
+            recorder: sink.recorder, count: eventBaseline,
+            what: "no resolve re-dispatch (no new events)",
+            timeout: .milliseconds(500))
         #expect(
             sink.recorder.snapshot().count == eventBaseline,
             "the outcomeUnknown resolve must not emit — setMetadata is a no-emit mutator and the resolve dispatches nothing")

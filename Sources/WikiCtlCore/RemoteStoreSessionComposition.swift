@@ -72,30 +72,10 @@ public enum RemoteStoreSessionComposition {
                 model?.reloadFromStore()
             }
         }
-        // 4. Search-upgrade progress (plan 5.2): the daemon's
-        //    `wikid.search-upgrade-event.v1` envelopes drive the model's
-        //    non-dismissible sheet, and the model's upgrade trigger starts
-        //    daemon runs. The wire event is projected into the module-neutral
-        //    `SearchUpgradeProgress` here (WikiFSCore does not import the
-        //    daemon contract); the delivery hop is the Task's main-actor hop.
-        remote.onSearchUpgradeEvent = { [weak model] event in
-            guard let model else { return }
-            let progress = SearchUpgradeProgress(
-                phase: SearchUpgradeState.Phase(
-                    rawValue: event.phase.rawValue) ?? .pages,
-                done: event.done,
-                total: event.total,
-                terminal: {
-                    switch event.state {
-                    case .running: return .none
-                    case .complete: return .complete
-                    case .failed: return .failed
-                    }
-                }())
-            Task { @MainActor in
-                model.applySearchUpgradeProgress(progress)
-            }
-        }
+        // 4. Search-upgrade trigger (plan 5.2): the model's upgrade trigger
+        //    starts daemon runs over the gRPC store op. (The former XPC
+        //    firehose progress feed was removed with the dead XPC workload
+        //    surface; the run's start outcome is the typed reply.)
         model.startSearchUpgradeBackfill = { [weak remote] in
             guard let remote else { return false }
             // The trigger answers `true` only when a run actually started;

@@ -50,15 +50,15 @@ private final class ContinuationResumeBox: @unchecked Sendable {
 /// `NSXPCConnection` auto-launches the XPC service on first use — no
 /// LaunchAgent, no launchctl.
 ///
-/// `WikiDescriptor` values are serialized to JSON `Data` for transport (XPC
-/// `@objc` protocols require `NSSecureCoding`-compatible types; `Data` bridges
-/// to `NSData`).
-///
-/// See `plans/multi-wiki-daemon.md` §5.2.
+/// The connection carries the daemon's narrowed XPC surface:
+/// gRPC endpoint admission (``grpcAdmission``) and the signed-extractor
+/// probe (``runSignedExtractorProbe``). The health check probes the
+/// admitted gRPC path, and every workload rides the gRPC session — see
+/// ``DaemonGRPCSession`` and `plans/app-daemon-wire-contract.md`.
 ///
 /// `@unchecked Sendable`: `NSXPCConnection` is thread-safe for proxy access
 /// (Apple's XPC APIs are designed for concurrent use), and `connection` is an
-/// immutable `let`. This mirrors `DaemonWorkloadClient`'s conformance.
+/// immutable `let`.
 public final class WikiDaemonConnection: @unchecked Sendable {
 
     /// The XPC service name — must match the `CFBundleIdentifier` in the
@@ -78,31 +78,7 @@ public final class WikiDaemonConnection: @unchecked Sendable {
 
     private let connection: NSXPCConnection
 
-    /// Returns the daemon proxy, or throws if the underlying `NSXPCConnection`
-    /// couldn't vend a conforming `WikiDaemonProtocol` (e.g. the connection was
-    /// invalidated). Replaces the former `as!` force-cast, which trapped on a
-    /// dead connection instead of surfacing a catchable error (#878 LOW).
-    internal func daemonProxy() throws -> WikiDaemonProtocol {
-        guard let p = connection.remoteObjectProxy as? WikiDaemonProtocol else {
-            throw WikiDaemonError.connectionFailed
-        }
-        return p
-    }
-
-    /// Vend a daemon proxy whose TRANSPORT-level failures (dead or invalidated
-    /// connection) are delivered to `errorHandler` instead of silently
-    /// dropping the reply — the same per-call pattern `healthCheck` uses.
-    /// Returns `nil` when the connection can't vend the protocol at all; the
-    /// caller should treat that as `WikiDaemonError.connectionFailed`. Search
-    /// (`DaemonSearchClient`) vends one of these per call so a mid-flight
-    /// connection death surfaces as a thrown error, not only as a timeout.
-    internal func daemonProxy(
-        errorHandler: @escaping @Sendable (Error) -> Void
-    ) -> WikiDaemonProtocol? {
-        connection.remoteObjectProxyWithErrorHandler(errorHandler) as? WikiDaemonProtocol
-    }
-
-    private init(connection: NSXPCConnection) {
+    init(connection: NSXPCConnection) {
         self.connection = connection
     }
 
@@ -110,76 +86,47 @@ public final class WikiDaemonConnection: @unchecked Sendable {
     /// `Contents/XPCServices/wikid.xpc`. macOS launches the service on demand
     /// when the connection is resumed and terminates it when the app quits —
     /// no LaunchAgent or `launchctl` needed.
-    ///
-    /// The `WikiDaemonProtocol` interface is set up with the
-    /// `WikiDaemonEventSink` sub-interface on the `registerEventSink(_:)`
-    /// selector, so XPC creates a proxy for the sink parameter (bidirectional
-    /// XPC) rather than trying to serialize it.
     public static func connect() throws -> WikiDaemonConnection {
         let connection = NSXPCConnection(serviceName: serviceName)
-        let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        let sinkInterface = NSXPCInterface(with: WikiDaemonEventSink.self)
-        daemonInterface.setInterface(
-            sinkInterface,
-            for: #selector(WikiDaemonProtocol.registerEventSink(_:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        connection.remoteObjectInterface = daemonInterface
+        connection.remoteObjectInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
         connection.resume()
         return WikiDaemonConnection(connection: connection)
     }
 
-    /// Register an event sink on THIS connection. The daemon's per-connection
-    /// exporter captures the sink proxy and pushes firehose envelopes to it
-    /// (`deliverEvent(_:)`); the connection's own registration id is what the
-    /// daemon-scoped `sinkHandshake` correlates (the exporter threads it into
-    /// `storeOperation` — the client never invents one). Fire-and-forget like
-    /// `DaemonWorkloadClient.registerEventSink`: same-connection XPC messages
-    /// deliver in issue order, so a registration issued before the first
-    /// store operation is in the exporter's table before the handshake
-    /// reads it. The app calls this once per store connection, right after
-    /// connecting (Phase 3 slice 3 wiring).
-    public func registerEventSink(_ sink: WikiDaemonEventSink) {
-        do {
-            try daemonProxy().registerEventSink(sink)
-        } catch {
-            DebugLog.store(
-                "WikiDaemonConnection: registerEventSink failed: \(error)")
-        }
-    }
-
     // MARK: - Health & invalidation (#878)
 
-    /// Probe the daemon with a real XPC message (a lightweight `queueSnapshot`
-    /// read). Returns `true` if the daemon responded within `timeout`, `false`
-    /// if the connection was invalidated, the proxy couldn't be obtained, or the
-    /// call timed out.
+    /// Probe the daemon's gRPC path with a full session bootstrap: XPC
+    /// admission over THIS connection (``grpcAdmission``) → channel connect
+    /// → exchange → capabilities check. Returns `true` if the admitted gRPC
+    /// path answered within `timeout`, `false` if the XPC connection was
+    /// invalidated, the admission or handshake failed, or the probe timed
+    /// out. A daemon whose XPC service is up but whose gRPC path is down
+    /// therefore reports unhealthy — gRPC is what every workload uses.
     ///
-    /// Three outcomes race: the XPC reply (success), the XPC error handler
-    /// (dead/invalidated connection), and a timeout (daemon hung or not
-    /// registered with launchd). The first to fire resumes a single
-    /// continuation; the others are no-ops via `HealthCheckResumeBox`.
+    /// While no session has been admitted yet, the probe bootstraps one on
+    /// this same connection (the admission is per-connection and idempotent
+    /// within its bootstrap window), so pre-admission probing works exactly
+    /// as before.
     ///
-    /// This must NOT use a `TaskGroup`: a task group waits for ALL child tasks
-    /// to complete, and the XPC call task may never complete when the mach
-    /// service isn't registered (neither the reply nor the error handler fires).
-    /// That would hang the entire method past the timeout — a real bug that
-    /// caused the health ping loop and `healthCheckTimeoutParameterIsRespected`
-    /// to stall for ~128 s on systems without a daemon (#884).
+    /// The bootstrap runs in a detached child raced against the caller's
+    /// `timeout`; the first side to fire resumes a single continuation and
+    /// the others are no-ops via `ContinuationResumeBox`, so the method
+    /// always returns within `timeout` even when the mach service is wedged
+    /// or the gRPC channel hangs (#884 discipline: never a task group — it
+    /// would wait for the wedged child past the bound).
     public func healthCheck(timeout: TimeInterval = 5) async -> Bool {
         let box = ContinuationResumeBox()
 
         return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            // Timeout — fires if the daemon never responds (no LaunchAgent
-            // registered, or a half-open connection). This is what guarantees
-            // the method always returns within `timeout`.
+            // Timeout — fires if the daemon never answers (no mach service
+            // registered, or a hung gRPC channel). This guarantees the
+            // method always returns within `timeout`.
             let timeoutTask = Task.detached(priority: .userInitiated) {
                 do {
                     try await Task.sleep(for: .seconds(timeout))
                     box.resume(.success(false), cont)
                 } catch is CancellationError {
-                    // The health check completed before the timeout fired.
+                    // The probe completed before the timeout fired.
                 } catch {
                     DebugLog.store("WikiDaemonConnection.healthCheck timeout task failed unexpectedly: \(error)")
                 }
@@ -190,25 +137,24 @@ public final class WikiDaemonConnection: @unchecked Sendable {
                 box.resume(.success(value), cont)
             }
 
-            // XPC error handler — fires if the connection is dead/invalidated.
-            let proxy = self.connection.remoteObjectProxyWithErrorHandler { _ in
-                finish(false)
-            }
-            guard let daemon = proxy as? WikiDaemonProtocol else {
-                finish(false)
-                return
-            }
-            // XPC reply — fires if the daemon responds.
-            daemon.queueSnapshot { _ in
-                finish(true)
+            Task.detached(priority: .userInitiated) { [connection = self] in
+                do {
+                    let client = try await DaemonGRPCSession.bootstrap(connection: connection)
+                    client.close()
+                    finish(true)
+                } catch {
+                    DebugLog.store(
+                        "WikiDaemonConnection.healthCheck: gRPC bootstrap probe failed: \(error)")
+                    finish(false)
+                }
             }
         }
     }
 
     /// Install an invalidation handler on the underlying `NSXPCConnection`.
-    /// Fires when the daemon process exits (crash, quit, launchd unload) — the
-    /// app uses this to swap to a local `QueueEngine` and surface the
-    /// disconnected state in the UI (#878 BLOCKER 1.4 + MEDIUM 2).
+    /// Fires when the daemon process exits (crash, quit, launchd unload) —
+    /// the app uses this to surface the disconnected state in the UI
+    /// (#878 BLOCKER 1.4 + MEDIUM 2).
     ///
     /// Only one handler may be set per connection (XPC replaces the prior one).
     /// The handler is `@Sendable` (fires on an XPC-internal queue); callers that
@@ -222,9 +168,8 @@ public final class WikiDaemonConnection: @unchecked Sendable {
     /// launchd auto-relaunches the mach service on the next message, so the
     /// SAME connection transparently reconnects to a FRESH daemon instance.
     /// Unlike invalidation, interruption is not terminal, so the app must NOT
-    /// tear down; instead it re-establishes per-process state (re-registering
-    /// its event sink, which the new daemon instance does not have) — otherwise
-    /// every pushed chat/queue envelope is silently dropped (#904).
+    /// tear down; instead it re-establishes per-process state on the new
+    /// daemon instance's gRPC session (admission, event streams).
     ///
     /// Only one handler may be set per connection (XPC replaces the prior one).
     /// The handler is `@Sendable` (fires on an XPC-internal queue); callers that
@@ -285,7 +230,7 @@ public final class WikiDaemonConnection: @unchecked Sendable {
         return reply
     }
 
-    // MARK: - Registry
+    // MARK: - Signed extractor probe
 
     /// Run the signed production-service extractor boundary probe.
     public func runSignedExtractorProbe(
@@ -328,119 +273,6 @@ public final class WikiDaemonConnection: @unchecked Sendable {
         } catch {
             DebugLog.store("runSignedExtractorProbe: malformed XPC reply: \(error)")
             throw WikiDaemonError.unexpectedReply
-        }
-    }
-
-    /// List all wikis, MRU-ordered.
-    public func listWikis() async throws -> [WikiDescriptor] {
-        let proxy = try daemonProxy()
-        return try await withCheckedThrowingContinuation { cont in
-            proxy.listWikis { data in
-                do {
-                    let wikis = try JSONDecoder().decode([WikiDescriptor].self, from: data)
-                    cont.resume(returning: wikis)
-                } catch {
-                    DebugLog.store("listWikis: malformed XPC reply — \(error)")
-                    cont.resume(throwing: WikiDaemonError.unexpectedReply)
-                }
-            }
-        }
-    }
-
-    /// Create a new wiki. Returns the descriptor on success.
-    public func createWiki(name: String) async throws -> WikiDescriptor {
-        let proxy = try daemonProxy()
-        return try await withCheckedThrowingContinuation { cont in
-            proxy.createWiki(name: name) { data in
-                guard let data else {
-                    cont.resume(throwing: WikiDaemonError.unexpectedReply)
-                    return
-                }
-                do {
-                    let descriptor = try JSONDecoder().decode(WikiDescriptor.self, from: data)
-                    cont.resume(returning: descriptor)
-                } catch {
-                    DebugLog.store("createWiki: malformed XPC reply — \(error)")
-                    cont.resume(throwing: WikiDaemonError.unexpectedReply)
-                }
-            }
-        }
-    }
-
-    /// Delete a wiki by ID.
-    public func deleteWiki(id: WikiID) async throws -> Bool {
-        let proxy = try daemonProxy()
-        return try await withCheckedThrowingContinuation { cont in
-            proxy.deleteWiki(id: id.rawValue) { success in
-                cont.resume(returning: success)
-            }
-        }
-    }
-
-    /// Rename a wiki (display name only).
-    public func renameWiki(id: WikiID, name: String) async throws -> Bool {
-        let proxy = try daemonProxy()
-        return try await withCheckedThrowingContinuation { cont in
-            proxy.renameWiki(id: id.rawValue, name: name) { success in
-                cont.resume(returning: success)
-            }
-        }
-    }
-
-    /// Resolve a selector (ULID id or display name) to a descriptor.
-    public func resolveWiki(selector: String) async throws -> WikiDescriptor? {
-        let proxy = try daemonProxy()
-        return try await withCheckedThrowingContinuation { cont in
-            proxy.resolveWiki(selector: selector) { data in
-                guard let data else {
-                    cont.resume(returning: nil)
-                    return
-                }
-                do {
-                    cont.resume(returning: try JSONDecoder().decode(WikiDescriptor.self, from: data))
-                } catch {
-                    DebugLog.store("resolveWiki: malformed XPC reply — \(error)")
-                    cont.resume(returning: nil)
-                }
-            }
-        }
-    }
-
-    // MARK: - Store lifecycle
-
-    /// Open (or confirm open) the store for a wiki.
-    public func openStore(wikiID: WikiID) async throws -> Bool {
-        let proxy = try daemonProxy()
-        return try await withCheckedThrowingContinuation { cont in
-            proxy.openStore(wikiID: wikiID.rawValue) { success in
-                cont.resume(returning: success)
-            }
-        }
-    }
-
-    /// Close the daemon's held-open store for a wiki.
-    public func closeStore(wikiID: WikiID) async {
-        let proxy: WikiDaemonProtocol
-        do {
-            proxy = try daemonProxy()
-        } catch {
-            DebugLog.store("closeStore: no daemon proxy (\(error)) — nothing to close")
-            return
-        }
-        await withCheckedContinuation { cont in
-            proxy.closeStore(wikiID: wikiID.rawValue) {
-                cont.resume()
-            }
-        }
-    }
-
-    /// The current changeToken for a wiki.
-    public func changeToken(wikiID: WikiID) async throws -> String {
-        let proxy = try daemonProxy()
-        return try await withCheckedThrowingContinuation { cont in
-            proxy.changeToken(wikiID: wikiID.rawValue) { token in
-                cont.resume(returning: token)
-            }
         }
     }
 }

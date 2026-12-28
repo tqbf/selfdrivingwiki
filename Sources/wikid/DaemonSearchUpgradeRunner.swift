@@ -155,8 +155,7 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
 
     func start(
         wikiID: WikiID,
-        store: GRDBWikiStore,
-        deliver: @escaping @Sendable (DaemonSearchUpgradeEvent) -> Void
+        store: GRDBWikiStore
     ) async -> DaemonSearchUpgradeStartReply {
         let response = lock.withLock { () -> StartReply? in
             guard var admission = admissions[wikiID], admission.store === store else { return nil }
@@ -172,7 +171,7 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
                 await registration.value
                 await runActivation(
                     wikiID: wikiID, store: store, fence: fence,
-                    reply: activation, deliver: deliver)
+                    reply: activation)
             }
             trackJobLocked(task, wikiID: wikiID, token: token) { [weak self] in
                 if self?.admissions[wikiID]?.fence === fence {
@@ -306,8 +305,7 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
         wikiID: WikiID,
         store: GRDBWikiStore,
         fence: DaemonEmbeddingFence,
-        reply: StartReply,
-        deliver: @escaping @Sendable (DaemonSearchUpgradeEvent) -> Void
+        reply: StartReply
     ) async {
         guard let model = await sourceScheduler.readyModel(wikiID: wikiID, fence: fence), !Task.isCancelled else {
             await reply.send(DaemonSearchUpgradeStartReply(outcome: .embedderUnavailable, total: 0))
@@ -327,19 +325,12 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
         }
 
         await reply.send(DaemonSearchUpgradeStartReply(outcome: .started, total: work.total))
-        var done = 0
-        func emit(_ phase: DaemonSearchUpgradeEvent.Phase, state: DaemonSearchUpgradeEvent.State = .running) {
-            deliver(DaemonSearchUpgradeEvent(
-                wikiID: wikiID.rawValue, phase: phase, done: done, total: work.total, state: state))
-        }
 
         func embedLoop<ID: Sendable>(
             _ items: [(id: ID, text: String)],
-            phase: DaemonSearchUpgradeEvent.Phase,
             storeChunks: @escaping @Sendable (ID, [Data]) throws -> Void
         ) async {
             guard !Task.isCancelled else { return }
-            emit(phase)
             for (id, text) in items {
                 guard !Task.isCancelled else { return }
                 await executor.run {
@@ -353,17 +344,14 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
                     }
                 }
                 guard !Task.isCancelled else { return }
-                done += 1
-                emit(phase)
             }
         }
 
-        await embedLoop(work.pages, phase: .pages) { id, chunks in
+        await embedLoop(work.pages) { id, chunks in
             try store.storePageChunks(id: id, chunks: chunks)
         }
         var modelMismatch = false
         if !Task.isCancelled {
-            emit(.sources)
             for id in work.sources {
                 guard !Task.isCancelled else { break }
                 let outcome = await sourceScheduler.runUpgradeSource(wikiID: wikiID, sourceID: id, fence: fence)
@@ -372,17 +360,13 @@ final class DaemonSearchUpgradeRunner: @unchecked Sendable {
                     break
                 }
                 guard !Task.isCancelled else { break }
-                done += 1
-                emit(.sources)
             }
         }
         if !modelMismatch {
-            await embedLoop(work.chats, phase: .chats) { id, chunks in
+            await embedLoop(work.chats) { id, chunks in
                 try store.storeChatChunks(id: id, chunks: chunks)
             }
         }
-
-        emit(.chats, state: Task.isCancelled || modelMismatch ? .failed : .complete)
     }
 }
 #endif

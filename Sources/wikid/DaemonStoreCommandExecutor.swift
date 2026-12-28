@@ -75,7 +75,6 @@ final class DaemonStoreCommandExecutor: @unchecked Sendable {
     func handleStoreOperation(
         _ domainRequest: DaemonDomainRequest,
         expectedWikiID: String? = nil,
-        sinkRegistrationID: UUID? = nil,
         connectionID: String? = nil
     ) async -> DaemonDomainReply {
         guard let payload = domainRequest.payload else {
@@ -175,9 +174,7 @@ final class DaemonStoreCommandExecutor: @unchecked Sendable {
             if operation == .upgradeSearchIndex {
                 return await upgradeSearchIndexReply(domainRequest, storeRequest)
             }
-            return await sinkHandshakeReply(
-                domainRequest, storeRequest,
-                sinkRegistrationID: sinkRegistrationID)
+            return await sinkHandshakeReply(domainRequest, storeRequest)
         }
 
         // SMALL family: resolve through the SAME admitted seam the CLI
@@ -494,10 +491,7 @@ final class DaemonStoreCommandExecutor: @unchecked Sendable {
                 throw DaemonStoreResolutionError.unavailable(wikiID)
             }
             let reply = await daemon.searchUpgradeRunner.start(
-                wikiID: wikiID, store: store
-            ) { [weak daemon] event in
-                daemon?.deliverSearchUpgradeEvent(event)
-            }
+                wikiID: wikiID, store: store)
             return Self.storeSuccessReply(
                 domainRequest, try Self.encodeResult(reply))
         } catch {
@@ -509,15 +503,15 @@ final class DaemonStoreCommandExecutor: @unchecked Sendable {
     // MARK: - sinkHandshake (events family, 2c)
 
     /// Serve the daemon-scoped acknowledged handshake: the reply carries the
-    /// epoch plus one watermark per PREPARED wiki, and — when the request
-    /// arrived through an XPC connection that exported an event sink — the
-    /// coordinator replays that sink's bounded pre-handshake ring and flips
-    /// it live. NO store resolution happens here: the handshake is the one
-    /// store-family operation scoped to the DAEMON, not to a wiki.
+    /// epoch plus one watermark per PREPARED wiki. NO store resolution
+    /// happens here: the handshake is the one store-family operation scoped
+    /// to the DAEMON, not to a wiki. (The former XPC sink flip/replay —
+    /// keyed by a registration id — was removed with the dead XPC workload
+    /// surface; the gRPC store streams resume from
+    /// `WikiDaemon.grpcSinkHandshake()` watermarks.)
     private func sinkHandshakeReply(
         _ domainRequest: DaemonDomainRequest,
-        _ storeRequest: DaemonStoreRequest,
-        sinkRegistrationID: UUID?
+        _ storeRequest: DaemonStoreRequest
     ) async -> DaemonDomainReply {
         guard let daemon else {
             return Self.storeErrorReply(
@@ -531,8 +525,7 @@ final class DaemonStoreCommandExecutor: @unchecked Sendable {
                 _ = try Self.decodePayload(
                     DaemonSinkHandshakeRequest.self, storeRequest)
             }
-            let reply = daemon.sinkHandshake(
-                sinkRegistrationID: sinkRegistrationID)
+            let reply = daemon.sinkHandshake()
             return Self.storeSuccessReply(
                 domainRequest, try Self.encodeResult(reply))
         } catch {

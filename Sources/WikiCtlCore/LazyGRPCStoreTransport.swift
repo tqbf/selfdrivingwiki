@@ -29,7 +29,7 @@ public actor LazyGRPCStoreTransport: RemoteWikiStoreTransport {
 
     public nonisolated var connectionIdentifier: String? { nil }
 
-    public func send(_ request: DaemonDomainRequest, sinkRegistrationID: UUID?) async throws -> DaemonDomainReply {
+    public func send(_ request: DaemonDomainRequest) async throws -> DaemonDomainReply {
         let (id, session) = try await admittedSession()
         do {
             return try await session.transport.sendWithPageBody(request, propagateUnauthenticated: true).reply
@@ -42,7 +42,7 @@ public actor LazyGRPCStoreTransport: RemoteWikiStoreTransport {
                 session.client.close()
             }
             let (_, replacement) = try await admittedSession()
-            return try await replacement.transport.send(request, sinkRegistrationID: sinkRegistrationID)
+            return try await replacement.transport.send(request)
         } catch let failure as AppDaemonFailure where failure.code == .unauthenticated && !failure.isTransportFailure {
             let reply = DaemonStoreReply(result: nil, error: failure.storeError)
             return .init(version: request.version, requestID: request.requestID, family: request.family,

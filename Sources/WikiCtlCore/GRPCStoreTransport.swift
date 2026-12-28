@@ -159,7 +159,7 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
         return .init(pageVersionID: value.pageVersionID.value, sourceID: value.sourceID.value, role: role)
     }
 
-    public func send(_ request: DaemonDomainRequest, sinkRegistrationID: UUID?) async throws -> DaemonDomainReply {
+    public func send(_ request: DaemonDomainRequest) async throws -> DaemonDomainReply {
         try await sendWithPageBody(request).reply
     }
 

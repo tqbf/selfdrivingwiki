@@ -359,173 +359,7 @@ struct DaemonChatHostTests {
         #expect(markdown.contains("# Wiki"))
     }
 
-    // MARK: - XPC round-trip: chat methods
-
-    @Test func xpcStartChatRoundTrip() async throws {
-        let dir = makeTempDir()
-        let daemon = makeDaemon(dir: dir)
-        let exporter = WikiDaemonExporter(daemon: daemon)
-
-        let listener = NSXPCListener.anonymous()
-        let delegate = ChatTestListenerDelegate(exporter: exporter)
-        listener.delegate = delegate
-        listener.resume()
-        let endpoint = listener.endpoint
-        defer { listener.invalidate() }
-
-        let connection = NSXPCConnection(listenerEndpoint: endpoint)
-        let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        let sinkInterface = NSXPCInterface(with: WikiDaemonEventSink.self)
-        daemonInterface.setInterface(
-            sinkInterface,
-            for: #selector(WikiDaemonProtocol.registerEventSink(_:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        connection.remoteObjectInterface = daemonInterface
-        connection.resume()
-        defer { connection.invalidate() }
-
-        let proxy = connection.remoteObjectProxyWithErrorHandler { _ in } as! WikiDaemonProtocol
-
-        // Create a wiki first (so the store resolver finds it)
-        _ = daemon.testFixtureCreateWiki(name: "ChatTest")
-
-        // Start a chat — will fail at preflight (no claude binary in tests)
-        // but the XPC plumbing + error handling is what we're verifying.
-        let request = ChatStartRequest(wikiID: WikiID(rawValue: "test-wiki"), firstMessage: "Hello")
-        let requestData = try JSONEncoder().encode(request)
-
-        let replyData = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            proxy.startChat(request: requestData) { data in
-                cont.resume(returning: data)
-            }
-        }
-
-        // The reply should be valid JSON with either a chatID or an error
-        let replyDict = try JSONSerialization.jsonObject(with: replyData) as? [String: Any]
-        #expect(replyDict != nil)
-        // In the test environment, preflight will fail (no claude binary),
-        // so we expect either an error or the request to time out gracefully.
-        // The key assertion: the XPC plumbing works end-to-end.
-    }
-
-    @Test func xpcChatSessionStateRoundTripsVersionedSnapshot() async throws {
-        let dir = makeTempDir()
-        let (daemon, wiki) = try await makeProfileDaemon(dir: dir, name: "ChatTest")
-        let store = try daemon.resolvePreparedStore(wikiID: wiki.id)
-        let chat = try store.createChat(kind: .edit, title: "Persisted Chat")
-        let exporter = WikiDaemonExporter(daemon: daemon)
-
-        let listener = NSXPCListener.anonymous()
-        let delegate = ChatTestListenerDelegate(exporter: exporter)
-        listener.delegate = delegate
-        listener.resume()
-        let endpoint = listener.endpoint
-        defer { listener.invalidate() }
-
-        let connection = NSXPCConnection(listenerEndpoint: endpoint)
-        let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        connection.remoteObjectInterface = daemonInterface
-        connection.resume()
-        defer { connection.invalidate() }
-
-        let proxy = connection.remoteObjectProxyWithErrorHandler { _ in } as! WikiDaemonProtocol
-
-        let stateRequest = ChatSessionStateRequest(wikiID: wiki.id, chatID: chat.id)
-        let stateRequestData = try JSONEncoder().encode(stateRequest)
-        let replyData = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            proxy.chatSessionState(request: stateRequestData) { data in
-                cont.resume(returning: data)
-            }
-        }
-
-        let decoded = try ChatSyncSnapshotEnvelope.decodeData(replyData)
-
-        #expect(decoded.projection.chatID == chat.id)
-        #expect(decoded.projection.lastIncludedSequence == .initial)
-        #expect(decoded.projection.committedCursor == .zero)
-    }
-
-    @Test func xpcChatDiagnosticSnapshotRoundTripsVersionedRedactedEnvelope() async throws {
-        let dir = makeTempDir()
-        let daemon = makeDaemon(dir: dir)
-        let exporter = WikiDaemonExporter(daemon: daemon)
-        let listener = NSXPCListener.anonymous()
-        let delegate = ChatTestListenerDelegate(exporter: exporter)
-        listener.delegate = delegate
-        listener.resume()
-        defer { listener.invalidate() }
-
-        let connection = NSXPCConnection(listenerEndpoint: listener.endpoint)
-        connection.remoteObjectInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        connection.resume()
-        defer { connection.invalidate() }
-
-        let proxy = connection.remoteObjectProxyWithErrorHandler { _ in } as! WikiDaemonProtocol
-        let request = try JSONEncoder().encode(ChatDiagnosticSnapshotRequest(chat: .init(rawValue: "chat-xpc")))
-        let replyData = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
-            proxy.chatDiagnosticSnapshot(request: request) { data in
-                continuation.resume(returning: data)
-            }
-        }
-
-        let snapshot = try JSONDecoder().decode(ChatDiagnosticSnapshotEnvelope.self, from: replyData)
-        try snapshot.validatingVersion()
-        #expect(snapshot.process.source == .daemon)
-        #expect(snapshot.events.allSatisfy { $0.payload.correlation.chat == .init(rawValue: "chat-xpc") })
-
-        let resetRequest = try JSONEncoder().encode(
-            ChatDiagnosticResetRequest(chat: .init(rawValue: "chat-xpc"))
-        )
-        let resetReply = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
-            proxy.resetChatDiagnostics(request: resetRequest) { data in
-                continuation.resume(returning: data)
-            }
-        }
-        #expect(resetReply == Data("{\"ok\":true}".utf8))
-
-        let afterResetReply = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
-            proxy.chatDiagnosticSnapshot(request: request) { data in
-                continuation.resume(returning: data)
-            }
-        }
-        let afterReset = try JSONDecoder().decode(ChatDiagnosticSnapshotEnvelope.self, from: afterResetReply)
-        #expect(afterReset.process.instanceID != snapshot.process.instanceID)
-    }
-
-    @Test func xpcChatSessionStateMissingChatReturnsEmptyData() async throws {
-        let dir = makeTempDir()
-        let daemon = makeDaemon(dir: dir)
-        let exporter = WikiDaemonExporter(daemon: daemon)
-
-        let listener = NSXPCListener.anonymous()
-        let delegate = ChatTestListenerDelegate(exporter: exporter)
-        listener.delegate = delegate
-        listener.resume()
-        let endpoint = listener.endpoint
-        defer { listener.invalidate() }
-
-        let connection = NSXPCConnection(listenerEndpoint: endpoint)
-        let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        connection.remoteObjectInterface = daemonInterface
-        connection.resume()
-        defer { connection.invalidate() }
-
-        let proxy = connection.remoteObjectProxyWithErrorHandler { _ in } as! WikiDaemonProtocol
-
-        let stateRequest = ChatSessionStateRequest(
-            wikiID: WikiID(rawValue: "missing-wiki"),
-            chatID: ChatID(rawValue: "nonexistent"))
-        let stateRequestData = try JSONEncoder().encode(stateRequest)
-        let replyData = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            proxy.chatSessionState(request: stateRequestData) { data in
-                cont.resume(returning: data)
-            }
-        }
-
-        #expect(replyData.isEmpty)
-    }
+    // MARK: - Persisted-only chat session state
 
     @Test func persistedOnlyChatSessionStateReadPerformsOneBoundedRecoveryWriteThenStabilizes() async throws {
         let dir = makeTempDir()
@@ -574,36 +408,6 @@ struct DaemonChatHostTests {
         #expect(turns.count == 1)
         #expect(turns[0].state == .failed)
         #expect(turns[0].terminalMessage == "This turn was interrupted when the daemon restarted.")
-    }
-
-    @Test func xpcStopChatRoundTrip() async throws {
-        let dir = makeTempDir()
-        let daemon = makeDaemon(dir: dir)
-        let exporter = WikiDaemonExporter(daemon: daemon)
-
-        let listener = NSXPCListener.anonymous()
-        let delegate = ChatTestListenerDelegate(exporter: exporter)
-        listener.delegate = delegate
-        listener.resume()
-        let endpoint = listener.endpoint
-        defer { listener.invalidate() }
-
-        let connection = NSXPCConnection(listenerEndpoint: endpoint)
-        let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        connection.remoteObjectInterface = daemonInterface
-        connection.resume()
-        defer { connection.invalidate() }
-
-        let proxy = connection.remoteObjectProxyWithErrorHandler { _ in } as! WikiDaemonProtocol
-
-        // Stop a non-existent chat. The daemon must not crash.
-        let request = ChatStopRequest(
-            wikiID: WikiID(rawValue: "missing-wiki"),
-            chatID: ChatID(rawValue: "nonexistent"))
-        let requestData = try JSONEncoder().encode(request)
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            proxy.stopChat(request: requestData) { cont.resume() }
-        }
     }
 
     // MARK: - RC3: Shared generation gate
@@ -813,34 +617,11 @@ struct DaemonChatHostTests {
         Issue.record("injected idle-eviction timer did not remove the cold controller")
     }
 
-    // MARK: - AC.4a: DaemonWorkloadClient chat round-trip (RC6)
+    // MARK: - Chat request DTO shapes
 
-    @Test func daemonWorkloadClientChatStartRequestShape() async throws {
-        let dir = makeTempDir()
-        let daemon = makeDaemon(dir: dir)
-        let exporter = WikiDaemonExporter(daemon: daemon)
-
-        let listener = NSXPCListener.anonymous()
-        let delegate = ChatTestListenerDelegate(exporter: exporter)
-        listener.delegate = delegate
-        listener.resume()
-        let endpoint = listener.endpoint
-        defer { listener.invalidate() }
-
-        let connection = NSXPCConnection(listenerEndpoint: endpoint)
-        let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        let sinkInterface = NSXPCInterface(with: WikiDaemonEventSink.self)
-        daemonInterface.setInterface(
-            sinkInterface,
-            for: #selector(WikiDaemonProtocol.registerEventSink(_:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        connection.remoteObjectInterface = daemonInterface
-        connection.resume()
-        defer { connection.invalidate() }
-
-        // Verify the ChatStartRequest encodes/decodes correctly
+    @Test func chatStartRequestEncodesWikiAndFirstMessage() throws {
+        // The ChatStartRequest DTO both the gRPC StartChat handler and the
+        // app's chat coordinator build.
         let request = ChatStartRequest(wikiID: WikiID(rawValue: "wiki-123"), firstMessage: "test message")
         let data = try JSONEncoder().encode(request)
         let decoded = try JSONDecoder().decode(ChatStartRequest.self, from: data)
@@ -890,49 +671,6 @@ struct DaemonChatHostTests {
         #expect(decoded.projection.transcriptOverlay.count == 1)
         #expect(decoded.projection.runMetadata.thinkingOption?.currentValue == "high")
         #expect(decoded.projection.runMetadata.runKindRaw == "queryChat")
-    }
-
-    // MARK: - Phase C4 follow-up: setChatConfigOption XPC round-trip
-
-    @Test func daemonSetChatConfigOptionRoundTrip() async throws {
-        let dir = makeTempDir()
-        let daemon = makeDaemon(dir: dir)
-        let exporter = WikiDaemonExporter(daemon: daemon)
-
-        let listener = NSXPCListener.anonymous()
-        let delegate = ChatTestListenerDelegate(exporter: exporter)
-        listener.delegate = delegate
-        listener.resume()
-        let endpoint = listener.endpoint
-        defer { listener.invalidate() }
-
-        let connection = NSXPCConnection(listenerEndpoint: endpoint)
-        let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        connection.remoteObjectInterface = daemonInterface
-        connection.resume()
-        defer { connection.invalidate() }
-
-        let proxy = connection.remoteObjectProxyWithErrorHandler { _ in } as! WikiDaemonProtocol
-
-        // setChatConfigOption on a non-existent chat → error reply, no crash.
-        let request = ChatConfigOptionRequest(
-            wikiID: WikiID(rawValue: "missing-wiki"),
-            chatID: ChatID(rawValue: "nonexistent"),
-            option: "thought_level",
-            value: "high")
-        let requestData = try JSONEncoder().encode(request)
-
-        let replyData = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            proxy.setChatConfigOption(request: requestData) { data in
-                cont.resume(returning: data)
-            }
-        }
-
-        // The reply should be valid JSON with an error (no session) — not a crash.
-        let replyDict = try #require(
-            JSONSerialization.jsonObject(with: replyData) as? [String: Any])
-        let error = try #require(replyDict["error"] as? String)
-        #expect(error.isEmpty == false)
     }
 
     @Test func wikiScopedChatRequestDTOsRoundTripWikiID() throws {
@@ -1397,35 +1135,6 @@ struct DaemonChatHostTests {
         }
         #expect(finalTitle == "My rename",
                 "the rename wins; the model title must not overwrite it")
-    }
-}
-
-// MARK: - Test helpers
-
-/// Listener delegate for chat XPC tests (mirrors TestListenerDelegate in
-/// WikiDaemonWorkloadHostTests but is needed here because the protocol now
-/// has chat methods the exporter must implement).
-private final class ChatTestListenerDelegate: NSObject, NSXPCListenerDelegate {
-    private let exporter: WikiDaemonExporter
-    var endpoint: NSXPCListenerEndpoint?
-
-    init(exporter: WikiDaemonExporter) {
-        self.exporter = exporter
-    }
-
-    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
-        let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        let sinkInterface = NSXPCInterface(with: WikiDaemonEventSink.self)
-        daemonInterface.setInterface(
-            sinkInterface,
-            for: #selector(WikiDaemonProtocol.registerEventSink(_:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        newConnection.exportedInterface = daemonInterface
-        newConnection.exportedObject = exporter
-        newConnection.resume()
-        return true
     }
 }
 #endif

@@ -248,8 +248,7 @@ final class WikiDaemon: @unchecked Sendable {
     /// connection's uploads
     /// (``dropStoreUploads(connectionID:)``); nil = unkeyed (domain socket).
     func storeOperationData(
-        wikiID: String, request: Data, sinkRegistrationID: UUID? = nil,
-        connectionID: String? = nil
+        wikiID: String, request: Data, connectionID: String? = nil
     ) async -> Data {
         let domainRequest = DaemonDomainRequest(
             requestID: "xpc-\(ULID.generate())", family: .store,
@@ -257,7 +256,6 @@ final class WikiDaemon: @unchecked Sendable {
         let domainReply = await storeCommandExecutor()
             .handleStoreOperation(
                 domainRequest, expectedWikiID: wikiID,
-                sinkRegistrationID: sinkRegistrationID,
                 connectionID: connectionID)
         do {
             return try DaemonStoreFrameSizing.encodeValidatedReply(domainReply)
@@ -307,28 +305,12 @@ final class WikiDaemon: @unchecked Sendable {
     private var creationCoordinator: DaemonWikiCreationCoordinator?
     #endif
 
-    /// The per-connection event-sink proxies the daemon pushes live workload
-    /// events to. Populated by `listener(_:shouldAcceptNewConnection:)` when
-    /// the app exports its `WikiDaemonEventSink` conformer on the connection.
-    /// Events are pushed to these via `pushQueueEvent`/`pushChatEnvelope`.
-    /// Held weakly so an invalidated connection's proxy is freed (the #878 leak fix).
-    /// macOS-only — `WikiDaemonEventSink` is an `@objc` XPC protocol.
+    /// macOS-only — the coordinator serves the daemon's macOS XPC + gRPC
+    /// hosts.
     #if os(macOS)
-    /// A strong wrapper for the per-connection event-sink proxy.
-    /// Events are pushed to these via `pushQueueEvent`/`pushChatEnvelope`.
-    /// The daemon must hold these STRONGLY because XPC proxies passed as
-    /// arguments are deallocated if not retained. To avoid leaks, they are
-    /// removed via `unregisterEventSink` when the XPC connection is invalidated.
-    private struct RegisteredEventSink {
-        let id = UUID()
-        let sink: WikiDaemonEventSink
-    }
-
-    private var eventSinks: [RegisteredEventSink] = []
-
     /// The Phase 2c store-event coordinator (``DaemonStoreEventCoordinator``):
     /// per-(epoch, wiki) delivery counters, the bounded replay ring, and the
-    /// sink handshake phases behind the store EVENT CONTRACT. Created with
+    /// cursor/wakeup machinery behind the store EVENT CONTRACT. Created with
     /// the daemon's claimed epoch in both inits; lock-guarded internally, so
     /// the daemon queue, the bus's main-actor handlers, and the store
     /// executor path all touch it directly.
@@ -1140,15 +1122,10 @@ final class WikiDaemon: @unchecked Sendable {
         heartbeatTask = nil
     }
 
-    /// Emit one heartbeat log line with current session + queue counts.
+    /// Emit one heartbeat log line with the current queue counts. (The
+    /// former `active sessions=` segment counted XPC event sinks, which no
+    /// longer exist — the workload surface is gRPC.)
     func emitHeartbeat() async {
-        let sessionCount = queue.sync {
-            #if os(macOS)
-            return eventSinks.count
-            #else
-            return 0
-            #endif
-        }
         #if canImport(WikiFSEngine)
         let activeCount: Int
         let recentCount: Int
@@ -1163,9 +1140,9 @@ final class WikiDaemon: @unchecked Sendable {
             recentCount = 0
             DebugLog.store("wikid: heartbeat queue unavailable: \(error)")
         }
-        DebugLog.store("wikid: heartbeat — active sessions=\(sessionCount), queue=\(activeCount) active / \(recentCount) recent")
+        DebugLog.store("wikid: heartbeat — queue=\(activeCount) active / \(recentCount) recent")
         #else
-        DebugLog.store("wikid: heartbeat — active sessions=\(sessionCount), queue=0 active / 0 recent")
+        DebugLog.store("wikid: heartbeat — queue=0 active / 0 recent")
         #endif
     }
 
@@ -1181,18 +1158,6 @@ final class WikiDaemon: @unchecked Sendable {
     }
 
     #if canImport(WikiFSEngine)
-    func startCreateWikiTask(name: String) async -> Task<Data?, Never> {
-        let taskID = UUID()
-        let task = Task<Data?, Never> { [weak self] in
-            guard let self else { return nil }
-            let result = await self.createWiki(name: name)
-            await self.creationTaskRegistry.remove(id: taskID)
-            return result
-        }
-        await creationTaskRegistry.insert(task, id: taskID)
-        return task
-    }
-
     func createWiki(name: String) async -> Data? {
         guard profileOwner != nil, let creationCoordinator else {
             DebugLog.store("wikid: production create requested without a profile owner")
@@ -1855,10 +1820,8 @@ final class WikiDaemon: @unchecked Sendable {
                             + "\(wikiID.rawValue): \(error)")
                     deliveredToken = Self.errorTokenSentinel
                 }
-                let proxies = self.eventSinkProxies()
-                _ = self.storeEvents.ingest(
-                    event: event, changeToken: deliveredToken,
-                    proxies: proxies)
+                self.storeEvents.ingest(
+                    event: event, changeToken: deliveredToken)
             }
             store.eventBus = bus
             storeEvents.attach(wikiID: wikiID, bus: bus, token: token)
@@ -2163,52 +2126,9 @@ final class WikiDaemon: @unchecked Sendable {
     }
     #endif
 
-    // MARK: - Event sink management (Phase 0)
-
-    /// Register an event-sink proxy for a connection. The daemon holds it strongly
-    /// to ensure the proxy's lifetime. Returns a unique ID that the caller
-    /// must use to unregister the sink when the connection is invalidated.
-    #if os(macOS)
-    @discardableResult
-    func registerEventSink(_ sink: WikiDaemonEventSink) -> UUID {
-        let registration = RegisteredEventSink(sink: sink)
-        let total = queue.sync { () -> Int in
-            eventSinks.append(registration)
-            // The coordinator buffers this sink's events until its
-            // acknowledged `sinkHandshake` completes (Phase 2c).
-            storeEvents.sinkRegistered(registration.id)
-            return eventSinks.count
-        }
-        DebugLog.store("wikid: event sink registered, total=\(total)")
-        return registration.id
-    }
-
-    /// Unregister an event-sink proxy by its registration ID. Called when
-    /// the XPC connection is invalidated.
-    func unregisterEventSink(id: UUID) {
-        let total = queue.sync { () -> Int in
-            eventSinks.removeAll { $0.id == id }
-            storeEvents.sinkUnregistered(id)
-            return eventSinks.count
-        }
-        DebugLog.store("wikid: event sink unregistered, remaining=\(total)")
-    }
-
-    /// All currently-registered event-sink proxies. Used by the workload
-    /// host's completion-polling pattern (registration readiness).
-    var registeredEventSinks: [WikiDaemonEventSink] {
-        queue.sync { eventSinks.map(\.sink) }
-    }
-
-    /// All currently-registered event-sink proxies with their registration
-    /// ids. The store-event coordinator paths decide per-id delivery
-    /// (handshake phase), so they need the id paired with the proxy.
-    func eventSinkProxies() -> [(id: UUID, sink: WikiDaemonEventSink)] {
-        queue.sync { eventSinks.map { (id: $0.id, sink: $0.sink) } }
-    }
-
     // MARK: - gRPC workload endpoint (plans/app-daemon-wire-contract.md)
 
+    #if os(macOS)
     #if canImport(WikiDaemonGRPC)
     /// Install the gRPC admission coordinator (the host owns the listener
     /// lifecycle). Written once at boot, before any client connects.
@@ -2252,68 +2172,32 @@ final class WikiDaemon: @unchecked Sendable {
 
     // MARK: - Registry events (Phase 3 slice 2)
 
-    /// Deliver one registry-event envelope to every LIVE sink: the daemon's
-    /// `wikis.json` mutations answer with a `wikid.registry-event.v1` payload
-    /// that the app's registry client answers by re-reading the file (its
-    /// read-cache refresh). Delivery rides the store-event coordinator's
-    /// live-phase gating (post-handshake sinks); changes landing before a
-    /// handshake are reconciled by the client's bootstrap read and the reload
-    /// after every lifecycle reply.
+    /// Publish one registry event to the gRPC event hub: the daemon's
+    /// `wikis.json` mutations answer with a REGISTRY-family frame that the
+    /// app's registry client answers by re-reading the file (its read-cache
+    /// refresh). Registry events are self-validating — no watermark, no
+    /// replay; changes landing before a client subscribes are reconciled by
+    /// the client's bootstrap read and the reload after every lifecycle
+    /// reply. (The former XPC sink fan-out was removed with the dead XPC
+    /// workload surface.)
     ///
-    /// MUST be called OUTSIDE any `queue.sync` block — this helper snapshots
-    /// the sink table on the queue itself, and nesting would deadlock.
+    /// MUST be called OUTSIDE any `queue.sync` block.
     private func deliverRegistryEvent(
         _ kind: DaemonRegistryEventKind, wikiID: WikiID, displayName: String?
     ) {
-        #if os(macOS)
-        let proxies = eventSinkProxies()
-        _ = storeEvents.deliverRegistryEvent(
-            DaemonRegistryEvent(
-                kind: kind, wikiID: wikiID.rawValue, displayName: displayName),
-            proxies: proxies)
-        // Same event, second transport: the gRPC hub (plans/app-daemon-wire-
-        // contract.md). Self-validating family — no watermark, no replay.
         #if canImport(WikiDaemonGRPC)
         let hub = queue.sync { grpcCoordinator?.hub }
         hub?.publish(
             kind: kind, wikiIDRawValue: wikiID.rawValue, displayName: displayName)
         #endif
-        #endif
-    }
-
-    // MARK: - Search-upgrade progress (P5.2)
-
-    /// Deliver one search-upgrade progress envelope to every LIVE sink (the
-    /// daemon-side embedding backfill's progress surface — see
-    /// ``DaemonSearchUpgradeRunner``). Delivery-only: no watermark, no
-    /// replay ring; the terminal event resolves the client's sheet state.
-    ///
-    /// MUST be called OUTSIDE any `queue.sync` block (same reason as
-    /// ``deliverRegistryEvent``).
-    func deliverSearchUpgradeEvent(_ event: DaemonSearchUpgradeEvent) {
-        #if os(macOS)
-        let proxies = eventSinkProxies()
-        _ = storeEvents.deliverSearchUpgradeEvent(event, proxies: proxies)
-        #endif
     }
 
     // MARK: - Store event contract (Phase 2c)
 
-    /// Serve the daemon-scoped `sinkHandshake` (plan 2c): one watermark per
-    /// PREPARED wiki `{wikiID, changeToken, lastSequence}` plus this
-    /// daemon's epoch, then complete the requesting sink's handshake —
-    /// replay its bounded pre-handshake ring (`sequence > lastSequence`) and
-    /// flip it live.
-    ///
-    /// `sinkRegistrationID` is the event-sink registration id of the XPC
-    /// connection that issued the handshake (threaded from the exporter);
-    /// `nil` means no sink correlation (the domain-socket path has no
-    /// reverse-push channel yet) — the watermarks are still answered, but
-    /// nothing flips and nothing replays.
-    ///
-    /// The handshake NEVER resolves a store: the token fold is a cheap
-    /// bounded read over the already-prepared stores, snapshot under the
-    /// daemon queue and executed outside it.
+    /// The gRPC store-stream handshake (`GetStoreSinkHandshake`): one
+    /// watermark per PREPARED wiki reporting the CURRENT ingested sequence
+    /// (`startCursor`), so a resuming stream replays exactly the events
+    /// stamped after the client's last observed cursor.
     func grpcSinkHandshake() throws -> DaemonSinkHandshakeReply {
         let prepared = queue.sync { openStores.sorted { $0.key.rawValue < $1.key.rawValue } }
         let watermarks = try prepared.map { wikiID, store in
@@ -2326,16 +2210,22 @@ final class WikiDaemon: @unchecked Sendable {
         return DaemonSinkHandshakeReply(daemonEpoch: daemonEpoch, perWiki: watermarks)
     }
 
-    func sinkHandshake(sinkRegistrationID: UUID?) -> DaemonSinkHandshakeReply {
+    /// Serve the daemon-scoped `sinkHandshake` (plan 2c): one watermark per
+    /// PREPARED wiki `{wikiID, changeToken, lastSequence}` plus this
+    /// daemon's epoch. The handshake NEVER resolves a store: the token fold
+    /// is a cheap bounded read over the already-prepared stores, snapshot
+    /// under the daemon queue and executed outside it. (The former XPC
+    /// sink flip/replay keyed by a registration id was removed with the
+    /// dead XPC workload surface; the gRPC store streams resume from
+    /// ``grpcSinkHandshake()`` watermarks.)
+    func sinkHandshake() -> DaemonSinkHandshakeReply {
         let prepared: [(wikiID: String, store: GRDBWikiStore)] = queue.sync {
             openStores
                 .sorted { $0.key.rawValue < $1.key.rawValue }
                 .map { ($0.key.rawValue, $0.value) }
         }
         var tokens: [String: String] = [:]
-        var preparedIDs: [String] = []
         for entry in prepared {
-            preparedIDs.append(entry.wikiID)
             do {
                 tokens[entry.wikiID] = try entry.store.changeToken().rawString
             } catch {
@@ -2345,19 +2235,11 @@ final class WikiDaemon: @unchecked Sendable {
                 tokens[entry.wikiID] = Self.errorTokenSentinel
             }
         }
-        let handshake = storeEvents.completeHandshake(
-            sinkID: sinkRegistrationID,
-            preparedWikiIDs: preparedIDs,
-            proxies: eventSinkProxies())
-        // The reply reports the PRE-FLUSH watermark (the delivery counter at
-        // handshake time): replayed ring entries carry sequence > this
-        // value, so the client's "drop sequence <= watermark" rule accepts
-        // exactly the replay and nothing else.
-        let perWiki = preparedIDs.map { wikiID in
+        let perWiki = prepared.map { entry in
             DaemonSinkHandshakeWatermark(
-                wikiID: wikiID,
-                changeToken: tokens[wikiID] ?? Self.errorTokenSentinel,
-                lastSequence: handshake[wikiID] ?? 0)
+                wikiID: entry.wikiID,
+                changeToken: tokens[entry.wikiID] ?? Self.errorTokenSentinel,
+                lastSequence: 0)
         }
         return DaemonSinkHandshakeReply(
             daemonEpoch: daemonEpoch, perWiki: perWiki)
@@ -2675,25 +2557,6 @@ final class WikiDaemon: @unchecked Sendable {
         #endif
     }
 
-    /// Submit one typed chat turn. Returns JSON `ChatSubmitReply`.
-    func submitChatTurnData(request: Data) async -> Data {
-        #if canImport(WikiFSEngine)
-        do {
-            let req = try JSONDecoder().decode(ChatSubmitRequest.self, from: request)
-            try await prepareWiki(req.wikiID)
-            let host = try await ensureChatHost(wikiID: req.wikiID)
-            let chatID = try await host.submitTurn(req)
-            let reply = ChatSubmitReply(chatID: chatID, error: nil)
-            return (DebugLog.trying("JSONEncoder.encode", operation: { try JSONEncoder().encode(reply) })) ?? Data()
-        } catch {
-            let reply = ChatSubmitReply(chatID: nil, error: error.localizedDescription)
-            return (DebugLog.trying("JSONEncoder.encode", operation: { try JSONEncoder().encode(reply) })) ?? Data()
-        }
-        #else
-        return Data()
-        #endif
-    }
-
     /// Continue a chat. Returns JSON `ChatErrorReply`.
     func continueChatData(request: Data) async -> Data {
         #if canImport(WikiFSEngine)
@@ -2731,76 +2594,9 @@ final class WikiDaemon: @unchecked Sendable {
         #endif
     }
 
-    /// Stop a chat in its explicitly named wiki.
-    func stopChatData(request: Data) async {
-        #if canImport(WikiFSEngine)
-        guard let req = DebugLog.trying("decode ChatStopRequest", operation: {
-            try JSONDecoder().decode(ChatStopRequest.self, from: request)
-        }) else { return }
-        if let host = await DebugLog.trying("ensureChatHost", operation: {
-            try await ensureChatHost(wikiID: req.wikiID)
-        }) {
-            await host.stopChat(chatID: req.chatID)
-        }
-        #endif
-    }
-
-    /// Get the authoritative chat sync snapshot. Returns JSON
-    /// `ChatSyncSnapshotEnvelope` data.
-    func chatSessionStateData(request: Data) async -> Data {
-        #if canImport(WikiFSEngine)
-        do {
-            let req = try JSONDecoder().decode(ChatSessionStateRequest.self, from: request)
-            let host = try await ensureChatHost(wikiID: req.wikiID)
-            let state = try await host.chatSessionState(chatID: req.chatID)
-            return (DebugLog.trying("encode chat sync snapshot envelope", operation: {
-                try ChatSyncSnapshotEnvelope(snapshot: state).encodedData()
-            })) ?? Data()
-        } catch {
-            DebugLog.agent("WikiDaemon.chatSessionStateData failed: \(error)")
-            return Data()
-        }
-        #else
-        return Data()
-        #endif
-    }
-
-    /// Validates the version at the daemon's XPC boundary before handing out a
-    /// redacted, process-local trace. Invalid requests still receive a typed
-    /// version-failure snapshot rather than an ambiguous empty `Data` reply.
-    func chatDiagnosticSnapshotData(request: Data) async -> Data {
-        do {
-            let decoded = try JSONDecoder().decode(ChatDiagnosticSnapshotRequest.self, from: request)
-            try decoded.validatingVersion()
-            let chat = decoded.chat
-            await daemonChatDiagnostics.record(
-                stage: .syncAcceptance,
-                outcome: .accepted,
-                correlation: .init(chat: chat),
-                detail: "diagnostic-snapshot-request"
-            )
-            let snapshot = await daemonChatDiagnostics.snapshot(chat: chat)
-            // The caller may successfully copy this artifact but fail before
-            // the reset acknowledgement returns. Retire the key now while the
-            // ring remains available for that retry.
-            await daemonChatDiagnostics.rotateFingerprintKeyPreservingRecords()
-            return try JSONEncoder().encode(snapshot)
-        } catch {
-            DebugLog.agent("WikiDaemon.chatDiagnosticSnapshotData rejected request: \(error)")
-            let snapshot = await daemonChatDiagnostics.versionFailureSnapshot()
-            do {
-                return try JSONEncoder().encode(snapshot)
-            } catch {
-                DebugLog.agent("WikiDaemon.chatDiagnosticSnapshotData failed to encode version failure: \(error)")
-                return Data()
-            }
-        }
-    }
-
     /// The typed diagnostics export the gRPC GetChatDiagnostics handler
-    /// serves: the same record → snapshot → fingerprint-rotation sequence the
-    /// XPC boundary runs, plus the fresh export binding the reset
-    /// acknowledgement must echo.
+    /// serves: the record → snapshot → fingerprint-rotation sequence, plus
+    /// the fresh export binding the reset acknowledgement must echo.
     func chatDiagnosticExport(chat: ChatDiagnosticCorrelation.Value?) async
         -> (snapshot: ChatDiagnosticSnapshotEnvelope, processIdentity: String, exportReference: String) {
         await daemonChatDiagnostics.record(
@@ -2829,32 +2625,6 @@ final class WikiDaemon: @unchecked Sendable {
             exportReference: exportReference)
     }
 
-    func resetChatDiagnosticsData(request: Data) async -> Data {
-        do {
-            let decoded = try JSONDecoder().decode(ChatDiagnosticResetRequest.self, from: request)
-            try decoded.validatingVersion()
-            await daemonChatDiagnostics.resetAfterSuccessfulExport()
-            return Data("{\"ok\":true}".utf8)
-        } catch {
-            DebugLog.agent("WikiDaemon.resetChatDiagnosticsData rejected request: \(error)")
-            return Data()
-        }
-    }
-
-    /// Resolve a chat permission.
-    func resolveChatPermissionData(request: Data) async {
-        #if canImport(WikiFSEngine)
-        if let req = DebugLog.trying("JSONDecoder.decode", operation: {
-            try JSONDecoder().decode(ChatPermissionResolveRequest.self, from: request)
-        }), let host = await DebugLog.trying("ensureChatHost", operation: {
-            try await ensureChatHost(wikiID: req.wikiID)
-        }) {
-            await host.resolvePermission(
-                chatID: req.chatID, optionId: req.optionId, approve: req.approve)
-        }
-        #endif
-    }
-
     /// Set a chat config option. Returns JSON `ChatErrorReply`.
     func setChatConfigOptionData(request: Data) async -> Data {
         #if canImport(WikiFSEngine)
@@ -2873,96 +2643,46 @@ final class WikiDaemon: @unchecked Sendable {
         return Data()
         #endif
     }
-    #else
-    /// On Linux (no WikiFSEngine), returns an empty JSON snapshot.
-    func queueSnapshotData() async -> Data {
-        Data()
-    }
     #endif
 
     // MARK: - Event forwarding
 
     #if os(macOS)
-    /// Encode a `QueueEvent` as a `QueueEventEnvelope`, JSON-encode it to
-    /// `Data`, and call `deliverEvent` on all registered event sinks. This is
-    /// the sole path by which engine events reach the app over XPC.
+    /// Convert a `QueueEvent` to its envelope and publish it to the gRPC
+    /// event hub (the QUEUE family on `SubscribeEvents` — the app's queue
+    /// stream; see plans/app-daemon-wire-contract.md).
     func pushQueueEvent(_ event: QueueEvent) {
         #if canImport(WikiFSEngine)
         guard let envelope = QueueEventEnvelope(from: event) else {
             DebugLog.store("wikid: pushQueueEvent — failed to create envelope")
             return
         }
-        let data: Data
-        do {
-            data = try JSONEncoder().encode(envelope)
-        } catch {
-            DebugLog.store("wikid: pushQueueEvent — JSON encode failed for kind=\(envelope.kind.rawValue): \(error)")
-            return
-        }
-        let sinks = queue.sync {
-            eventSinks.map(\.sink)
-        }
-        // Same event, second transport: the gRPC hub (plans/app-daemon-wire-
-        // contract.md). Publishes regardless of XPC sink presence — a gRPC
-        // subscriber (the app's queue stream) must not depend on whether an
-        // XPC sink happened to register.
         #if canImport(WikiDaemonGRPC)
         let hub = queue.sync { grpcCoordinator?.hub }
         if let protoEvent = AppDaemonQueueEvent(envelope: envelope) {
             hub?.publish(queueEvent: protoEvent)
+        } else {
+            DebugLog.store("wikid: pushQueueEvent kind=\(envelope.kind.rawValue) — not convertible to the gRPC event (drop)")
         }
         #endif
-        // The empty-sinks case is the diagnostic that matters (the #871 symptom:
-        // events produced with nowhere to go) — keep it unconditional. The
-        // normal success path is high-frequency (one log per event) so it goes
-        // through `DebugLog.verbose`, which only emits when the verbose flag is
-        // on (#872).
-        if sinks.isEmpty {
-            DebugLog.store("wikid: pushQueueEvent kind=\(envelope.kind.rawValue) — no sinks registered (drop)")
-        } else {
-            DebugLog.verbose("wikid: pushQueueEvent kind=\(envelope.kind.rawValue) sinks=\(sinks.count)")
-        }
-        for sink in sinks {
-            sink.deliverEvent(data)
-        }
         #endif
     }
 
-    /// Encode a chat `QueueEventEnvelope` to `Data` and call `deliverEvent`
-    /// on all registered event sinks. The sole path by which chat events
-    /// reach the app over XPC.
+    /// Publish a chat `QueueEventEnvelope` to the gRPC event hub (the CHAT
+    /// family). Only the versioned `chatSyncUpdate` kind is servable; legacy
+    /// kinds are dropped after logging (see ``makeChatProtoEvent``).
     func pushChatEnvelope(_ envelope: QueueEventEnvelope) {
-        let data: Data
-        do {
-            data = try JSONEncoder().encode(envelope)
-        } catch {
-            DebugLog.store("wikid: pushChatEnvelope — JSON encode failed for kind=\(envelope.kind.rawValue): \(error)")
-            return
-        }
-        let sinks = queue.sync {
-            eventSinks.map(\.sink)
-        }
-        // Same event, second transport: the gRPC hub. Only the versioned
-        // `chatSyncUpdate` kind is servable; legacy kinds are dropped after
-        // logging (see ``makeChatProtoEvent``).
         #if canImport(WikiDaemonGRPC)
         let hub = queue.sync { grpcCoordinator?.hub }
         if let protoEvent = AppDaemonChatEvent(envelope: envelope) {
             hub?.publish(chatEvent: protoEvent)
+        } else {
+            // `chatID` is included because chat envelopes are per-conversation
+            // and correlating a drop to its chat is the whole point of this
+            // diagnostic.
+            DebugLog.store("wikid: pushChatEnvelope kind=\(envelope.kind.rawValue) chatID=\(envelope.chatID?.rawValue ?? "nil") — not convertible to the gRPC event (drop)")
         }
         #endif
-        // Same split as `pushQueueEvent`: empty-sinks drop is unconditional
-        // (signal-worthy — chat events lost), success is verbose-only (#872).
-        // `chatID` is included because chat envelopes are per-conversation and
-        // correlating a drop to its chat is the whole point of this diagnostic.
-        if sinks.isEmpty {
-            DebugLog.store("wikid: pushChatEnvelope kind=\(envelope.kind.rawValue) chatID=\(envelope.chatID?.rawValue ?? "nil") — no sinks registered (drop)")
-        } else {
-            DebugLog.verbose("wikid: pushChatEnvelope kind=\(envelope.kind.rawValue) chatID=\(envelope.chatID?.rawValue ?? "nil") sinks=\(sinks.count)")
-        }
-        for sink in sinks {
-            sink.deliverEvent(data)
-        }
     }
     #endif
 }
