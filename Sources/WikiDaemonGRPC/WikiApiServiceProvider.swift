@@ -1131,13 +1131,13 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         let opened: (
             stream: WikiApiJobEventHub.WatchStream,
             replay: [WikiApiJobEventHub.Event],
-            ticks: AsyncStream<Void>, epoch: UInt64
+            ticks: AsyncStream<Void>, epoch: UInt64, startSequence: UInt64
         )
         do {
             // Registration keyed by a unique per-stream id scoped to THIS
             // caller — never the session context's credentialHex, which is a
             // constant for every proxy-admitted call. Opened atomically with
-            // the replay snapshot, so no event falls between replay and
+            // the replay snapshot, so no event can fall between replay and
             // live. The typed failures (bad epoch, beyond retention) convert
             // to the contract's rich status HERE, outside the streaming
             // body, where error mapping would otherwise lose the detail.
@@ -1149,11 +1149,13 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         }
         let stream = opened.stream
         let streamEpoch = opened.epoch
-        // The reader loop below is the ONLY writer, and it runs sequentially
-        // inside this one RPC — the box keeps that explicit for Sendable.
+        // Seed the reader cursor from the position openStream captured AT
+        // REGISTRATION — never from a second hub read, which could land
+        // after an event that arrived in between and drop it (the gap-free
+        // violation). The reader loop below is the ONLY writer afterwards,
+        // and it runs sequentially inside this one RPC.
         // swiftlint:disable:next nonisolated_unsafe
-        nonisolated(unsafe) var nextSequence = resume?.sequence
-            ?? hub.position(wikiID: message.wikiID.value).sequence
+        nonisolated(unsafe) var nextSequence = opened.startSequence
         return GRPCCore.StreamingServerResponse(metadata: [:]) { writer in
             defer { hub.unregister(stream) }
             do {
@@ -1214,8 +1216,9 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         }
     }
 
-    /// The opaque review token from its ledger hex form.
-    static func revisionBytes(_ hex: String) -> Data {
+    /// The opaque review token from its ledger hex form (the same bytes
+    /// `ListJobConflicts` serves as `Conflict.revision`).
+    public static func revisionBytes(_ hex: String) -> Data {
         var bytes: [UInt8] = []
         var index = hex.startIndex
         while index < hex.endIndex,

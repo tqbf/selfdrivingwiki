@@ -516,9 +516,10 @@ extension WikiApiServiceProvider {
     }
 
     /// The actions that can still change a job (contract § Permitted
-    /// actions). `FAILED` keeps `RETRY` while the queue's retry seam
-    /// accepts it; `AWAITING_INPUT` and `NEEDS_REVIEW` arrive with the
-    /// publication slice, whose operations this build does not serve yet.
+    /// actions). `FAILED` keeps `RETRY` (RetryJob creates a new job from it),
+    /// `AWAITING_INPUT` carries `RESOLVE_CONFLICT` + `CANCEL` (both conflict
+    /// operations and the one-transaction cancel are served), and
+    /// `NEEDS_REVIEW` keeps `CANCEL`.
     public static func permittedActions(for state: WikiAPIJobState) -> [WikiAPIJobAction] {
         switch state {
         case .queued, .running, .needsReview: return [.cancel]

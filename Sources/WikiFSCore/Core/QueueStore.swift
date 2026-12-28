@@ -2004,6 +2004,59 @@ public final class QueueStore: @unchecked Sendable {
         }
     }
 
+    /// Cancel a job that sits in `AWAITING_INPUT` (contract § Cancellation:
+    /// a cancel from `AWAITING_INPUT` discards the proposals): the
+    /// `CANCELLED` transition AND the superseding of the unresolved
+    /// proposals commit in ONE transaction, so the ledger never shows a
+    /// cancelled job that still carries blocking conflicts. Throws when the
+    /// transition is illegal (the job is not awaiting input). Appends the
+    /// change-log row in the same write and dispatches the post-commit
+    /// notification.
+    @discardableResult
+    public func cancelJobAwaitingInput(_ id: JobID) throws -> JobRecord {
+        var change: JobChangeNotification?
+        let record: JobRecord? = try Self.wrap {
+            let queue = try self.queue()
+            let result = try queue.write({ (db: Database) -> JobRecord? in
+                guard let row = try Row.fetchOne(
+                    db, sql: "SELECT state FROM jobs WHERE id = ?;",
+                    arguments: [id.rawValue]) else {
+                    return nil
+                }
+                let current = JobState(rawValue: row["state"] as String) ?? .queued
+                guard current.canTransition(to: .cancelled) else {
+                    throw QueueStoreError.sqlite(
+                        code: -1,
+                        message: "Invalid job state transition: \(current.rawValue) → CANCELLED")
+                }
+                guard let notification = try Self.applyJobTransition(
+                    db, jobID: id, to: .cancelled, at: Self.nowMillis()) else {
+                    return nil
+                }
+                change = notification
+                try db.execute(
+                    sql: """
+                    UPDATE job_conflicts SET status = ?, updated_at = ?
+                    WHERE job_id = ? AND status = ?;
+                    """,
+                    arguments: [
+                        JobConflictRecord.Status.superseded.rawValue, Self.nowMillis(),
+                        id.rawValue, JobConflictRecord.Status.unresolved.rawValue,
+                    ])
+                let updated = try Row.fetchOne(
+                    db, sql: "SELECT \(Self.jobSelectColumns) FROM jobs WHERE id = ?;",
+                    arguments: [id.rawValue])
+                return try updated.map { try Self.readJob(from: $0) }
+            })
+            return result
+        }
+        notifyJobChange(change)
+        guard let record else {
+            throw QueueStoreError.sqlite(code: -1, message: "job \(id.rawValue) vanished during its cancel write")
+        }
+        return record
+    }
+
     private static func readJobConflict(from row: Row) -> JobConflictRecord {
         JobConflictRecord(
             jobID: JobID(rawValue: row["job_id"] as String? ?? ""),

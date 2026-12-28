@@ -151,7 +151,11 @@ import WikiDaemonGRPCContract
     /// Validate a resume cursor and open a stream ATOMICALLY with the replay
     /// snapshot: under one lock, the cursor is checked, the replay events
     /// are read, and the registration lands — so no event can fall between
-    /// the replay and the live tail.
+    /// the replay and the live tail. The returned `startSequence` is the
+    /// position captured AT REGISTRATION: the stream's reader must seed its
+    /// cursor from it, never from a second position read (which could land
+    /// after an event that arrived in between and drop it — a gap-free
+    /// violation).
     ///
     /// An absent cursor starts at the end of the log (no replay). A cursor
     /// whose epoch differs (log dropped or rewritten — restart, or a
@@ -159,43 +163,79 @@ import WikiDaemonGRPCContract
     /// retained window (client too far behind) fails `REASON_RESYNC_REQUIRED`:
     /// the contract's typed irrecoverable-gap answer, and the client repeats
     /// the ListJobs → subscribe sequence.
+    ///
+    /// `postRegistrationHook` is a TEST SEAM: invoked after the registration
+    /// lands and the lock is released, before the provider's next statement.
+    /// A test that publishes an event through it reproduces the exact
+    /// interleaving the gap-free guarantee forbids losing — an append inside
+    /// the provider's post-open window, before any event is consumed. Set
+    /// during test setup, before any stream opens; read under the hub lock.
+    private var postRegistrationHookStorage: (@Sendable () -> Void)?
+
+    /// Set the test seam (see the property docs above).
+    public func setPostRegistrationHook(_ hook: (@Sendable () -> Void)?) {
+        lock.withLock { postRegistrationHookStorage = hook }
+    }
+
+    private func takePostRegistrationHook() -> (@Sendable () -> Void)? {
+        lock.withLock { postRegistrationHookStorage }
+    }
+
     public func openStream(
         callerLogin: String, wikiID: String, resumeCursor: Position?
-    ) throws -> (stream: WatchStream, replay: [Event], ticks: AsyncStream<Void>, epoch: UInt64) {
+    ) throws -> (
+        stream: WatchStream, replay: [Event], ticks: AsyncStream<Void>,
+        epoch: UInt64, startSequence: UInt64
+    ) {
         let (tickStream, tickContinuation) = AsyncStream<Void>.makeStream(
             bufferingPolicy: .bufferingNewest(1))
+        // The returned `startSequence` is the position captured AT
+        // REGISTRATION (an absent cursor starts at the log's end). The
+        // provider must seed its reader cursor from THIS value, never from a
+        // second position read: a second read can land after an event that
+        // arrived in between (even inside the post-registration hook below)
+        // and drop it — a gap-free violation.
         lock.lock()
-        defer { lock.unlock() }
-        let log = logs[wikiID] ?? WikiLog()
-        let end = log.nextSequence - 1
-        var replay: [Event] = []
-        if let resume = resumeCursor {
-            guard resume.epoch == epoch else {
-                tickContinuation.finish()
-                throw WikiApiFailure(
-                    code: .failedPrecondition, reason: .resyncRequired,
-                    message: "The job event log changed epoch; resync from ListJobs")
+        do {
+            let log = logs[wikiID] ?? WikiLog()
+            let end = log.nextSequence - 1
+            let start = resumeCursor?.sequence ?? end
+            var replay: [Event] = []
+            if let resume = resumeCursor {
+                guard resume.epoch == epoch else {
+                    throw WikiApiFailure(
+                        code: .failedPrecondition, reason: .resyncRequired,
+                        message: "The job event log changed epoch; resync from ListJobs")
+                }
+                guard resume.sequence >= (log.events.first?.sequence ?? end + 1) else {
+                    throw WikiApiFailure(
+                        code: .failedPrecondition, reason: .resyncRequired,
+                        message: "The resume cursor is older than the retained job event window")
+                }
+                guard resume.sequence <= end else {
+                    throw WikiApiFailure(
+                        code: .failedPrecondition, reason: .resyncRequired,
+                        message: "The resume cursor is ahead of this server's job event log")
+                }
+                replay = log.events.filter { $0.sequence > resume.sequence }
             }
-            guard resume.sequence >= (log.events.first?.sequence ?? end + 1) else {
-                tickContinuation.finish()
-                throw WikiApiFailure(
-                    code: .failedPrecondition, reason: .resyncRequired,
-                    message: "The resume cursor is older than the retained job event window")
-            }
-            guard resume.sequence <= end else {
-                tickContinuation.finish()
-                throw WikiApiFailure(
-                    code: .failedPrecondition, reason: .resyncRequired,
-                    message: "The resume cursor is ahead of this server's job event log")
-            }
-            replay = log.events.filter { $0.sequence > resume.sequence }
-        } else {
-            replay = []
+            let stream = WatchStream(
+                callerLogin: callerLogin, wikiID: wikiID, ticks: tickContinuation)
+            streams[wikiID, default: [:]][stream.id] = stream
+            let hook = postRegistrationHookStorage
+            lock.unlock()
+            // The provider's post-open window: an append here (the test hook)
+            // lands after the snapshot but before the provider seeds its
+            // cursor — the interleaving startSequence exists to survive.
+            hook?()
+            return (stream, replay, tickStream, epoch, start)
+        } catch {
+            // Every failure above refuses admission: the tick channel has no
+            // reader, so close it before propagating the typed failure.
+            tickContinuation.finish()
+            lock.unlock()
+            throw error
         }
-        let stream = WatchStream(
-            callerLogin: callerLogin, wikiID: wikiID, ticks: tickContinuation)
-        streams[wikiID, default: [:]][stream.id] = stream
-        return (stream, replay, tickStream, epoch)
     }
 
     /// Every retained event after `after` in one wiki's log, with the

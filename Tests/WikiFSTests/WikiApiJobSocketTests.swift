@@ -1327,5 +1327,134 @@ struct WikiApiJobSocketTests {
             _ = try Self.requireDetail(error, code: .invalidArgument, reason: .invalidRequest)
         }
     }
+
+    // MARK: - Review fixes: post-open window, concurrent resolve, retry intent
+
+    @Test("An event published inside the provider's post-open window reaches a no-cursor subscriber")
+    func eventInPostOpenWindowIsDelivered() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-watch-window")
+
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000023",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = JobID(rawValue: submitted.job.jobID.value)
+
+        // Publish INSIDE the provider's post-open window: the hook fires
+        // after the stream registered but before the reader seeded its
+        // cursor — the exact interleaving a second position read would drop
+        // (the gap-free violation the review called out).
+        harness.jobEventHub.setPostRegistrationHook { [hub = harness.jobEventHub] in
+            hub.append(
+                wikiID: WikiApiJobSocketTests.fixtureWikiID,
+                jobID: jobID.rawValue, revision: 42)
+        }
+        defer { harness.jobEventHub.setPostRegistrationHook(nil) }
+
+        let events = try await client.watchEvents(
+            resumeCursor: nil, count: 1, bearer: bearer)
+        #expect(events.first?.jobID.value == jobID.rawValue)
+        #expect(events.first?.revision == 42)
+    }
+
+    @Test("Two concurrent resolutions of one conflict: one commits, one is refused")
+    func concurrentResolutionsSerializeThroughDecisionGate() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-resolve-race")
+
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000033",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = submitted.job.jobID.value
+        let pageID = PageID(rawValue: ULID.generate())
+        let conflict = try Self.driveToAwaitingInput(
+            harness, jobID: jobID, pageID: pageID)
+        // The wire token: the ledger token's hex decoded to bytes, exactly
+        // what ListJobConflicts serves.
+        let revision = WikiApiServiceProvider.revisionBytes(conflict.revision)
+
+        // Two DIFFERENT arms under the SAME revision, racing: the decision
+        // gate serializes them, so exactly one commits; the loser finds the
+        // winner's receipt with a different choice digest and is refused
+        // (REASON_INVALID_REQUEST) without committing anything.
+        let outcomes = await withTaskGroup(of: String.self) { group -> [String] in
+            group.addTask {
+                do {
+                    _ = try await client.resolveJobConflict(
+                        jobID: jobID, pageID: pageID.rawValue, revision: revision,
+                        keepCurrent: true, bearer: bearer)
+                    return "committed"
+                } catch {
+                    return "refused(\(error))"
+                }
+            }
+            group.addTask {
+                do {
+                    _ = try await client.resolveJobConflict(
+                        jobID: jobID, pageID: pageID.rawValue, revision: revision,
+                        keepCurrent: false, bearer: bearer)
+                    return "committed"
+                } catch {
+                    return "refused(\(error))"
+                }
+            }
+            var collected: [String] = []
+            for await outcome in group { collected.append(outcome) }
+            return collected
+        }
+        #expect(outcomes.filter { $0 == "committed" }.count == 1,
+                "outcomes: \(outcomes)")
+        #expect(outcomes.filter { $0.hasPrefix("refused") }.count == 1,
+                "outcomes: \(outcomes)")
+
+        // Exactly ONE receipt, the conflict resolved once, and the job
+        // settled past AWAITING_INPUT.
+        let receipts = try harness.queueStore.resolutionReceipts(
+            jobID: JobID(rawValue: jobID))
+        #expect(receipts.count == 1)
+        #expect(try harness.queueStore.unresolvedJobConflict(
+            jobID: JobID(rawValue: jobID), targetPageID: pageID) == nil)
+        let job = try await client.getJob(jobID, bearer: bearer)
+        #expect(job.job.state == .succeeded)
+    }
+
+    @Test("RetryJob preserves a convert intent and replays idempotently")
+    func retryConvertIntentJob() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-retry-convert")
+
+        // submitInline is a CONVERT submission; drive it to FAILED and
+        // retry. The retry receipt's digest derives from the ORIGINAL
+        // job's recorded intent (convert), not a hardcoded ingest.
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000034",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = submitted.job.jobID.value
+        #expect(submitted.job.state == .queued)
+        let item = try #require(try harness.queueStore.item(forJobID: JobID(rawValue: jobID)))
+        try harness.queueStore.markRunning(
+            id: item.id, providerID: ProviderID(rawValue: "fixture-engine"))
+        try harness.queueStore.markFailed(id: item.id, error: "engine failure")
+
+        let retried = try await client.retryJob(
+            jobID, submissionID: "01JSUBMISSION00000000000035", bearer: bearer)
+        #expect(retried.job.jobID.value != jobID)
+        #expect(retried.job.retryOf.originalJobID.value == jobID)
+        let retryJob = try #require(
+            try harness.queueStore.job(for: JobID(rawValue: retried.job.jobID.value)))
+        #expect(retryJob.intent == .convert)
+        let replay = try await client.retryJob(
+            jobID, submissionID: "01JSUBMISSION00000000000035", bearer: bearer)
+        #expect(replay.job.jobID.value == retried.job.jobID.value)
+    }
 }
 #endif

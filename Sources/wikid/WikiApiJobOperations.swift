@@ -460,14 +460,13 @@ public enum WikiApiJobOperations {
             // Contract § Cancellation: a cancel from AWAITING_INPUT discards
             // the proposals. The item behind an awaiting job is typically
             // `failed` (the conflict hook), so the queue cancel seam cannot
-            // transition it — the JOB-side write carries the transition
-            // (AWAITING_INPUT → CANCELLED is legal) and supersedes the
-            // unresolved conflicts, after which nothing further publishes
-            // for this job. The staged workspace itself is left to the
-            // daemon's stale-workspace reap.
+            // transition it — the ledger's ONE-TRANSACTION write carries the
+            // CANCELLED transition and the superseding of the unresolved
+            // proposals together, after which nothing further publishes for
+            // this job. The staged workspace itself is left to the daemon's
+            // stale-workspace reap.
             let jobID = JobID(rawValue: job.id)
-            _ = try queueStore.setJobState(jobID, to: .cancelled)
-            _ = try queueStore.supersedeJobConflicts(jobID: jobID)
+            _ = try queueStore.cancelJobAwaitingInput(jobID)
             return try reRead(jobID, queueStore: queueStore)
         case .cancelling, .needsReview:
             // Nothing the engine can transition; the current state is the
@@ -489,12 +488,19 @@ public enum WikiApiJobOperations {
     ) async throws -> WikiApiServiceProvider.JobRecord {
         // Idempotent by caller, wiki, and THIS retry's submission id: a
         // replay that matches a recorded receipt returns that job before
-        // eligibility is checked (contract § Retry).
+        // eligibility is checked (contract § Retry). The recorded-command
+        // digest names the intent of the ORIGINAL job's command, so a
+        // retried convert-intent job hashes differently from an ingested one.
         let retrySubmission = SubmissionID(rawValue: command.submissionID)
         let retryCaller = CallerID(rawValue: command.caller.login)
         let retryWiki = WikiID(rawValue: command.wikiID)
+        let original = try resolveJob(
+            .init(caller: command.caller, wikiID: command.wikiID, jobID: command.jobID),
+            queueStore: queueStore)
         let digest = try Self.submissionCommandDigest(
-            kind: "retry", intent: .ingest,
+            kind: "retry",
+            intent: original.intent == JobIntent.convert.rawValue
+                ? .convert : .ingest,
             input: .source(
                 sourceID: command.jobID, contentVersionID: command.submissionID))
         if let receipt = try queueStore.submissionReceipt(
@@ -506,11 +512,8 @@ public enum WikiApiJobOperations {
                 try requireJob(receipt.jobID, queueStore: queueStore), receipt: receipt)
         }
 
-        let job = try resolveJob(
-            .init(caller: command.caller, wikiID: command.wikiID, jobID: command.jobID),
-            queueStore: queueStore)
-        guard let state = JobState(rawValue: job.state) else {
-            throw Self.notPermitted(job)
+        guard let state = JobState(rawValue: original.state) else {
+            throw Self.notPermitted(original)
         }
         // The contract's Retry section: only FAILED with RETRY permitted is
         // retriable. The queue's own retryItem seam also accepts cancelled
@@ -519,9 +522,9 @@ public enum WikiApiJobOperations {
         // cancelled job is refused with the same typed failure as every
         // other refused state.
         guard state == .failed else {
-            throw Self.notPermitted(job)
+            throw Self.notPermitted(original)
         }
-        let originalJobID = JobID(rawValue: job.id)
+        let originalJobID = JobID(rawValue: original.id)
         guard let item = try queueStore.item(forJobID: originalJobID) else {
             throw WikiApiFailure(
                 code: .internalError, reason: .unavailable,
@@ -896,11 +899,20 @@ public enum WikiApiJobOperations {
     ) async throws -> String {
         switch command.resolution {
         case .keepCurrent:
-            // The user's text stays. When the page does not exist on main
-            // (current absent) nothing publishes for this target; today's
-            // conflict path only raises conflicts for pages that DO exist on
-            // main, so the recorded current text is always present here.
-            return conflict.currentText ?? ""
+            // The user's text stays: the recorded current text is the body
+            // the resolution writes. A conflict whose current text is absent
+            // (the page does not exist on main) is never produced by
+            // today's conflict path — mergeWorkspace only raises page
+            // conflicts for pages that DO exist on main — so this arm is
+            // unreachable with a nil current text today. If it is ever
+            // reached, refuse loudly: publishing an empty page would be a
+            // silent data loss.
+            guard let current = conflict.currentText else {
+                throw WikiApiFailure(
+                    code: .internalError, reason: .unavailable,
+                    message: "The conflict has no current text to keep; resolution refused")
+            }
+            return current
         case .acceptProposed:
             return conflict.proposedText
         case .mergedBody(let inline):
