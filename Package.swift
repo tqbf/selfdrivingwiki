@@ -543,6 +543,11 @@ let package = Package(
                         condition: .when(platforms: [.macOS])),
                 .target(name: "WikiDaemonGRPCContract",
                         condition: .when(platforms: [.macOS])),
+                // The wiki.api.v1 application protocol's messages: the
+                // adopted reads decode the generated replies the
+                // WikiApiSessionClient returns (D4). macOS-only edge.
+                .target(name: "WikiAPIContract",
+                        condition: .when(platforms: [.macOS])),
                 // WikiFSEngine is needed for DaemonWorkloadClient (Phase 0 daemon
                 // workloads) which decodes QueueSnapshot from XPC JSON. macOS-only
                 // because WikiFSEngine pulls in the ACP product.

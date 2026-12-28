@@ -3,6 +3,7 @@ import Foundation
 import WikiDaemonContract
 import WikiDaemonGRPC
 import WikiDaemonGRPCContract
+import WikiAPIContract
 import WikiFSCore
 import WikiFSEngine
 
@@ -88,12 +89,17 @@ public final class DaemonGRPCSession: @unchecked Sendable {
         }
     }
 
-    /// The wiki registry, MRU-ordered — typed domain values.
+    /// The wiki registry, MRU-ordered — typed domain values. Adopted read
+    /// (D4): the listing serves through `wiki.api.v1` `ListWikis`, which
+    /// carries the same registry data the app–daemon copy served (MRU
+    /// order included, the daemon serves it); the registry mutations stay
+    /// on their own invoker sessions, so mutation-then-read consistency
+    /// is unchanged (each read opens the registry fresh).
     public func listWikis() async throws -> [WikiDescriptor] {
         guard let client else {
             throw StartFailure.bootstrapFailed(nil)
         }
-        let reply = try await client.listWikis()
+        let reply = try await WikiApiSessionClient(session: client).listWikis()
         return try reply.wikis.map(GRPCRegistryWireMapping.descriptor)
     }
 
@@ -325,8 +331,29 @@ public struct GRPCQueueCommandClient: Sendable {
 
 /// The client-side wire↔domain registry mapping. Mirrors the daemon-side
 /// mapping in `GRPCRegistryMapping` (wikid) — same fields, both directions
-/// covered by the interop fixtures.
+/// covered by the interop fixtures. The `wiki.api.v1` arm decodes the
+/// adopted `ListWikis` reply, which carries the same fields the app–daemon
+/// descriptor carries (timestamps and home page since the D8 additions).
 enum GRPCRegistryWireMapping {
+    static func descriptor(_ value: WikiAPIWiki) throws -> WikiDescriptor {
+        let rawID = value.wikiID.value
+        guard !rawID.isEmpty else {
+            throw AppDaemonFailure(
+                code: .invalidRequest, message: "WikiDescriptor has no usable id")
+        }
+        guard value.hasCreatedAt, value.hasLastUsedAt else {
+            throw AppDaemonFailure(
+                code: .invalidRequest, message: "WikiDescriptor is missing timestamps")
+        }
+        return WikiDescriptor(
+            id: WikiID(rawValue: rawID),
+            displayName: value.displayName,
+            createdAt: value.createdAt.date,
+            lastUsedAt: value.lastUsedAt.date,
+            homePageID: value.hasHomePageID
+                ? PageID(rawValue: value.homePageID.value)
+                : nil)
+    }
     static func descriptor(_ value: AppDaemonWikiDescriptor) throws -> WikiDescriptor {
         let rawID = value.id.value
         guard !rawID.isEmpty else {

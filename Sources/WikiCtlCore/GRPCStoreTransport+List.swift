@@ -3,6 +3,8 @@ import Foundation
 import WikiDaemonContract
 import WikiDaemonGRPC
 import WikiDaemonGRPCContract
+import WikiAPIContract
+import WikiFSTypes
 
 extension GRPCStoreTransport {
     private static var listReplyFailure: AppDaemonFailure {
@@ -79,20 +81,25 @@ extension GRPCStoreTransport {
             return try encode(DaemonListChatsReply(chats: r.chats.map(listChatSummary), cursor: cursor(r.nextPageToken)))
         case .listPages:
             let input = try decode(DaemonListPagesRequest.self)
-            let reply = try await session.listPages(.with {
-                $0.wikiID.value = wikiID
-                switch input.sortBy {
-                case .lastUpdated: $0.sortOrder = .updatedAt
-                case .titleAZ: $0.sortOrder = .title
-                case .newestFirst: $0.sortOrder = .createdAt
-                }
-                if let token { $0.continuationToken = token }
-            })
+            // Adopted read (D4): wiki.api.v1 ListPages with the requested
+            // sort. UNSPECIFIED would serve the daemon's default, but the
+            // app always names one, so every order maps explicitly.
+            let sortBy: WikiAPIPageSortBy
+            switch input.sortBy {
+            case .lastUpdated: sortBy = .lastUpdated
+            case .titleAZ: sortBy = .titleAz
+            case .newestFirst: sortBy = .newestFirst
+            }
+            let reply = try await WikiApiSessionClient(session: session).listPages(
+                wikiID: WikiID(rawValue: wikiID),
+                pageCursor: token,
+                sortBy: sortBy)
             let pages = reply.pages.map { page in
                 DaemonPageSummary(id: page.pageID.value, title: page.title,
                                   updatedAt: page.updatedAt.date, createdAt: page.createdAt.date)
             }
-            return try encode(DaemonListPagesReply(pages: pages, cursor: cursor(reply.nextPageToken)))
+            let nextToken = reply.hasNextPageCursor ? reply.nextPageCursor : ""
+            return try encode(DaemonListPagesReply(pages: pages, cursor: cursor(nextToken)))
         case .listPersistedChatTurns:
             let input = try decode(DaemonListPersistedChatTurnsRequest.self)
             guard case .listPersistedChatTurns(let r) = try await call(.listPersistedChatTurns(.with { $0.chatID.value = input.chatID })) else { throw listReplyFailure }

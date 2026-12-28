@@ -85,13 +85,16 @@ public final class WikiApiSessionClient: @unchecked Sendable {
     }
 
     /// One page listing: summary rows plus the continuation cursor. The
-    /// `wiki.api.v1` request carries no sort field, so the server's
-    /// default order governs (a sorting adoption needs the sort on the
-    /// public wire first).
-    public func listPages(wikiID: WikiID, pageCursor: String? = nil) async throws -> WikiAPIListPagesReply {
+    /// `sort_by` maps onto the store read's order (unspecified serves the
+    /// server default, last updated first).
+    public func listPages(
+        wikiID: WikiID, pageCursor: String? = nil,
+        sortBy: WikiAPIPageSortBy = .unspecified
+    ) async throws -> WikiAPIListPagesReply {
         try await unary(WikiAPIListPagesRequest.with { request in
             request.wikiID = .with { $0.value = wikiID.rawValue }
             if let pageCursor { request.pageCursor = pageCursor }
+            request.sortBy = sortBy
         }) { request, options in
             try await self.stub.listPages(request: request, options: options)
         }

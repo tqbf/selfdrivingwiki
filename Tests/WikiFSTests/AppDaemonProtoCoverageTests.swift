@@ -64,10 +64,13 @@ struct AppDaemonProtoCoverageTests {
     /// command RPCs the app coordinator wires to gRPC (#1498), and the
     /// Phase 3 chat move that routed `StartChat`, `ContinueChat`, and
     /// `SendChatMessage` through the coordinator's gRPC session.
+    /// `GetPage`, `ListPages`, and `ListWikis` left this set on
+    /// 2026-12-28: their production call sites adopted the `wiki.api.v1`
+    /// copies (recorded in ``adoptedRPCs``).
     static let productionRPCs: Set<String> = [
-        "AdmitSession", "GetCapabilities", "ListWikis", "SubscribeEvents",
+        "AdmitSession", "GetCapabilities", "SubscribeEvents",
         "CreateWiki", "DeleteWiki", "RenameWiki",
-        "GetPage", "ListPages", "UpsertPage",
+        "UpsertPage",
         "StoreSmall", "StoreList", "StoreBlob", "StoreMutation",
         "BeginPayloadUpload", "AppendPayloadChunk", "CommitPayloadUpload", "ReadPayloadChunk",
         "ResolveStoreOutcome", "GetStoreSessionBootstrap", "GetStoreSinkHandshake",
@@ -108,25 +111,24 @@ struct AppDaemonProtoCoverageTests {
     /// retires the app–daemon copy (retirement is tracked by the tag's
     /// issue, never by adoption).
     ///
-    /// Empty as of 2026-12-27. Every `pending-public` read was measured
-    /// against the app's decode targets and none can move yet:
-    /// - `GetPage`: the public `Page` message carries no `created_by` /
-    ///   `last_edited_by`, and its `content` reference names the page with
-    ///   no version id, so the body read through `ReadContent` targets the
-    ///   head and can skew past the metadata's version (the app–daemon
-    ///   reply carries attribution and the body atomically at one version).
-    /// - `ListPages`: the public `PageSummary` carries no `created_at`
-    ///   (`WikiPageSummary` requires it) and `ListPagesRequest` cannot
-    ///   express the `sort_by` the app sends (`lastUpdated`, `titleAZ`,
-    ///   `newestFirst`).
-    /// - `ListWikis`: the public `Wiki` carries only id + display name;
-    ///   `WikiDescriptor`'s `createdAt`/`lastUsedAt` are non-optional and
-    ///   `homePageID` is absent, so the same model cannot be decoded.
-    /// - `ReadPayloadChunk`: re-tagged `internal` (2026-12-28) — it reads
-    ///   session-scoped staged-payload handles by chunk index, which the
-    ///   public content-reference model cannot address; adoption is off
-    ///   the table by design, not by a missing field.
-    static let adoptedRPCs: Set<String> = []
+    /// The three reads adopted on 2026-12-28, after the D8 additions gave
+    /// the public wire the fields the decode needed (`Page.created_by` /
+    /// `last_edited_by` / resolved `version_id`, `PageSummary.created_at`,
+    /// `ListPagesRequest.sort_by`, `Wiki.created_at` / `last_used_at` /
+    /// `home_page_id`):
+    /// - `GetPage` (GRPCStoreTransport.swift): metadata + authorship from
+    ///   GetPage, the body pinned through ReadContent's versioned
+    ///   reference.
+    /// - `ListPages` (GRPCStoreTransport+List.swift): rows with
+    ///   `created_at`, sorted by `sort_by`.
+    /// - `ListWikis` (DaemonGRPCSession.swift): descriptors with
+    ///   timestamps and the home page, MRU order served by the daemon.
+    /// `ReadPayloadChunk` never adopts: its tag moved to `internal` —
+    /// session-scoped staged-payload handles are store plumbing the
+    /// public content-reference model does not address.
+    static let adoptedRPCs: Set<String> = [
+        "GetPage", "ListPages", "ListWikis",
+    ]
 
 
     /// First-slice RPCs: the production RPCs with corpus families.

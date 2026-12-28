@@ -28,6 +28,7 @@ struct WikiApiSessionClientTests {
     static let fixturePageID = "01JAAXQ8PJ7RKP3GV9X8QW2T00"
     static let fixtureSourceID = "01JAAXQ8PJ7RKP3GV9X8QW2T22"
     static let fixtureUnknownID = "01JAAXQ8PJ7RKP3GV9X8QW2T99"
+    static let fixtureHeadVersionID = "01JAAXQ8PJ7RKP3GV9X8QW2T33"
     static let fixturePageBody = "Fixture page body, served through ReadContent."
     static let fixtureDate = Date(timeIntervalSince1970: 1_700_000_000)
 
@@ -64,6 +65,9 @@ struct WikiApiSessionClientTests {
                     $0.wikis = [AppDaemonWikiDescriptor.with {
                         $0.id = AppDaemonWikiId.with { $0.value = fixtureWikiID }
                         $0.displayName = "Fixture Wiki"
+                        $0.createdAt = .init(date: fixtureDate)
+                        $0.lastUsedAt = .init(date: fixtureDate.addingTimeInterval(60))
+                        $0.homePageID = AppDaemonPageId.with { $0.value = fixturePageID }
                     }]
                 }
             },
@@ -80,6 +84,8 @@ struct WikiApiSessionClientTests {
                         $0.slug = "fixture-page"
                         $0.body = fixturePageBody
                         $0.version = 3
+                        $0.createdBy = "fixture-agent"
+                        $0.lastEditedBy = "fixture-editor"
                         $0.createdAt = .init(date: fixtureDate)
                         $0.updatedAt = .init(date: fixtureDate)
                     }
@@ -95,6 +101,7 @@ struct WikiApiSessionClientTests {
                         .with {
                             $0.pageID = AppDaemonPageId.with { $0.value = fixturePageID }
                             $0.title = "Fixture Page"
+                            $0.createdAt = .init(date: fixtureDate)
                             $0.updatedAt = .init(date: fixtureDate)
                         },
                     ]
@@ -110,13 +117,18 @@ struct WikiApiSessionClientTests {
             },
             readContent: { _, wikiID, target in
                 switch target {
-                case .pageBody(let pageID, nil)
-                    where pageID == fixturePageID && wikiID == fixtureWikiID:
+                case .pageBody(let pageID, let versionID)
+                    where pageID == fixturePageID && wikiID == fixtureWikiID
+                        && (versionID == nil || versionID == fixtureHeadVersionID):
                     let bytes = Data(fixturePageBody.utf8)
                     return .init(data: bytes, totalSize: UInt64(bytes.count))
                 default:
                     return nil
                 }
+            },
+            pageHeadVersionID: { _, wikiID, pageID in
+                guard wikiID == fixtureWikiID, pageID == fixturePageID else { return nil }
+                return fixtureHeadVersionID
             })
     }
 
@@ -220,23 +232,25 @@ struct WikiApiSessionClientTests {
             #expect(seen.first?.wikiID.value == Self.fixtureWikiID)
             #expect(seen.first?.pageID.value == Self.fixturePageID)
 
-            // The decoded reply model.
+            // The decoded reply model: the resolved head version id names
+            // the exact version on the page AND its content reference, and
+            // the authorship rides along.
             let page = reply.page
             #expect(page.pageID.value == Self.fixturePageID)
             #expect(page.title == "Fixture Page")
             #expect(page.slug == "fixture-page")
             #expect(page.versionNumber == 3)
-            #expect(page.hasCreatedAt, "the wire page carries created_at when the store has it")
+            #expect(page.versionID.value == Self.fixtureHeadVersionID)
+            #expect(page.createdBy == "fixture-agent")
+            #expect(page.lastEditedBy == "fixture-editor")
             #expect(page.createdAt.date == Self.fixtureDate)
             #expect(page.updatedAt.date == Self.fixtureDate)
-            // The content reference names the page's head body; no version
-            // id is resolvable on this wire (documented adoption gap).
             guard case .pageVersion(let reference) = page.content.reference else {
                 Issue.record("GetPage reply carried no pageVersion content reference")
                 return
             }
             #expect(reference.pageID.value == Self.fixturePageID)
-            #expect(!reference.hasVersionID)
+            #expect(reference.versionID.value == Self.fixtureHeadVersionID)
         }
     }
 
@@ -258,22 +272,26 @@ struct WikiApiSessionClientTests {
 
     // MARK: - ListPages
 
-    @Test("listPages passes the continuation cursor and decodes rows")
+    @Test("listPages passes the cursor and sort, and decodes rows")
     func listPagesPassesCursorAndDecodesRows() async throws {
         try await withClients(connectionID: "list-pages") { wikiAPI, recorder in
             let reply = try await wikiAPI.listPages(
                 wikiID: WikiID(rawValue: Self.fixtureWikiID),
-                pageCursor: "cursor-1")
+                pageCursor: "cursor-1",
+                sortBy: .titleAz)
 
             let seen = recorder.recordedPageListings
             #expect(seen.count == 1)
             #expect(seen.first?.wikiID.value == Self.fixtureWikiID)
             #expect(seen.first?.continuationToken == "cursor-1")
+            // The sort reaches the store read as its matching order.
+            #expect(seen.first?.sortOrder == .title)
 
             #expect(reply.pages.count == 1)
             #expect(reply.pages.first?.pageID.value == Self.fixturePageID)
             #expect(reply.pages.first?.title == "Fixture Page")
             #expect(reply.pages.first?.updatedAt.date == Self.fixtureDate)
+            #expect(reply.pages.first?.createdAt.date == Self.fixtureDate)
             // The fixture serves the whole listing in one page, so the
             // reply is the last page: cursor absence means the end.
             #expect(!reply.hasNextPageCursor)
@@ -305,6 +323,9 @@ struct WikiApiSessionClientTests {
             #expect(reply.wikis.count == 1)
             #expect(reply.wikis.first?.wikiID.value == Self.fixtureWikiID)
             #expect(reply.wikis.first?.displayName == "Fixture Wiki")
+            #expect(reply.wikis.first?.createdAt.date == Self.fixtureDate)
+            #expect(reply.wikis.first?.lastUsedAt.date == Self.fixtureDate.addingTimeInterval(60))
+            #expect(reply.wikis.first?.homePageID.value == Self.fixturePageID)
             #expect(!reply.hasNextPageCursor)
         }
     }

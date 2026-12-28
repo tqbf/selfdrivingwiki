@@ -5,6 +5,7 @@ import Synchronization
 import WikiDaemonContract
 import WikiDaemonGRPC
 import WikiDaemonGRPCContract
+import WikiAPIContract
 import WikiFSTypes
 
 /// Store requests that exchange staging handles must share one admitted session.
@@ -178,6 +179,48 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
                       operation: request.operation, payload: try DaemonStoreWire.encode(reply)), pageBody)
     }
 
+    /// The `wiki.api.v1` session client for the adopted reads (D4): it
+    /// shares the app–daemon session's connection and bearer, so there is
+    /// no second transport and no second credential.
+    var wikiAPI: WikiApiSessionClient { WikiApiSessionClient(session: session) }
+
+    /// Assembles a pinned content reference's full text in bounded reads
+    /// (the server's advertised `max_read_bytes` per call), ending when the
+    /// offsets say the content is complete. A chunk that makes no progress
+    /// is an invalid reply, never an infinite loop.
+    private static func readPinnedBody(
+        _ wikiAPI: WikiApiSessionClient, wikiID: WikiID,
+        reference: WikiAPIContentRef.OneOf_Reference
+    ) async throws -> Data {
+        let chunkLimit = WikiApiServiceProvider.maxReadBytes
+        var assembled = Data()
+        var offset: UInt64 = 0
+        var totalSize: UInt64 = 0
+        while true {
+            let reply = try await wikiAPI.readContent(
+                wikiID: wikiID, reference: reference, offset: offset, limit: chunkLimit)
+            totalSize = reply.totalSize
+            // Offsets must move forward within the text; empty data is only
+            // legal at the end (offset == total_size).
+            guard offset <= totalSize, reply.nextOffset >= offset,
+                  reply.nextOffset <= totalSize else {
+                throw AppDaemonFailure(
+                    code: .invalidEnvelope, message: "Invalid ReadContent reply offsets")
+            }
+            guard reply.nextOffset > offset else {
+                guard offset >= totalSize, reply.data.isEmpty else {
+                    throw AppDaemonFailure(
+                        code: .invalidEnvelope, message: "ReadContent made no progress")
+                }
+                break
+            }
+            assembled.append(reply.data)
+            offset = reply.nextOffset
+            if offset >= totalSize { break }
+        }
+        return assembled
+    }
+
     private func sendResult(_ request: DaemonDomainRequest, pageBody: inout Data?) async throws -> Data {
         guard request.family == .store, let envelope = request.payload,
               let operation = DaemonStoreOperation(rawValue: request.operation) else {
@@ -230,25 +273,36 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
             startStoreEvents(handshake)
         case .getPage:
             let input = try Self.decode(DaemonGetPageRequest.self, store.payload)
-            let output = try await session.getPage(.with {
-                $0.wikiID.value = store.wikiID
-                $0.pageID.value = input.id
-            })
-            guard output.hasPage else { throw AppDaemonFailure(storeError: .notFound(input.id)) }
-            let page = output.page
-            guard page.hasBodyHandle,
-                  let handleID = String(data: page.bodyHandle.id, encoding: .utf8), !handleID.isEmpty else {
+            // Adopted read (D4): the wiki.api.v1 GetPage reply carries the
+            // head version id on the page AND its content reference, so the
+            // body read through ReadContent is pinned to the version the
+            // metadata describes — the app–daemon copy answered atomically,
+            // and the adoption keeps the reply self-consistent. An absent
+            // page surfaces as the same typed store error the app–daemon
+            // path threw (identifier context included).
+            let reply = try await wikiAPI.getPage(
+                wikiID: WikiID(rawValue: store.wikiID),
+                pageID: PageID(rawValue: input.id))
+            let page = reply.page
+            guard page.hasVersionID,
+                  case .pageVersion(let versionReference) = page.content.reference,
+                  versionReference.hasVersionID else {
                 throw Self.invalidReply
             }
-            let bytes = Data(page.body.utf8)
+            let bytes = try await Self.readPinnedBody(
+                wikiAPI, wikiID: WikiID(rawValue: store.wikiID),
+                reference: .pageVersion(versionReference))
             pageBody = bytes
             let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
             let metadata = DaemonPageMetadata(
                 id: page.pageID.value, title: page.title, slug: page.slug,
-                createdAt: page.createdAt.date, updatedAt: page.updatedAt.date, version: Int(page.version),
+                createdAt: page.createdAt.date, updatedAt: page.updatedAt.date, version: Int(page.versionNumber),
                 createdBy: page.hasCreatedBy ? page.createdBy : nil,
                 lastEditedBy: page.hasLastEditedBy ? page.lastEditedBy : nil)
-            let handle = DaemonPayloadHandle(id: handleID, declaredByteCount: bytes.count, sha256Hex: digest)
+            // The handle id names the pinned version (the body's identity on
+            // this surface); the count and digest verify the bytes read.
+            let handle = DaemonPayloadHandle(
+                id: page.versionID.value, declaredByteCount: bytes.count, sha256Hex: digest)
             payload = try JSONEncoder().encode(DaemonGetPageReply(
                 page: metadata, body: handle, bodyByteCount: bytes.count))
         case .upsertPage:
