@@ -73,19 +73,6 @@ public enum AppDaemonAppDaemon: Sendable {
                 type: .unary
             )
         }
-        /// Namespace for "ListWikis" metadata.
-        public enum ListWikis: Sendable {
-            /// Request type for "ListWikis".
-            public typealias Input = AppDaemonListWikisRequest
-            /// Response type for "ListWikis".
-            public typealias Output = AppDaemonListWikisReply
-            /// Descriptor for "ListWikis".
-            public static let descriptor = GRPCCore.MethodDescriptor(
-                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "wikid.appdaemon.v1.AppDaemon"),
-                method: "ListWikis",
-                type: .unary
-            )
-        }
         /// Namespace for "SubscribeEvents" metadata.
         public enum SubscribeEvents: Sendable {
             /// Request type for "SubscribeEvents".
@@ -187,32 +174,6 @@ public enum AppDaemonAppDaemon: Sendable {
             public static let descriptor = GRPCCore.MethodDescriptor(
                 service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "wikid.appdaemon.v1.AppDaemon"),
                 method: "GetStoreChangeToken",
-                type: .unary
-            )
-        }
-        /// Namespace for "GetPage" metadata.
-        public enum GetPage: Sendable {
-            /// Request type for "GetPage".
-            public typealias Input = AppDaemonGetPageRequest
-            /// Response type for "GetPage".
-            public typealias Output = AppDaemonGetPageReply
-            /// Descriptor for "GetPage".
-            public static let descriptor = GRPCCore.MethodDescriptor(
-                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "wikid.appdaemon.v1.AppDaemon"),
-                method: "GetPage",
-                type: .unary
-            )
-        }
-        /// Namespace for "ListPages" metadata.
-        public enum ListPages: Sendable {
-            /// Request type for "ListPages".
-            public typealias Input = AppDaemonListPagesRequest
-            /// Response type for "ListPages".
-            public typealias Output = AppDaemonListPagesReply
-            /// Descriptor for "ListPages".
-            public static let descriptor = GRPCCore.MethodDescriptor(
-                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "wikid.appdaemon.v1.AppDaemon"),
-                method: "ListPages",
                 type: .unary
             )
         }
@@ -424,32 +385,6 @@ public enum AppDaemonAppDaemon: Sendable {
                 type: .unary
             )
         }
-        /// Namespace for "EnqueueItem" metadata.
-        public enum EnqueueItem: Sendable {
-            /// Request type for "EnqueueItem".
-            public typealias Input = AppDaemonEnqueueItemRequest
-            /// Response type for "EnqueueItem".
-            public typealias Output = AppDaemonEnqueueItemReply
-            /// Descriptor for "EnqueueItem".
-            public static let descriptor = GRPCCore.MethodDescriptor(
-                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "wikid.appdaemon.v1.AppDaemon"),
-                method: "EnqueueItem",
-                type: .unary
-            )
-        }
-        /// Namespace for "CancelItem" metadata.
-        public enum CancelItem: Sendable {
-            /// Request type for "CancelItem".
-            public typealias Input = AppDaemonCancelItemRequest
-            /// Response type for "CancelItem".
-            public typealias Output = AppDaemonCancelItemReply
-            /// Descriptor for "CancelItem".
-            public static let descriptor = GRPCCore.MethodDescriptor(
-                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "wikid.appdaemon.v1.AppDaemon"),
-                method: "CancelItem",
-                type: .unary
-            )
-        }
         /// Namespace for "CancelAllInFlight" metadata.
         public enum CancelAllInFlight: Sendable {
             /// Request type for "CancelAllInFlight".
@@ -460,19 +395,6 @@ public enum AppDaemonAppDaemon: Sendable {
             public static let descriptor = GRPCCore.MethodDescriptor(
                 service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "wikid.appdaemon.v1.AppDaemon"),
                 method: "CancelAllInFlight",
-                type: .unary
-            )
-        }
-        /// Namespace for "RetryItem" metadata.
-        public enum RetryItem: Sendable {
-            /// Request type for "RetryItem".
-            public typealias Input = AppDaemonRetryItemRequest
-            /// Response type for "RetryItem".
-            public typealias Output = AppDaemonRetryItemReply
-            /// Descriptor for "RetryItem".
-            public static let descriptor = GRPCCore.MethodDescriptor(
-                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "wikid.appdaemon.v1.AppDaemon"),
-                method: "RetryItem",
                 type: .unary
             )
         }
@@ -753,7 +675,6 @@ public enum AppDaemonAppDaemon: Sendable {
         public static let descriptors: [GRPCCore.MethodDescriptor] = [
             AdmitSession.descriptor,
             GetCapabilities.descriptor,
-            ListWikis.descriptor,
             SubscribeEvents.descriptor,
             CreateWiki.descriptor,
             DeleteWiki.descriptor,
@@ -762,8 +683,6 @@ public enum AppDaemonAppDaemon: Sendable {
             OpenStore.descriptor,
             CloseStore.descriptor,
             GetStoreChangeToken.descriptor,
-            GetPage.descriptor,
-            ListPages.descriptor,
             UpsertPage.descriptor,
             StoreSmall.descriptor,
             StoreList.descriptor,
@@ -780,10 +699,7 @@ public enum AppDaemonAppDaemon: Sendable {
             Autocomplete.descriptor,
             UpgradeSearchIndex.descriptor,
             GetQueueSnapshot.descriptor,
-            EnqueueItem.descriptor,
-            CancelItem.descriptor,
             CancelAllInFlight.descriptor,
-            RetryItem.descriptor,
             PauseQueue.descriptor,
             ResumeQueue.descriptor,
             HaltQueue.descriptor,
@@ -877,25 +793,6 @@ extension AppDaemonAppDaemon {
             request: GRPCCore.StreamingServerRequest<AppDaemonGetCapabilitiesRequest>,
             context: GRPCCore.ServerContext
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonGetCapabilitiesReply>
-
-        /// Handle the "ListWikis" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > The wiki registry, MRU-ordered.
-        /// > api-scope: pending-public(#1528)
-        ///
-        /// - Parameters:
-        ///   - request: A streaming request of `AppDaemonListWikisRequest` messages.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A streaming response of `AppDaemonListWikisReply` messages.
-        func listWikis(
-            request: GRPCCore.StreamingServerRequest<AppDaemonListWikisRequest>,
-            context: GRPCCore.ServerContext
-        ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonListWikisReply>
 
         /// Handle the "SubscribeEvents" method.
         ///
@@ -1043,42 +940,6 @@ extension AppDaemonAppDaemon {
             request: GRPCCore.StreamingServerRequest<AppDaemonGetStoreChangeTokenRequest>,
             context: GRPCCore.ServerContext
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonGetStoreChangeTokenReply>
-
-        /// Handle the "GetPage" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1528)
-        ///
-        /// - Parameters:
-        ///   - request: A streaming request of `AppDaemonGetPageRequest` messages.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A streaming response of `AppDaemonGetPageReply` messages.
-        func getPage(
-            request: GRPCCore.StreamingServerRequest<AppDaemonGetPageRequest>,
-            context: GRPCCore.ServerContext
-        ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonGetPageReply>
-
-        /// Handle the "ListPages" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1528)
-        ///
-        /// - Parameters:
-        ///   - request: A streaming request of `AppDaemonListPagesRequest` messages.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A streaming response of `AppDaemonListPagesReply` messages.
-        func listPages(
-            request: GRPCCore.StreamingServerRequest<AppDaemonListPagesRequest>,
-            context: GRPCCore.ServerContext
-        ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonListPagesReply>
 
         /// Handle the "UpsertPage" method.
         ///
@@ -1368,42 +1229,6 @@ extension AppDaemonAppDaemon {
             context: GRPCCore.ServerContext
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonGetQueueSnapshotReply>
 
-        /// Handle the "EnqueueItem" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1530)
-        ///
-        /// - Parameters:
-        ///   - request: A streaming request of `AppDaemonEnqueueItemRequest` messages.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A streaming response of `AppDaemonEnqueueItemReply` messages.
-        func enqueueItem(
-            request: GRPCCore.StreamingServerRequest<AppDaemonEnqueueItemRequest>,
-            context: GRPCCore.ServerContext
-        ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonEnqueueItemReply>
-
-        /// Handle the "CancelItem" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1530)
-        ///
-        /// - Parameters:
-        ///   - request: A streaming request of `AppDaemonCancelItemRequest` messages.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A streaming response of `AppDaemonCancelItemReply` messages.
-        func cancelItem(
-            request: GRPCCore.StreamingServerRequest<AppDaemonCancelItemRequest>,
-            context: GRPCCore.ServerContext
-        ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonCancelItemReply>
-
         /// Handle the "CancelAllInFlight" method.
         ///
         /// > Source IDL Documentation:
@@ -1421,24 +1246,6 @@ extension AppDaemonAppDaemon {
             request: GRPCCore.StreamingServerRequest<AppDaemonCancelAllInFlightRequest>,
             context: GRPCCore.ServerContext
         ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonCancelAllInFlightReply>
-
-        /// Handle the "RetryItem" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1530)
-        ///
-        /// - Parameters:
-        ///   - request: A streaming request of `AppDaemonRetryItemRequest` messages.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A streaming response of `AppDaemonRetryItemReply` messages.
-        func retryItem(
-            request: GRPCCore.StreamingServerRequest<AppDaemonRetryItemRequest>,
-            context: GRPCCore.ServerContext
-        ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonRetryItemReply>
 
         /// Handle the "PauseQueue" method.
         ///
@@ -1874,25 +1681,6 @@ extension AppDaemonAppDaemon {
             context: GRPCCore.ServerContext
         ) async throws -> GRPCCore.ServerResponse<AppDaemonGetCapabilitiesReply>
 
-        /// Handle the "ListWikis" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > The wiki registry, MRU-ordered.
-        /// > api-scope: pending-public(#1528)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonListWikisRequest` message.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A response containing a single `AppDaemonListWikisReply` message.
-        func listWikis(
-            request: GRPCCore.ServerRequest<AppDaemonListWikisRequest>,
-            context: GRPCCore.ServerContext
-        ) async throws -> GRPCCore.ServerResponse<AppDaemonListWikisReply>
-
         /// Handle the "SubscribeEvents" method.
         ///
         /// > Source IDL Documentation:
@@ -2039,42 +1827,6 @@ extension AppDaemonAppDaemon {
             request: GRPCCore.ServerRequest<AppDaemonGetStoreChangeTokenRequest>,
             context: GRPCCore.ServerContext
         ) async throws -> GRPCCore.ServerResponse<AppDaemonGetStoreChangeTokenReply>
-
-        /// Handle the "GetPage" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1528)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonGetPageRequest` message.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A response containing a single `AppDaemonGetPageReply` message.
-        func getPage(
-            request: GRPCCore.ServerRequest<AppDaemonGetPageRequest>,
-            context: GRPCCore.ServerContext
-        ) async throws -> GRPCCore.ServerResponse<AppDaemonGetPageReply>
-
-        /// Handle the "ListPages" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1528)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonListPagesRequest` message.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A response containing a single `AppDaemonListPagesReply` message.
-        func listPages(
-            request: GRPCCore.ServerRequest<AppDaemonListPagesRequest>,
-            context: GRPCCore.ServerContext
-        ) async throws -> GRPCCore.ServerResponse<AppDaemonListPagesReply>
 
         /// Handle the "UpsertPage" method.
         ///
@@ -2364,42 +2116,6 @@ extension AppDaemonAppDaemon {
             context: GRPCCore.ServerContext
         ) async throws -> GRPCCore.ServerResponse<AppDaemonGetQueueSnapshotReply>
 
-        /// Handle the "EnqueueItem" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1530)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonEnqueueItemRequest` message.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A response containing a single `AppDaemonEnqueueItemReply` message.
-        func enqueueItem(
-            request: GRPCCore.ServerRequest<AppDaemonEnqueueItemRequest>,
-            context: GRPCCore.ServerContext
-        ) async throws -> GRPCCore.ServerResponse<AppDaemonEnqueueItemReply>
-
-        /// Handle the "CancelItem" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1530)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonCancelItemRequest` message.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A response containing a single `AppDaemonCancelItemReply` message.
-        func cancelItem(
-            request: GRPCCore.ServerRequest<AppDaemonCancelItemRequest>,
-            context: GRPCCore.ServerContext
-        ) async throws -> GRPCCore.ServerResponse<AppDaemonCancelItemReply>
-
         /// Handle the "CancelAllInFlight" method.
         ///
         /// > Source IDL Documentation:
@@ -2417,24 +2133,6 @@ extension AppDaemonAppDaemon {
             request: GRPCCore.ServerRequest<AppDaemonCancelAllInFlightRequest>,
             context: GRPCCore.ServerContext
         ) async throws -> GRPCCore.ServerResponse<AppDaemonCancelAllInFlightReply>
-
-        /// Handle the "RetryItem" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1530)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonRetryItemRequest` message.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A response containing a single `AppDaemonRetryItemReply` message.
-        func retryItem(
-            request: GRPCCore.ServerRequest<AppDaemonRetryItemRequest>,
-            context: GRPCCore.ServerContext
-        ) async throws -> GRPCCore.ServerResponse<AppDaemonRetryItemReply>
 
         /// Handle the "PauseQueue" method.
         ///
@@ -2868,25 +2566,6 @@ extension AppDaemonAppDaemon {
             context: GRPCCore.ServerContext
         ) async throws -> AppDaemonGetCapabilitiesReply
 
-        /// Handle the "ListWikis" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > The wiki registry, MRU-ordered.
-        /// > api-scope: pending-public(#1528)
-        ///
-        /// - Parameters:
-        ///   - request: A `AppDaemonListWikisRequest` message.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A `AppDaemonListWikisReply` to respond with.
-        func listWikis(
-            request: AppDaemonListWikisRequest,
-            context: GRPCCore.ServerContext
-        ) async throws -> AppDaemonListWikisReply
-
         /// Handle the "SubscribeEvents" method.
         ///
         /// > Source IDL Documentation:
@@ -3034,42 +2713,6 @@ extension AppDaemonAppDaemon {
             request: AppDaemonGetStoreChangeTokenRequest,
             context: GRPCCore.ServerContext
         ) async throws -> AppDaemonGetStoreChangeTokenReply
-
-        /// Handle the "GetPage" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1528)
-        ///
-        /// - Parameters:
-        ///   - request: A `AppDaemonGetPageRequest` message.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A `AppDaemonGetPageReply` to respond with.
-        func getPage(
-            request: AppDaemonGetPageRequest,
-            context: GRPCCore.ServerContext
-        ) async throws -> AppDaemonGetPageReply
-
-        /// Handle the "ListPages" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1528)
-        ///
-        /// - Parameters:
-        ///   - request: A `AppDaemonListPagesRequest` message.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A `AppDaemonListPagesReply` to respond with.
-        func listPages(
-            request: AppDaemonListPagesRequest,
-            context: GRPCCore.ServerContext
-        ) async throws -> AppDaemonListPagesReply
 
         /// Handle the "UpsertPage" method.
         ///
@@ -3359,42 +3002,6 @@ extension AppDaemonAppDaemon {
             context: GRPCCore.ServerContext
         ) async throws -> AppDaemonGetQueueSnapshotReply
 
-        /// Handle the "EnqueueItem" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1530)
-        ///
-        /// - Parameters:
-        ///   - request: A `AppDaemonEnqueueItemRequest` message.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A `AppDaemonEnqueueItemReply` to respond with.
-        func enqueueItem(
-            request: AppDaemonEnqueueItemRequest,
-            context: GRPCCore.ServerContext
-        ) async throws -> AppDaemonEnqueueItemReply
-
-        /// Handle the "CancelItem" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1530)
-        ///
-        /// - Parameters:
-        ///   - request: A `AppDaemonCancelItemRequest` message.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A `AppDaemonCancelItemReply` to respond with.
-        func cancelItem(
-            request: AppDaemonCancelItemRequest,
-            context: GRPCCore.ServerContext
-        ) async throws -> AppDaemonCancelItemReply
-
         /// Handle the "CancelAllInFlight" method.
         ///
         /// > Source IDL Documentation:
@@ -3412,24 +3019,6 @@ extension AppDaemonAppDaemon {
             request: AppDaemonCancelAllInFlightRequest,
             context: GRPCCore.ServerContext
         ) async throws -> AppDaemonCancelAllInFlightReply
-
-        /// Handle the "RetryItem" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1530)
-        ///
-        /// - Parameters:
-        ///   - request: A `AppDaemonRetryItemRequest` message.
-        ///   - context: Context providing information about the RPC.
-        /// - Throws: Any error which occurred during the processing of the request. Thrown errors
-        ///     of type `RPCError` are mapped to appropriate statuses. All other errors are converted
-        ///     to an internal error.
-        /// - Returns: A `AppDaemonRetryItemReply` to respond with.
-        func retryItem(
-            request: AppDaemonRetryItemRequest,
-            context: GRPCCore.ServerContext
-        ) async throws -> AppDaemonRetryItemReply
 
         /// Handle the "PauseQueue" method.
         ///
@@ -3838,17 +3427,6 @@ extension AppDaemonAppDaemon.StreamingServiceProtocol {
             }
         )
         router.registerHandler(
-            forMethod: AppDaemonAppDaemon.Method.ListWikis.descriptor,
-            deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonListWikisRequest>(),
-            serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonListWikisReply>(),
-            handler: { request, context in
-                try await self.listWikis(
-                    request: request,
-                    context: context
-                )
-            }
-        )
-        router.registerHandler(
             forMethod: AppDaemonAppDaemon.Method.SubscribeEvents.descriptor,
             deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonSubscribeEventsRequest>(),
             serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonDaemonEvent>(),
@@ -3931,28 +3509,6 @@ extension AppDaemonAppDaemon.StreamingServiceProtocol {
             serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonGetStoreChangeTokenReply>(),
             handler: { request, context in
                 try await self.getStoreChangeToken(
-                    request: request,
-                    context: context
-                )
-            }
-        )
-        router.registerHandler(
-            forMethod: AppDaemonAppDaemon.Method.GetPage.descriptor,
-            deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonGetPageRequest>(),
-            serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonGetPageReply>(),
-            handler: { request, context in
-                try await self.getPage(
-                    request: request,
-                    context: context
-                )
-            }
-        )
-        router.registerHandler(
-            forMethod: AppDaemonAppDaemon.Method.ListPages.descriptor,
-            deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonListPagesRequest>(),
-            serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonListPagesReply>(),
-            handler: { request, context in
-                try await self.listPages(
                     request: request,
                     context: context
                 )
@@ -4135,44 +3691,11 @@ extension AppDaemonAppDaemon.StreamingServiceProtocol {
             }
         )
         router.registerHandler(
-            forMethod: AppDaemonAppDaemon.Method.EnqueueItem.descriptor,
-            deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonEnqueueItemRequest>(),
-            serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonEnqueueItemReply>(),
-            handler: { request, context in
-                try await self.enqueueItem(
-                    request: request,
-                    context: context
-                )
-            }
-        )
-        router.registerHandler(
-            forMethod: AppDaemonAppDaemon.Method.CancelItem.descriptor,
-            deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonCancelItemRequest>(),
-            serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonCancelItemReply>(),
-            handler: { request, context in
-                try await self.cancelItem(
-                    request: request,
-                    context: context
-                )
-            }
-        )
-        router.registerHandler(
             forMethod: AppDaemonAppDaemon.Method.CancelAllInFlight.descriptor,
             deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonCancelAllInFlightRequest>(),
             serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonCancelAllInFlightReply>(),
             handler: { request, context in
                 try await self.cancelAllInFlight(
-                    request: request,
-                    context: context
-                )
-            }
-        )
-        router.registerHandler(
-            forMethod: AppDaemonAppDaemon.Method.RetryItem.descriptor,
-            deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonRetryItemRequest>(),
-            serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonRetryItemReply>(),
-            handler: { request, context in
-                try await self.retryItem(
                     request: request,
                     context: context
                 )
@@ -4437,17 +3960,6 @@ extension AppDaemonAppDaemon.ServiceProtocol {
         return GRPCCore.StreamingServerResponse(single: response)
     }
 
-    public func listWikis(
-        request: GRPCCore.StreamingServerRequest<AppDaemonListWikisRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonListWikisReply> {
-        let response = try await self.listWikis(
-            request: GRPCCore.ServerRequest(stream: request),
-            context: context
-        )
-        return GRPCCore.StreamingServerResponse(single: response)
-    }
-
     public func subscribeEvents(
         request: GRPCCore.StreamingServerRequest<AppDaemonSubscribeEventsRequest>,
         context: GRPCCore.ServerContext
@@ -4530,28 +4042,6 @@ extension AppDaemonAppDaemon.ServiceProtocol {
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonGetStoreChangeTokenReply> {
         let response = try await self.getStoreChangeToken(
-            request: GRPCCore.ServerRequest(stream: request),
-            context: context
-        )
-        return GRPCCore.StreamingServerResponse(single: response)
-    }
-
-    public func getPage(
-        request: GRPCCore.StreamingServerRequest<AppDaemonGetPageRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonGetPageReply> {
-        let response = try await self.getPage(
-            request: GRPCCore.ServerRequest(stream: request),
-            context: context
-        )
-        return GRPCCore.StreamingServerResponse(single: response)
-    }
-
-    public func listPages(
-        request: GRPCCore.StreamingServerRequest<AppDaemonListPagesRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonListPagesReply> {
-        let response = try await self.listPages(
             request: GRPCCore.ServerRequest(stream: request),
             context: context
         )
@@ -4734,44 +4224,11 @@ extension AppDaemonAppDaemon.ServiceProtocol {
         return GRPCCore.StreamingServerResponse(single: response)
     }
 
-    public func enqueueItem(
-        request: GRPCCore.StreamingServerRequest<AppDaemonEnqueueItemRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonEnqueueItemReply> {
-        let response = try await self.enqueueItem(
-            request: GRPCCore.ServerRequest(stream: request),
-            context: context
-        )
-        return GRPCCore.StreamingServerResponse(single: response)
-    }
-
-    public func cancelItem(
-        request: GRPCCore.StreamingServerRequest<AppDaemonCancelItemRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonCancelItemReply> {
-        let response = try await self.cancelItem(
-            request: GRPCCore.ServerRequest(stream: request),
-            context: context
-        )
-        return GRPCCore.StreamingServerResponse(single: response)
-    }
-
     public func cancelAllInFlight(
         request: GRPCCore.StreamingServerRequest<AppDaemonCancelAllInFlightRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonCancelAllInFlightReply> {
         let response = try await self.cancelAllInFlight(
-            request: GRPCCore.ServerRequest(stream: request),
-            context: context
-        )
-        return GRPCCore.StreamingServerResponse(single: response)
-    }
-
-    public func retryItem(
-        request: GRPCCore.StreamingServerRequest<AppDaemonRetryItemRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.StreamingServerResponse<AppDaemonRetryItemReply> {
-        let response = try await self.retryItem(
             request: GRPCCore.ServerRequest(stream: request),
             context: context
         )
@@ -5039,19 +4496,6 @@ extension AppDaemonAppDaemon.SimpleServiceProtocol {
         )
     }
 
-    public func listWikis(
-        request: GRPCCore.ServerRequest<AppDaemonListWikisRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.ServerResponse<AppDaemonListWikisReply> {
-        return GRPCCore.ServerResponse<AppDaemonListWikisReply>(
-            message: try await self.listWikis(
-                request: request.message,
-                context: context
-            ),
-            metadata: [:]
-        )
-    }
-
     public func subscribeEvents(
         request: GRPCCore.ServerRequest<AppDaemonSubscribeEventsRequest>,
         context: GRPCCore.ServerContext
@@ -5153,32 +4597,6 @@ extension AppDaemonAppDaemon.SimpleServiceProtocol {
     ) async throws -> GRPCCore.ServerResponse<AppDaemonGetStoreChangeTokenReply> {
         return GRPCCore.ServerResponse<AppDaemonGetStoreChangeTokenReply>(
             message: try await self.getStoreChangeToken(
-                request: request.message,
-                context: context
-            ),
-            metadata: [:]
-        )
-    }
-
-    public func getPage(
-        request: GRPCCore.ServerRequest<AppDaemonGetPageRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.ServerResponse<AppDaemonGetPageReply> {
-        return GRPCCore.ServerResponse<AppDaemonGetPageReply>(
-            message: try await self.getPage(
-                request: request.message,
-                context: context
-            ),
-            metadata: [:]
-        )
-    }
-
-    public func listPages(
-        request: GRPCCore.ServerRequest<AppDaemonListPagesRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.ServerResponse<AppDaemonListPagesReply> {
-        return GRPCCore.ServerResponse<AppDaemonListPagesReply>(
-            message: try await self.listPages(
                 request: request.message,
                 context: context
             ),
@@ -5394,51 +4812,12 @@ extension AppDaemonAppDaemon.SimpleServiceProtocol {
         )
     }
 
-    public func enqueueItem(
-        request: GRPCCore.ServerRequest<AppDaemonEnqueueItemRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.ServerResponse<AppDaemonEnqueueItemReply> {
-        return GRPCCore.ServerResponse<AppDaemonEnqueueItemReply>(
-            message: try await self.enqueueItem(
-                request: request.message,
-                context: context
-            ),
-            metadata: [:]
-        )
-    }
-
-    public func cancelItem(
-        request: GRPCCore.ServerRequest<AppDaemonCancelItemRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.ServerResponse<AppDaemonCancelItemReply> {
-        return GRPCCore.ServerResponse<AppDaemonCancelItemReply>(
-            message: try await self.cancelItem(
-                request: request.message,
-                context: context
-            ),
-            metadata: [:]
-        )
-    }
-
     public func cancelAllInFlight(
         request: GRPCCore.ServerRequest<AppDaemonCancelAllInFlightRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<AppDaemonCancelAllInFlightReply> {
         return GRPCCore.ServerResponse<AppDaemonCancelAllInFlightReply>(
             message: try await self.cancelAllInFlight(
-                request: request.message,
-                context: context
-            ),
-            metadata: [:]
-        )
-    }
-
-    public func retryItem(
-        request: GRPCCore.ServerRequest<AppDaemonRetryItemRequest>,
-        context: GRPCCore.ServerContext
-    ) async throws -> GRPCCore.ServerResponse<AppDaemonRetryItemReply> {
-        return GRPCCore.ServerResponse<AppDaemonRetryItemReply>(
-            message: try await self.retryItem(
                 request: request.message,
                 context: context
             ),
@@ -5786,30 +5165,6 @@ extension AppDaemonAppDaemon {
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonGetCapabilitiesReply>) async throws -> Result
         ) async throws -> Result where Result: Sendable
 
-        /// Call the "ListWikis" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > The wiki registry, MRU-ordered.
-        /// > api-scope: pending-public(#1528)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonListWikisRequest` message.
-        ///   - serializer: A serializer for `AppDaemonListWikisRequest` messages.
-        ///   - deserializer: A deserializer for `AppDaemonListWikisReply` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        func listWikis<Result>(
-            request: GRPCCore.ClientRequest<AppDaemonListWikisRequest>,
-            serializer: some GRPCCore.MessageSerializer<AppDaemonListWikisRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<AppDaemonListWikisReply>,
-            options: GRPCCore.CallOptions,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonListWikisReply>) async throws -> Result
-        ) async throws -> Result where Result: Sendable
-
         /// Call the "SubscribeEvents" method.
         ///
         /// > Source IDL Documentation:
@@ -5995,52 +5350,6 @@ extension AppDaemonAppDaemon {
             deserializer: some GRPCCore.MessageDeserializer<AppDaemonGetStoreChangeTokenReply>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonGetStoreChangeTokenReply>) async throws -> Result
-        ) async throws -> Result where Result: Sendable
-
-        /// Call the "GetPage" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1528)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonGetPageRequest` message.
-        ///   - serializer: A serializer for `AppDaemonGetPageRequest` messages.
-        ///   - deserializer: A deserializer for `AppDaemonGetPageReply` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        func getPage<Result>(
-            request: GRPCCore.ClientRequest<AppDaemonGetPageRequest>,
-            serializer: some GRPCCore.MessageSerializer<AppDaemonGetPageRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<AppDaemonGetPageReply>,
-            options: GRPCCore.CallOptions,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonGetPageReply>) async throws -> Result
-        ) async throws -> Result where Result: Sendable
-
-        /// Call the "ListPages" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1528)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonListPagesRequest` message.
-        ///   - serializer: A serializer for `AppDaemonListPagesRequest` messages.
-        ///   - deserializer: A deserializer for `AppDaemonListPagesReply` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        func listPages<Result>(
-            request: GRPCCore.ClientRequest<AppDaemonListPagesRequest>,
-            serializer: some GRPCCore.MessageSerializer<AppDaemonListPagesRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<AppDaemonListPagesReply>,
-            options: GRPCCore.CallOptions,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonListPagesReply>) async throws -> Result
         ) async throws -> Result where Result: Sendable
 
         /// Call the "UpsertPage" method.
@@ -6411,52 +5720,6 @@ extension AppDaemonAppDaemon {
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonGetQueueSnapshotReply>) async throws -> Result
         ) async throws -> Result where Result: Sendable
 
-        /// Call the "EnqueueItem" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1530)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonEnqueueItemRequest` message.
-        ///   - serializer: A serializer for `AppDaemonEnqueueItemRequest` messages.
-        ///   - deserializer: A deserializer for `AppDaemonEnqueueItemReply` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        func enqueueItem<Result>(
-            request: GRPCCore.ClientRequest<AppDaemonEnqueueItemRequest>,
-            serializer: some GRPCCore.MessageSerializer<AppDaemonEnqueueItemRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<AppDaemonEnqueueItemReply>,
-            options: GRPCCore.CallOptions,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonEnqueueItemReply>) async throws -> Result
-        ) async throws -> Result where Result: Sendable
-
-        /// Call the "CancelItem" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1530)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonCancelItemRequest` message.
-        ///   - serializer: A serializer for `AppDaemonCancelItemRequest` messages.
-        ///   - deserializer: A deserializer for `AppDaemonCancelItemReply` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        func cancelItem<Result>(
-            request: GRPCCore.ClientRequest<AppDaemonCancelItemRequest>,
-            serializer: some GRPCCore.MessageSerializer<AppDaemonCancelItemRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<AppDaemonCancelItemReply>,
-            options: GRPCCore.CallOptions,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonCancelItemReply>) async throws -> Result
-        ) async throws -> Result where Result: Sendable
-
         /// Call the "CancelAllInFlight" method.
         ///
         /// > Source IDL Documentation:
@@ -6478,29 +5741,6 @@ extension AppDaemonAppDaemon {
             deserializer: some GRPCCore.MessageDeserializer<AppDaemonCancelAllInFlightReply>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonCancelAllInFlightReply>) async throws -> Result
-        ) async throws -> Result where Result: Sendable
-
-        /// Call the "RetryItem" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1530)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonRetryItemRequest` message.
-        ///   - serializer: A serializer for `AppDaemonRetryItemRequest` messages.
-        ///   - deserializer: A deserializer for `AppDaemonRetryItemReply` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        func retryItem<Result>(
-            request: GRPCCore.ClientRequest<AppDaemonRetryItemRequest>,
-            serializer: some GRPCCore.MessageSerializer<AppDaemonRetryItemRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<AppDaemonRetryItemReply>,
-            options: GRPCCore.CallOptions,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonRetryItemReply>) async throws -> Result
         ) async throws -> Result where Result: Sendable
 
         /// Call the "PauseQueue" method.
@@ -7082,41 +6322,6 @@ extension AppDaemonAppDaemon {
             )
         }
 
-        /// Call the "ListWikis" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > The wiki registry, MRU-ordered.
-        /// > api-scope: pending-public(#1528)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonListWikisRequest` message.
-        ///   - serializer: A serializer for `AppDaemonListWikisRequest` messages.
-        ///   - deserializer: A deserializer for `AppDaemonListWikisReply` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        public func listWikis<Result>(
-            request: GRPCCore.ClientRequest<AppDaemonListWikisRequest>,
-            serializer: some GRPCCore.MessageSerializer<AppDaemonListWikisRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<AppDaemonListWikisReply>,
-            options: GRPCCore.CallOptions = .defaults,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonListWikisReply>) async throws -> Result = { response in
-                try response.message
-            }
-        ) async throws -> Result where Result: Sendable {
-            try await self.client.unary(
-                request: request,
-                descriptor: AppDaemonAppDaemon.Method.ListWikis.descriptor,
-                serializer: serializer,
-                deserializer: deserializer,
-                options: options,
-                onResponse: handleResponse
-            )
-        }
-
         /// Call the "SubscribeEvents" method.
         ///
         /// > Source IDL Documentation:
@@ -7383,74 +6588,6 @@ extension AppDaemonAppDaemon {
             try await self.client.unary(
                 request: request,
                 descriptor: AppDaemonAppDaemon.Method.GetStoreChangeToken.descriptor,
-                serializer: serializer,
-                deserializer: deserializer,
-                options: options,
-                onResponse: handleResponse
-            )
-        }
-
-        /// Call the "GetPage" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1528)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonGetPageRequest` message.
-        ///   - serializer: A serializer for `AppDaemonGetPageRequest` messages.
-        ///   - deserializer: A deserializer for `AppDaemonGetPageReply` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        public func getPage<Result>(
-            request: GRPCCore.ClientRequest<AppDaemonGetPageRequest>,
-            serializer: some GRPCCore.MessageSerializer<AppDaemonGetPageRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<AppDaemonGetPageReply>,
-            options: GRPCCore.CallOptions = .defaults,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonGetPageReply>) async throws -> Result = { response in
-                try response.message
-            }
-        ) async throws -> Result where Result: Sendable {
-            try await self.client.unary(
-                request: request,
-                descriptor: AppDaemonAppDaemon.Method.GetPage.descriptor,
-                serializer: serializer,
-                deserializer: deserializer,
-                options: options,
-                onResponse: handleResponse
-            )
-        }
-
-        /// Call the "ListPages" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1528)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonListPagesRequest` message.
-        ///   - serializer: A serializer for `AppDaemonListPagesRequest` messages.
-        ///   - deserializer: A deserializer for `AppDaemonListPagesReply` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        public func listPages<Result>(
-            request: GRPCCore.ClientRequest<AppDaemonListPagesRequest>,
-            serializer: some GRPCCore.MessageSerializer<AppDaemonListPagesRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<AppDaemonListPagesReply>,
-            options: GRPCCore.CallOptions = .defaults,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonListPagesReply>) async throws -> Result = { response in
-                try response.message
-            }
-        ) async throws -> Result where Result: Sendable {
-            try await self.client.unary(
-                request: request,
-                descriptor: AppDaemonAppDaemon.Method.ListPages.descriptor,
                 serializer: serializer,
                 deserializer: deserializer,
                 options: options,
@@ -8002,74 +7139,6 @@ extension AppDaemonAppDaemon {
             )
         }
 
-        /// Call the "EnqueueItem" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1530)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonEnqueueItemRequest` message.
-        ///   - serializer: A serializer for `AppDaemonEnqueueItemRequest` messages.
-        ///   - deserializer: A deserializer for `AppDaemonEnqueueItemReply` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        public func enqueueItem<Result>(
-            request: GRPCCore.ClientRequest<AppDaemonEnqueueItemRequest>,
-            serializer: some GRPCCore.MessageSerializer<AppDaemonEnqueueItemRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<AppDaemonEnqueueItemReply>,
-            options: GRPCCore.CallOptions = .defaults,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonEnqueueItemReply>) async throws -> Result = { response in
-                try response.message
-            }
-        ) async throws -> Result where Result: Sendable {
-            try await self.client.unary(
-                request: request,
-                descriptor: AppDaemonAppDaemon.Method.EnqueueItem.descriptor,
-                serializer: serializer,
-                deserializer: deserializer,
-                options: options,
-                onResponse: handleResponse
-            )
-        }
-
-        /// Call the "CancelItem" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1530)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonCancelItemRequest` message.
-        ///   - serializer: A serializer for `AppDaemonCancelItemRequest` messages.
-        ///   - deserializer: A deserializer for `AppDaemonCancelItemReply` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        public func cancelItem<Result>(
-            request: GRPCCore.ClientRequest<AppDaemonCancelItemRequest>,
-            serializer: some GRPCCore.MessageSerializer<AppDaemonCancelItemRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<AppDaemonCancelItemReply>,
-            options: GRPCCore.CallOptions = .defaults,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonCancelItemReply>) async throws -> Result = { response in
-                try response.message
-            }
-        ) async throws -> Result where Result: Sendable {
-            try await self.client.unary(
-                request: request,
-                descriptor: AppDaemonAppDaemon.Method.CancelItem.descriptor,
-                serializer: serializer,
-                deserializer: deserializer,
-                options: options,
-                onResponse: handleResponse
-            )
-        }
-
         /// Call the "CancelAllInFlight" method.
         ///
         /// > Source IDL Documentation:
@@ -8097,40 +7166,6 @@ extension AppDaemonAppDaemon {
             try await self.client.unary(
                 request: request,
                 descriptor: AppDaemonAppDaemon.Method.CancelAllInFlight.descriptor,
-                serializer: serializer,
-                deserializer: deserializer,
-                options: options,
-                onResponse: handleResponse
-            )
-        }
-
-        /// Call the "RetryItem" method.
-        ///
-        /// > Source IDL Documentation:
-        /// >
-        /// > api-scope: pending-public(#1530)
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `AppDaemonRetryItemRequest` message.
-        ///   - serializer: A serializer for `AppDaemonRetryItemRequest` messages.
-        ///   - deserializer: A deserializer for `AppDaemonRetryItemReply` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        public func retryItem<Result>(
-            request: GRPCCore.ClientRequest<AppDaemonRetryItemRequest>,
-            serializer: some GRPCCore.MessageSerializer<AppDaemonRetryItemRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<AppDaemonRetryItemReply>,
-            options: GRPCCore.CallOptions = .defaults,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonRetryItemReply>) async throws -> Result = { response in
-                try response.message
-            }
-        ) async throws -> Result where Result: Sendable {
-            try await self.client.unary(
-                request: request,
-                descriptor: AppDaemonAppDaemon.Method.RetryItem.descriptor,
                 serializer: serializer,
                 deserializer: deserializer,
                 options: options,
@@ -8921,36 +7956,6 @@ extension AppDaemonAppDaemon.ClientProtocol {
         )
     }
 
-    /// Call the "ListWikis" method.
-    ///
-    /// > Source IDL Documentation:
-    /// >
-    /// > The wiki registry, MRU-ordered.
-    /// > api-scope: pending-public(#1528)
-    ///
-    /// - Parameters:
-    ///   - request: A request containing a single `AppDaemonListWikisRequest` message.
-    ///   - options: Options to apply to this RPC.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func listWikis<Result>(
-        request: GRPCCore.ClientRequest<AppDaemonListWikisRequest>,
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonListWikisReply>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        try await self.listWikis(
-            request: request,
-            serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonListWikisRequest>(),
-            deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonListWikisReply>(),
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
     /// Call the "SubscribeEvents" method.
     ///
     /// > Source IDL Documentation:
@@ -9179,64 +8184,6 @@ extension AppDaemonAppDaemon.ClientProtocol {
             request: request,
             serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonGetStoreChangeTokenRequest>(),
             deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonGetStoreChangeTokenReply>(),
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
-    /// Call the "GetPage" method.
-    ///
-    /// > Source IDL Documentation:
-    /// >
-    /// > api-scope: pending-public(#1528)
-    ///
-    /// - Parameters:
-    ///   - request: A request containing a single `AppDaemonGetPageRequest` message.
-    ///   - options: Options to apply to this RPC.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func getPage<Result>(
-        request: GRPCCore.ClientRequest<AppDaemonGetPageRequest>,
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonGetPageReply>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        try await self.getPage(
-            request: request,
-            serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonGetPageRequest>(),
-            deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonGetPageReply>(),
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
-    /// Call the "ListPages" method.
-    ///
-    /// > Source IDL Documentation:
-    /// >
-    /// > api-scope: pending-public(#1528)
-    ///
-    /// - Parameters:
-    ///   - request: A request containing a single `AppDaemonListPagesRequest` message.
-    ///   - options: Options to apply to this RPC.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func listPages<Result>(
-        request: GRPCCore.ClientRequest<AppDaemonListPagesRequest>,
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonListPagesReply>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        try await self.listPages(
-            request: request,
-            serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonListPagesRequest>(),
-            deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonListPagesReply>(),
             options: options,
             onResponse: handleResponse
         )
@@ -9706,64 +8653,6 @@ extension AppDaemonAppDaemon.ClientProtocol {
         )
     }
 
-    /// Call the "EnqueueItem" method.
-    ///
-    /// > Source IDL Documentation:
-    /// >
-    /// > api-scope: pending-public(#1530)
-    ///
-    /// - Parameters:
-    ///   - request: A request containing a single `AppDaemonEnqueueItemRequest` message.
-    ///   - options: Options to apply to this RPC.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func enqueueItem<Result>(
-        request: GRPCCore.ClientRequest<AppDaemonEnqueueItemRequest>,
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonEnqueueItemReply>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        try await self.enqueueItem(
-            request: request,
-            serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonEnqueueItemRequest>(),
-            deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonEnqueueItemReply>(),
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
-    /// Call the "CancelItem" method.
-    ///
-    /// > Source IDL Documentation:
-    /// >
-    /// > api-scope: pending-public(#1530)
-    ///
-    /// - Parameters:
-    ///   - request: A request containing a single `AppDaemonCancelItemRequest` message.
-    ///   - options: Options to apply to this RPC.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func cancelItem<Result>(
-        request: GRPCCore.ClientRequest<AppDaemonCancelItemRequest>,
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonCancelItemReply>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        try await self.cancelItem(
-            request: request,
-            serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonCancelItemRequest>(),
-            deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonCancelItemReply>(),
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
     /// Call the "CancelAllInFlight" method.
     ///
     /// > Source IDL Documentation:
@@ -9788,35 +8677,6 @@ extension AppDaemonAppDaemon.ClientProtocol {
             request: request,
             serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonCancelAllInFlightRequest>(),
             deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonCancelAllInFlightReply>(),
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
-    /// Call the "RetryItem" method.
-    ///
-    /// > Source IDL Documentation:
-    /// >
-    /// > api-scope: pending-public(#1530)
-    ///
-    /// - Parameters:
-    ///   - request: A request containing a single `AppDaemonRetryItemRequest` message.
-    ///   - options: Options to apply to this RPC.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func retryItem<Result>(
-        request: GRPCCore.ClientRequest<AppDaemonRetryItemRequest>,
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonRetryItemReply>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        try await self.retryItem(
-            request: request,
-            serializer: GRPCProtobuf.ProtobufSerializer<AppDaemonRetryItemRequest>(),
-            deserializer: GRPCProtobuf.ProtobufDeserializer<AppDaemonRetryItemReply>(),
             options: options,
             onResponse: handleResponse
         )
@@ -10507,40 +9367,6 @@ extension AppDaemonAppDaemon.ClientProtocol {
         )
     }
 
-    /// Call the "ListWikis" method.
-    ///
-    /// > Source IDL Documentation:
-    /// >
-    /// > The wiki registry, MRU-ordered.
-    /// > api-scope: pending-public(#1528)
-    ///
-    /// - Parameters:
-    ///   - message: request message to send.
-    ///   - metadata: Additional metadata to send, defaults to empty.
-    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func listWikis<Result>(
-        _ message: AppDaemonListWikisRequest,
-        metadata: GRPCCore.Metadata = [:],
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonListWikisReply>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        let request = GRPCCore.ClientRequest<AppDaemonListWikisRequest>(
-            message: message,
-            metadata: metadata
-        )
-        return try await self.listWikis(
-            request: request,
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
     /// Call the "SubscribeEvents" method.
     ///
     /// > Source IDL Documentation:
@@ -10800,72 +9626,6 @@ extension AppDaemonAppDaemon.ClientProtocol {
             metadata: metadata
         )
         return try await self.getStoreChangeToken(
-            request: request,
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
-    /// Call the "GetPage" method.
-    ///
-    /// > Source IDL Documentation:
-    /// >
-    /// > api-scope: pending-public(#1528)
-    ///
-    /// - Parameters:
-    ///   - message: request message to send.
-    ///   - metadata: Additional metadata to send, defaults to empty.
-    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func getPage<Result>(
-        _ message: AppDaemonGetPageRequest,
-        metadata: GRPCCore.Metadata = [:],
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonGetPageReply>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        let request = GRPCCore.ClientRequest<AppDaemonGetPageRequest>(
-            message: message,
-            metadata: metadata
-        )
-        return try await self.getPage(
-            request: request,
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
-    /// Call the "ListPages" method.
-    ///
-    /// > Source IDL Documentation:
-    /// >
-    /// > api-scope: pending-public(#1528)
-    ///
-    /// - Parameters:
-    ///   - message: request message to send.
-    ///   - metadata: Additional metadata to send, defaults to empty.
-    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func listPages<Result>(
-        _ message: AppDaemonListPagesRequest,
-        metadata: GRPCCore.Metadata = [:],
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonListPagesReply>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        let request = GRPCCore.ClientRequest<AppDaemonListPagesRequest>(
-            message: message,
-            metadata: metadata
-        )
-        return try await self.listPages(
             request: request,
             options: options,
             onResponse: handleResponse
@@ -11400,72 +10160,6 @@ extension AppDaemonAppDaemon.ClientProtocol {
         )
     }
 
-    /// Call the "EnqueueItem" method.
-    ///
-    /// > Source IDL Documentation:
-    /// >
-    /// > api-scope: pending-public(#1530)
-    ///
-    /// - Parameters:
-    ///   - message: request message to send.
-    ///   - metadata: Additional metadata to send, defaults to empty.
-    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func enqueueItem<Result>(
-        _ message: AppDaemonEnqueueItemRequest,
-        metadata: GRPCCore.Metadata = [:],
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonEnqueueItemReply>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        let request = GRPCCore.ClientRequest<AppDaemonEnqueueItemRequest>(
-            message: message,
-            metadata: metadata
-        )
-        return try await self.enqueueItem(
-            request: request,
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
-    /// Call the "CancelItem" method.
-    ///
-    /// > Source IDL Documentation:
-    /// >
-    /// > api-scope: pending-public(#1530)
-    ///
-    /// - Parameters:
-    ///   - message: request message to send.
-    ///   - metadata: Additional metadata to send, defaults to empty.
-    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func cancelItem<Result>(
-        _ message: AppDaemonCancelItemRequest,
-        metadata: GRPCCore.Metadata = [:],
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonCancelItemReply>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        let request = GRPCCore.ClientRequest<AppDaemonCancelItemRequest>(
-            message: message,
-            metadata: metadata
-        )
-        return try await self.cancelItem(
-            request: request,
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
     /// Call the "CancelAllInFlight" method.
     ///
     /// > Source IDL Documentation:
@@ -11493,39 +10187,6 @@ extension AppDaemonAppDaemon.ClientProtocol {
             metadata: metadata
         )
         return try await self.cancelAllInFlight(
-            request: request,
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
-    /// Call the "RetryItem" method.
-    ///
-    /// > Source IDL Documentation:
-    /// >
-    /// > api-scope: pending-public(#1530)
-    ///
-    /// - Parameters:
-    ///   - message: request message to send.
-    ///   - metadata: Additional metadata to send, defaults to empty.
-    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func retryItem<Result>(
-        _ message: AppDaemonRetryItemRequest,
-        metadata: GRPCCore.Metadata = [:],
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<AppDaemonRetryItemReply>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        let request = GRPCCore.ClientRequest<AppDaemonRetryItemRequest>(
-            message: message,
-            metadata: metadata
-        )
-        return try await self.retryItem(
             request: request,
             options: options,
             onResponse: handleResponse
