@@ -1,6 +1,7 @@
 #if os(macOS)
 import Foundation
 import WikiDaemonContract
+import WikiDaemonGRPCContract
 import WikiFSCore
 
 // Phase 3 slice 2 (plans/daemon-only-access.md 3.2): the daemon-mediated
@@ -77,6 +78,34 @@ public enum DaemonRegistryEventFeed {
         }
         registry.reloadFromDisk()
         return envelope.event
+    }
+
+    /// The gRPC REGISTRY-family frame: the same cache refresh, decoded from
+    /// the proto event instead of the XPC JSON envelope. One `DaemonEvent`
+    /// registry frame → one full `reloadFromDisk` (registry events are
+    /// self-validating; see the module doc on the JSON variant).
+    @MainActor
+    @discardableResult
+    public static func route(
+        _ event: AppDaemonRegistryEvent, into registry: WikiRegistryClient
+    ) -> DaemonRegistryEvent? {
+        let kind: DaemonRegistryEventKind
+        switch event.kind {
+        case .created: kind = .created
+        case .renamed: kind = .renamed
+        case .deleted: kind = .deleted
+        case .unspecified, .UNRECOGNIZED:
+            // The session client's registry adapter already rejects unknown
+            // kinds as typed failures; a frame that got here anyway is a
+            // protocol bug — drop it after logging (never guess).
+            DebugLog.store("DaemonRegistryEventFeed: unknown registry kind \(event.kind.rawValue) — dropped")
+            return nil
+        }
+        registry.reloadFromDisk()
+        return DaemonRegistryEvent(
+            kind: kind,
+            wikiID: event.wikiID.value,
+            displayName: event.hasDisplayName ? event.displayName : nil)
     }
 }
 #endif

@@ -1,26 +1,41 @@
 #if os(macOS)
 import Foundation
-import WikiDaemonContract
+import WikiCtlCore
 import WikiFSCore
 import WikiFSEngine
 
-/// The app's `WikiDaemonEventSink` conformer. Receives JSON-encoded
-/// `QueueEventEnvelope`s from the daemon and re-yields them:
+/// The app's queue/chat event receiver. Events arrive over the daemon's
+/// gRPC `SubscribeEvents` stream (families QUEUE and CHAT) via
+/// ``GRPCQueueEventFeed``; `attach(_:)` starts the feed and pumps its
+/// decoded events into this sink's streams:
 /// - **Queue events** → a local `AsyncStream<QueueEvent>` for
 ///   `QueueActivityTracker` / `OperationNotifier`.
-/// - **Chat envelopes** → a local `AsyncStream<(chatID, envelope)>` for
+/// - **Chat updates** → a local `AsyncStream<(chatID, update)>` for
 ///   per-chat `RemoteChatSession` demux.
+///
+/// The feed owns reconnect/resubscribe (bounded backoff; session
+/// re-admission through `GRPCQueueSession`) and the app reconciles missed
+/// events through the authoritative snapshot (the tracker's watchdog), the
+/// queue/chat families' documented resync contract.
 ///
 /// RC7: uses a `QueueEventBroadcaster` for queue events (multicast to all
 /// subscribers — Tracker, MenuBar, Notifier) and its own `AsyncStream` for
-/// chat envelopes.
-final class DaemonQueueEventSink: NSObject, WikiDaemonEventSink, @unchecked Sendable {
+/// chat updates.
+///
+/// Sendable: the mutable state (`feed`, `feedPumps`) is NSLock-guarded; the
+/// chat continuation and broadcaster are `let` and internally synchronized.
+// swiftlint:disable:next unchecked_sendable
+final class DaemonQueueEventSink: @unchecked Sendable {
     private let broadcaster = QueueEventBroadcaster()
 
     private let chatContinuation: AsyncStream<(ChatID, ChatSyncUpdate)>.Continuation
     private let chatStream: AsyncStream<(ChatID, ChatSyncUpdate)>
 
-    override init() {
+    private let lock = NSLock()
+    private var feedPumps: [Task<Void, Never>] = []
+    private var feed: GRPCQueueEventFeed?
+
+    init() {
         let chatComponents = Self.makeChatStream()
         self.chatStream = chatComponents.stream
         self.chatContinuation = chatComponents.continuation
@@ -41,43 +56,51 @@ final class DaemonQueueEventSink: NSObject, WikiDaemonEventSink, @unchecked Send
     deinit {
         broadcaster.finish()
         chatContinuation.finish()
+        for pump in lock.withLock({ feedPumps }) {
+            pump.cancel()
+        }
     }
 
     var events: AsyncStream<QueueEvent> { broadcaster.subscribe() }
 
-    /// Chat envelopes from the daemon, demuxed by chatID. The app's chat
-    /// session registry subscribes and routes each envelope to the matching
+    /// Chat updates from the daemon, demuxed by chatID. The app's chat
+    /// session registry subscribes and routes each update to the matching
     /// `RemoteChatSession.ingest(_:)`.
     var chatEnvelopes: AsyncStream<(ChatID, ChatSyncUpdate)> { chatStream }
 
-    func deliverEvent(_ payload: Data) {
-        guard let envelope = DebugLog.trying("decode queue event envelope", operation: { try JSONDecoder().decode(QueueEventEnvelope.self, from: payload) }) else { return }
-
-        // Route chat envelopes to the chat stream.
-        if envelope.isChatEnvelope {
-            guard let chatID = envelope.chatID else {
-                DebugLog.agent("DaemonQueueEventSink rejected chat envelope without chatID kind=\(envelope.kind.rawValue)")
-                return
-            }
-            guard envelope.kind == .chatSyncUpdate else {
-                DebugLog.agent("DaemonQueueEventSink rejected legacy chat envelope kind=\(envelope.kind.rawValue) chat=\(chatID.rawValue)")
-                return
-            }
-            let update: ChatSyncUpdate
-            do {
-                update = try envelope.decodedChatSyncUpdate()
-            } catch {
-                DebugLog.agent("DaemonQueueEventSink rejected malformed chat sync update chat=\(chatID.rawValue): \(error)")
-                return
-            }
-            chatContinuation.yield((chatID, update))
+    /// Start consuming the daemon's queue and chat gRPC event families into
+    /// this sink. Idempotent; a later `attach` on an already-attached sink
+    /// is ignored (one live feed per sink, one sink per daemon endpoint).
+    func attach(_ feed: GRPCQueueEventFeed) {
+        lock.lock()
+        guard self.feed == nil else {
+            lock.unlock()
             return
         }
-
-        // Route queue events to the queue broadcaster.
-        if let event = envelope.toQueueEvent() {
-            broadcaster.yield(event)
+        self.feed = feed
+        let queuePump = Task { [weak self] in
+            for await event in feed.queueEvents {
+                self?.ingest(queueEvent: event)
+            }
         }
+        let chatPump = Task { [weak self] in
+            for await (chatID, update) in feed.chatUpdates {
+                self?.ingest(chatID: chatID, update: update)
+            }
+        }
+        feedPumps = [queuePump, chatPump]
+        feed.start()
+        lock.unlock()
+    }
+
+    /// One decoded queue event from the daemon's QUEUE family.
+    func ingest(queueEvent: QueueEvent) {
+        broadcaster.yield(queueEvent)
+    }
+
+    /// One decoded chat sync update from the daemon's CHAT family.
+    func ingest(chatID: ChatID, update: ChatSyncUpdate) {
+        chatContinuation.yield((chatID, update))
     }
 }
 #endif

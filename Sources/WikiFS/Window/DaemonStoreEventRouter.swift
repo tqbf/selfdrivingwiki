@@ -2,38 +2,43 @@
 import Foundation
 import WikiCtlCore
 import WikiDaemonContract
+import WikiDaemonGRPC
 import WikiFSCore
 import WikiFSEngine
 import WikiFSTypes
 
 // Phase 3 slice 3 (plans/daemon-only-access.md 3.2 + 2c): the app's
-// store-connection event sink. The remote store connection's daemon-side
-// exporter holds ONE sink per XPC connection and pushes the whole firehose
-// to it — store-commit envelopes (`wikid.store-event.v1`) AND registry
-// envelopes (`wikid.registry-event.v1`). This router is the app-side demux:
+// store-connection event router. Two transports, one demux:
 //
-// - Every open wiki session's `RemoteWikiStore` registers here when the
-//   session factory constructs it; each delivered payload is handed to
-//   every live store, whose own envelope decode (two-way disjoint
-//   grammars) drops what is not a store event. The stores are held WEAKLY:
-//   the sessions own them; a closed session's store drops out lazily.
-// - Registry envelopes hop to the main actor and route through
-//   ``DaemonRegistryEventFeed`` into the `WikiRegistryClient` read cache
-//   (`reloadFromDisk`). A store payload fails that decode (no-op), and a
-//   registry payload fails the stores' decode (no-op) — the dispatch is
-//   deterministic in both directions.
+// - STORE events ride the gRPC store stream (`LazyGRPCStoreTransport`,
+//   which feeds ``deliverEvent``): every open wiki session's
+//   `RemoteWikiStore` registers here when the session factory constructs
+//   it; each delivered payload is handed to every live store, whose own
+//   envelope decode (two-way disjoint grammars) drops what is not a store
+//   event. The stores are held WEAKLY: the sessions own them; a closed
+//   session's store drops out lazily.
+// - REGISTRY events ride the gRPC events stream (families REGISTRY) through
+//   ``startRegistryEvents(bootstrap:)``: the consumer loop hops to the main
+//   actor and routes through ``DaemonRegistryEventFeed`` into the
+//   `WikiRegistryClient` read cache (`reloadFromDisk`). A store payload
+//   fails that decode (no-op), and a registry payload fails the stores'
+//   decode (no-op) — the dispatch is deterministic in both directions.
 //
-// Registered on the store connection immediately after it opens (see
-// `WikiDaemonConnection.registerEventSink`): same-connection messages
-// deliver in issue order, so the sink is in the exporter's table before the
-// first store handshake correlates it and flips it live.
+// The gRPC consumer re-subscribes with a bounded backoff on any stream end
+// (revocation, shutdown, overflow RESYNC_REQUIRED) — the gRPC mirror of the
+// old XPC interruption re-registration. Registry events are self-validating
+// (each one answers with a full cache re-read), so a missed event while the
+// stream is down costs one idempotent reload, never a stale registry view.
 //
-// Sendable: `deliverEvent` arrives on an XPC-internal queue; the store set
-// is NSLock-guarded, each store's `deliverEvent` is internally lock-guarded,
-// and the registry leg hops to the main actor (the client is `@MainActor`).
-final class DaemonStoreEventRouter: NSObject, WikiDaemonEventSink,
-    // swiftlint:disable:next unchecked_sendable
-    @unchecked Sendable {
+// Sendable: deliveries arrive on transport-internal tasks; the store set and
+// the consumer task are NSLock-guarded, each store's `deliverEvent` is
+// internally lock-guarded, and the registry leg hops to the main actor (the
+// client is `@MainActor`).
+// swiftlint:disable:next unchecked_sendable
+final class DaemonStoreEventRouter: @unchecked Sendable {
+    /// Bounded reconnect backoff for the registry stream.
+    private static let registryResubscribeInterval: Duration = .seconds(1)
+
     /// Weak boxes for the per-wiki session stores (the sessions own them).
     private struct StoreBox {
         weak var store: RemoteWikiStore?
@@ -42,9 +47,65 @@ final class DaemonStoreEventRouter: NSObject, WikiDaemonEventSink,
     private let lock = NSLock()
     private var stores: [ObjectIdentifier: StoreBox] = [:]
     private let registry: WikiRegistryClient
+    private var registryConsumerTask: Task<Void, Never>?
 
     init(registryClient: WikiRegistryClient) {
         self.registry = registryClient
+    }
+
+    deinit {
+        lock.withLock { registryConsumerTask }?.cancel()
+    }
+
+    /// Start the REGISTRY-family gRPC consumer. `bootstrap` re-admits a
+    /// session on the same XPC connection when the daemon revoked the old
+    /// one. Idempotent.
+    func startRegistryEvents(
+        bootstrap: @escaping @Sendable () async throws -> AppDaemonSessionClient
+    ) {
+        lock.lock()
+        guard registryConsumerTask == nil else {
+            lock.unlock()
+            return
+        }
+        registryConsumerTask = Task { [weak self] in
+            await self?.consumeRegistryEvents(bootstrap: bootstrap)
+        }
+        lock.unlock()
+    }
+
+    /// The reconnecting registry consume loop. A stream that ends (the
+    /// revocation/shutdown sentinel) or fails typed re-subscribes after the
+    /// bounded backoff; every delivered frame answers with a full reload.
+    private func consumeRegistryEvents(
+        bootstrap: @escaping @Sendable () async throws -> AppDaemonSessionClient
+    ) async {
+        while !Task.isCancelled {
+            do {
+                let session = try await bootstrap()
+                let stream = session.subscribeRegistryEvents()
+                for try await event in stream {
+                    let registry = self.registry
+                    Task { @MainActor in
+                        // Registry events are self-validating: every frame
+                        // answers with a full cache re-read, so ordering and
+                        // duplication cost nothing.
+                        DaemonRegistryEventFeed.route(event, into: registry)
+                    }
+                }
+                // Plain end: revocation or daemon shutdown.
+                DebugLog.store("DaemonStoreEventRouter: registry stream ended — resubscribing")
+            } catch is CancellationError {
+                return
+            } catch {
+                DebugLog.store("DaemonStoreEventRouter: registry stream failed: \(error.localizedDescription)")
+            }
+            do {
+                try await Task.sleep(for: Self.registryResubscribeInterval)
+            } catch {
+                return // cancelled during the backoff
+            }
+        }
     }
 
     /// Called by the session factory when it constructs a wiki's

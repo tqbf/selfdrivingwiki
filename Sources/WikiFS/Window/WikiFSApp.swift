@@ -436,7 +436,10 @@ struct WikiFSApp: App {
             accessMode: .remote,
             daemonInvoker: invoker)
         let router = DaemonStoreEventRouter(registryClient: registry)
-        connection.registerEventSink(router)
+        // REGISTRY family over gRPC (the old XPC firehose registration is
+        // gone); STORE family continues through the transport below.
+        router.startRegistryEvents(
+            bootstrap: { try await DaemonGRPCSession.bootstrap(connection: connection) })
         let grpcStore = LazyGRPCStoreTransport(
             bootstrap: { try await DaemonGRPCSession.bootstrap(connection: connection) },
             deliverEvent: { router.deliverEvent($0) },
