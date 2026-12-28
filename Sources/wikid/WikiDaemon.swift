@@ -2643,11 +2643,6 @@ final class WikiDaemon: @unchecked Sendable {
         return Data()
         #endif
     }
-    #else
-    /// On Linux (no WikiFSEngine), returns an empty JSON snapshot.
-    func queueSnapshotData() async -> Data {
-        Data()
-    }
     #endif
 
     // MARK: - Event forwarding

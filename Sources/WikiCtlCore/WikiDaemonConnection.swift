@@ -50,10 +50,10 @@ private final class ContinuationResumeBox: @unchecked Sendable {
 /// `NSXPCConnection` auto-launches the XPC service on first use — no
 /// LaunchAgent, no launchctl.
 ///
-/// The connection now carries the daemon's narrowed XPC surface only:
-/// gRPC endpoint admission (``grpcAdmission``), the signed-extractor probe
-/// (``runSignedExtractorProbe``), and the health-check liveness read. All
-/// app→daemon workloads ride the admitted gRPC session — see
+/// The connection carries the daemon's narrowed XPC surface:
+/// gRPC endpoint admission (``grpcAdmission``) and the signed-extractor
+/// probe (``runSignedExtractorProbe``). The health check probes the
+/// admitted gRPC path, and every workload rides the gRPC session — see
 /// ``DaemonGRPCSession`` and `plans/app-daemon-wire-contract.md`.
 ///
 /// `@unchecked Sendable`: `NSXPCConnection` is thread-safe for proxy access
@@ -78,7 +78,7 @@ public final class WikiDaemonConnection: @unchecked Sendable {
 
     private let connection: NSXPCConnection
 
-    private init(connection: NSXPCConnection) {
+    init(connection: NSXPCConnection) {
         self.connection = connection
     }
 
@@ -95,35 +95,38 @@ public final class WikiDaemonConnection: @unchecked Sendable {
 
     // MARK: - Health & invalidation (#878)
 
-    /// Probe the daemon with a real XPC message (a lightweight `queueSnapshot`
-    /// read). Returns `true` if the daemon responded within `timeout`, `false`
-    /// if the connection was invalidated, the proxy couldn't be obtained, or the
-    /// call timed out.
+    /// Probe the daemon's gRPC path with a full session bootstrap: XPC
+    /// admission over THIS connection (``grpcAdmission``) → channel connect
+    /// → exchange → capabilities check. Returns `true` if the admitted gRPC
+    /// path answered within `timeout`, `false` if the XPC connection was
+    /// invalidated, the admission or handshake failed, or the probe timed
+    /// out. A daemon whose XPC service is up but whose gRPC path is down
+    /// therefore reports unhealthy — gRPC is what every workload uses.
     ///
-    /// Three outcomes race: the XPC reply (success), the XPC error handler
-    /// (dead/invalidated connection), and a timeout (daemon hung or not
-    /// registered with launchd). The first to fire resumes a single
-    /// continuation; the others are no-ops via `ContinuationResumeBox`.
+    /// While no session has been admitted yet, the probe bootstraps one on
+    /// this same connection (the admission is per-connection and idempotent
+    /// within its bootstrap window), so pre-admission probing works exactly
+    /// as before.
     ///
-    /// This must NOT use a `TaskGroup`: a task group waits for ALL child tasks
-    /// to complete, and the XPC call task may never complete when the mach
-    /// service isn't registered (neither the reply nor the error handler fires).
-    /// That would hang the entire method past the timeout — a real bug that
-    /// caused the health ping loop and `healthCheckTimeoutParameterIsRespected`
-    /// to stall for ~128 s on systems without a daemon (#884).
+    /// The bootstrap runs in a detached child raced against the caller's
+    /// `timeout`; the first side to fire resumes a single continuation and
+    /// the others are no-ops via `ContinuationResumeBox`, so the method
+    /// always returns within `timeout` even when the mach service is wedged
+    /// or the gRPC channel hangs (#884 discipline: never a task group — it
+    /// would wait for the wedged child past the bound).
     public func healthCheck(timeout: TimeInterval = 5) async -> Bool {
         let box = ContinuationResumeBox()
 
         return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            // Timeout — fires if the daemon never responds (no LaunchAgent
-            // registered, or a half-open connection). This is what guarantees
-            // the method always returns within `timeout`.
+            // Timeout — fires if the daemon never answers (no mach service
+            // registered, or a hung gRPC channel). This guarantees the
+            // method always returns within `timeout`.
             let timeoutTask = Task.detached(priority: .userInitiated) {
                 do {
                     try await Task.sleep(for: .seconds(timeout))
                     box.resume(.success(false), cont)
                 } catch is CancellationError {
-                    // The health check completed before the timeout fired.
+                    // The probe completed before the timeout fired.
                 } catch {
                     DebugLog.store("WikiDaemonConnection.healthCheck timeout task failed unexpectedly: \(error)")
                 }
@@ -134,17 +137,16 @@ public final class WikiDaemonConnection: @unchecked Sendable {
                 box.resume(.success(value), cont)
             }
 
-            // XPC error handler — fires if the connection is dead/invalidated.
-            let proxy = self.connection.remoteObjectProxyWithErrorHandler { _ in
-                finish(false)
-            }
-            guard let daemon = proxy as? WikiDaemonProtocol else {
-                finish(false)
-                return
-            }
-            // XPC reply — fires if the daemon responds.
-            daemon.queueSnapshot { _ in
-                finish(true)
+            Task.detached(priority: .userInitiated) { [connection = self] in
+                do {
+                    let client = try await DaemonGRPCSession.bootstrap(connection: connection)
+                    client.close()
+                    finish(true)
+                } catch {
+                    DebugLog.store(
+                        "WikiDaemonConnection.healthCheck: gRPC bootstrap probe failed: \(error)")
+                    finish(false)
+                }
             }
         }
     }

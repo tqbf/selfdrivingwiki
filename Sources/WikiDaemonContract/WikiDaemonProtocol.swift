@@ -4,9 +4,10 @@ import Foundation
 /// The XPC contract between the `wikid` daemon and its clients.
 ///
 /// The workload contract moved to gRPC (see `plans/app-daemon-wire-contract.md`):
-/// XPC now carries ONLY the gRPC endpoint admission, the signed-extractor
-/// boundary probe, and a lightweight liveness read. The service lifecycle
-/// (connect, invalidation/interruption handlers) stays on `NSXPCConnection`.
+/// XPC now carries ONLY the gRPC endpoint admission and the signed-extractor
+/// boundary probe. The service lifecycle (connect, invalidation/interruption
+/// handlers) stays on `NSXPCConnection`; the app's health check probes the
+/// admitted gRPC path, not XPC.
 ///
 /// Uses `@objc` + `@escaping` reply closures (standard macOS XPC). Swift
 /// `Codable` types that are not `NSSecureCoding` are serialized to JSON
@@ -17,13 +18,6 @@ import Foundation
 /// `WikiDaemonXPCSurfaceContractTests` — a workload selector may not quietly
 /// return here; new app→daemon work belongs on the gRPC contract.
 @objc public protocol WikiDaemonProtocol {
-    /// Full snapshot of all queue items (JSON-encoded `QueueSnapshot`). No
-    /// workload caller remains — this selector survives as the daemon's
-    /// lightweight liveness probe: `WikiDaemonConnection.healthCheck` sends
-    /// one real XPC message and waits for the reply to decide
-    /// connected/reconnecting.
-    func queueSnapshot(reply: @escaping (Data) -> Void)
-
     /// Run the opt-in signed extractor process-boundary probe.
     /// The daemon uses only its bundled reviewed fixture and App Group files.
     /// Request and reply values use the versioned JSON envelopes below.

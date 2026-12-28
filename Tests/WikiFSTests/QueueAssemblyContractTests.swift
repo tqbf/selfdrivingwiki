@@ -38,7 +38,7 @@ struct QueueAssemblyContractTests {
         let workloadSource = try String(
             contentsOf: root.appendingPathComponent("Sources/wikid/main.swift"),
             encoding: .utf8)
-        // The shared queue verb handlers (XPC liveness read + domain socket):
+        // The shared queue verb handlers (domain socket + wikictl):
         // the macOS enum body between its declaration and the engine-less
         // `#else` fallback.
         let workloadStart = try #require(

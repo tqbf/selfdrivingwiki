@@ -30,8 +30,8 @@ public enum DaemonXPCError: Error, LocalizedError {
 /// gRPC endpoint (see `plans/app-daemon-wire-contract.md`).
 ///
 /// The former XPC backend was removed with the dead XPC workload surface:
-/// the remaining XPC selectors carry admission, the signed-extractor probe,
-/// and the health-check liveness read only.
+/// the remaining XPC selectors carry admission and the signed-extractor
+/// probe only; the app's health check probes the admitted gRPC path.
 ///
 /// See `plans/cli-domain-commands.md` Phase 1 and `plans/daemon-workloads.md`.
 public final class DaemonWorkloadClient: @unchecked Sendable {

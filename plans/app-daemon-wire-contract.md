@@ -122,15 +122,16 @@ four staging, two mutation/session, and two event-tier operations
 separately.
 
 `Sources/WikiDaemonContract/WikiDaemonProtocol.swift` declares
-**3 selectors** after the workload cutover: the production admission
-selector (`grpcAdmission`), the test-only signed-extractor probe, and one
-lightweight liveness read (`queueSnapshot`) that `WikiDaemonConnection.
-healthCheck` uses as its "is the daemon answering" probe. The reverse
-event-sink callback (`deliverEvent` on `WikiDaemonEventSink`) is gone with
-the firehose: events ride the gRPC `SubscribeEvents` stream. The workload
-contract is gRPC; every workload selector in the ledger below was REMOVED
-from the XPC protocol at cutover (the ledger records what moved, keyed by
-the selector it replaced). Each unary RPC below has an `<Rpc>Request` and
+**2 selectors** after the workload cutover: the production admission
+selector (`grpcAdmission`) and the test-only signed-extractor probe. The
+app's health check probes the admitted gRPC path
+(`DaemonGRPCSession.bootstrap` — admission → channel connect → exchange →
+capabilities), not XPC; the reverse event-sink callback (`deliverEvent` on
+`WikiDaemonEventSink`) is gone with the firehose: events ride the gRPC
+`SubscribeEvents` stream. The workload contract is gRPC; every workload
+selector in the ledger below was REMOVED from the XPC protocol at cutover
+(the ledger records what moved, keyed by the selector it replaced). Each
+unary RPC below has an `<Rpc>Request` and
 `<Rpc>Reply` unless noted. The ledger key names the coverage-test entry.
 Each workload entry requires a success fixture and the applicable
 negative or event fixtures listed here.

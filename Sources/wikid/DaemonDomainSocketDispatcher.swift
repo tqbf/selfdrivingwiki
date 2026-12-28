@@ -30,9 +30,8 @@ import WikiFSCore
 ///   reply payload is the unchanged `SearchRPCReply` JSON from
 ///   `WikiDaemon.searchData`. PR #1460's search behavior is untouched.
 /// - `queue`  — the payload is the unchanged `QueueRPCEnvelope` JSON pair.
-///   Routing goes through `DaemonQueueWorkload` (the same handler logic the
-///   XPC surface's liveness read serves), so the queue error taxonomy and
-///   engine-less stubs stay identical on both transports.
+///   Routing goes through `DaemonQueueWorkload`, so the queue error taxonomy
+///   and engine-less stubs stay identical across transports.
 /// - `wiki`   — registry + lifecycle: `listWikis`, `createWiki`, `deleteWiki`,
 ///   `renameWiki`, `resolveWiki`, each routing to the daemon's existing
 ///   registry methods (Phase 2). Delete inherits the daemon's full eviction.
@@ -306,8 +305,8 @@ final class DaemonDomainSocketDispatcher: @unchecked Sendable {
     // MARK: - queue
 
     private func queueReply(for request: DaemonDomainRequest) async throws -> Data {
-        // Each verb routes through the SAME shared handler the XPC surface's
-        // liveness read serves (`DaemonQueueWorkload`), so the daemon-side
+        // Each verb routes through the SAME shared handler (`DaemonQueueWorkload`),
+        // so the daemon-side
         // queue logic — error envelopes, ownership epoch stamps — is
         // identical on both transports. The bytes are the envelope payload
         // unchanged.

@@ -16,7 +16,7 @@ client — never a silent local revival of a second writer.
 | Client | Transport | Ops surface |
 |---|---|---|
 | App (all workloads) | gRPC session admitted over XPC (`grpcAdmission` → `DaemonGRPCSession`) | wiki store family, registry lifecycle, search, chat, queue engine, events (`SubscribeEvents`) |
-| App (connection lifecycle) | XPC (`WikiDaemonProtocol`): admission + health-check liveness read + signed-extractor probe | credential issuance, connected/reconnecting probing, extractor boundary probe |
+| App (connection lifecycle) | XPC (`WikiDaemonProtocol`): admission + signed-extractor probe only; the health check probes the admitted gRPC path | credential issuance, connected/reconnecting probing, extractor boundary probe |
 | `wikictl` (shipping) | App Group domain socket (`DaemonDomainSocketDispatcher`, `SearchSocketWire` framing) | CLI domain commands (already daemon-only) |
 | File Provider (P6) | App Group domain socket, read-only `projection` family | container listing, node lookup, content fetch, tokens, manifests |
 

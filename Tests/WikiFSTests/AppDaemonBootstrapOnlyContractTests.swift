@@ -4,10 +4,11 @@ import Testing
 
 /// Source contract: the post-cutover XPC surface. The workload contract is
 /// gRPC (plans/app-daemon-wire-contract.md); XPC carries the gRPC endpoint
-/// admission, the env-gated signed-extractor probe, and the health-check
-/// liveness read ONLY. This suite pins the exact selector set so a removed
-/// workload selector cannot quietly return to the XPC route: a new app→
-/// daemon workload belongs on the gRPC contract, never here.
+/// admission and the env-gated signed-extractor probe ONLY. The app's
+/// health check probes the admitted gRPC path, not XPC. This suite pins the
+/// exact selector set so a removed workload selector cannot quietly return
+/// to the XPC route: a new app→daemon workload belongs on the gRPC
+/// contract, never here.
 @Suite("App Daemon bootstrap-only contract")
 struct AppDaemonBootstrapOnlyContractTests {
 
@@ -41,15 +42,13 @@ struct AppDaemonBootstrapOnlyContractTests {
     /// The exact allowed XPC surface after the workload cutover:
     /// - `grpcAdmission` — credential issuance for the gRPC endpoint.
     /// - `runSignedExtractorProbe` — the env-gated test-only probe.
-    /// - `queueSnapshot` — the daemon's lightweight liveness read: the app's
-    ///   health check sends this one real XPC message and awaits the reply
-    ///   (see `WikiDaemonConnection.healthCheck`); it carries no workload
-    ///   duty. Adding ANY other selector requires a contract-level
-    ///   justification in the plan doc.
+    /// The app's health check probes the admitted gRPC path
+    /// (`DaemonGRPCSession.bootstrap`), NOT XPC — so no liveness selector
+    /// survives here either. Adding ANY selector requires a contract-level
+    /// justification in the plan doc.
     static let allowedSelectors: Set<String> = [
         "grpcAdmission",
         "runSignedExtractorProbe",
-        "queueSnapshot",
     ]
 
     @Test("the XPC protocol declares exactly the allowed surface")

@@ -105,8 +105,8 @@ final class WikiDaemonListenerDelegate: NSObject, NSXPCListenerDelegate {
 
 /// Bridges the `@objc WikiDaemonProtocol` (XPC requires @objc) to the pure-Swift
 /// `WikiDaemon`. Each method serializes JSON `Data` over XPC. The narrowed
-/// protocol carries the liveness read (`queueSnapshot`), the signed-extractor
-/// probe, and gRPC endpoint admission only — all workloads ride gRPC.
+/// protocol carries the signed-extractor probe and gRPC endpoint admission
+/// only — the health probe and all workloads ride gRPC.
 final class WikiDaemonExporter: NSObject, WikiDaemonProtocol, @unchecked Sendable {
     private let daemon: WikiDaemon
     private let lock = NSLock()
@@ -130,7 +130,6 @@ final class WikiDaemonExporter: NSObject, WikiDaemonProtocol, @unchecked Sendabl
     func dropStagedUploads() {
         daemon.dropStoreUploads(connectionID: connectionID)
     }
-
     /// Revoke the gRPC session bound to THIS connection (the admission path
     /// binds sessions to the XPC connection id). Idempotent. The liveness
     /// flag is set FIRST — under the same lock the admission mint reads —
@@ -192,31 +191,9 @@ final class WikiDaemonExporter: NSObject, WikiDaemonProtocol, @unchecked Sendabl
                 connectionID: connectionID, connectionIsLive: liveness))
         }
     }
-
-    // MARK: - Workload: queue engine (liveness probe)
-
-    // The one queue selector the narrowed protocol still carries. All other
-    // queue verbs live on the daemon's domain socket and gRPC surfaces;
-    // their shared handler logic is ``DaemonQueueWorkload`` below.
-
-    #if canImport(WikiFSEngine)
-    func queueSnapshot(reply: @escaping (Data) -> Void) {
-        let sendableReply = SendableDataReply(reply: reply)
-        Task { [daemon] in
-            sendableReply.reply(await DaemonQueueWorkload.queueSnapshot(daemon: daemon))
-        }
-    }
-    #else
-    // Engine-less macOS stub. The one selector the narrowed protocol still
-    // carries returns a typed envelope.
-    func queueSnapshot(reply: @escaping (Data) -> Void) {
-        reply(DaemonQueueWorkload.unavailableEnvelope(QueueDataPayload.self))
-    }
-    #endif
 }
 
-/// The daemon-side queue verb handlers shared by every transport: the XPC
-/// exporter (the liveness `queueSnapshot` read) and the domain-socket
+/// The daemon-side queue verb handlers shared by the domain-socket
 /// dispatcher (`wikictl`'s queue verbs). Each handler answers with the
 /// unchanged `QueueRPCEnvelope` bytes — error taxonomy, ownership epoch
 /// stamps, and engine-less fallbacks are identical across transports — and

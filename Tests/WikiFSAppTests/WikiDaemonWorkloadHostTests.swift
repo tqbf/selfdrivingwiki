@@ -16,10 +16,8 @@ import WikiDaemonContract
 /// Tests for the daemon workload host scaffold (Phase 0):
 ///
 /// 1. The daemon can construct a `QueueEngine` over a temp `queue.sqlite`.
-/// 2. `queueSnapshotData()` returns valid JSON that decodes to `QueueSnapshot`.
-/// 3. The full XPC round-trip works: app connects → calls `queueSnapshot` →
-///    daemon serves → app decodes.
-/// 4. `DaemonWorkloadClient` wraps the XPC call and decodes correctly.
+/// 2. The engine's snapshot returns valid `QueueSnapshot` values.
+/// 3. Ownership epoch + relinquishment semantics on the daemon host.
 ///
 /// See `plans/daemon-workloads.md` Phase 0 + correction C5.
 struct WikiDaemonWorkloadHostTests {
