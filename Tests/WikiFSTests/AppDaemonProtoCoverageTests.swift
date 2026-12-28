@@ -134,17 +134,19 @@ struct AppDaemonProtoCoverageTests {
         "AdmitSession", "GetCapabilities", "ListWikis", "SubscribeEvents",
     ]
 
-    /// The starting `pending-public` classification of
-    /// `plans/single-application-api.md`. Each tag names the tracking
-    /// issue for the move to `wiki.api.v1`. `ReadPayloadChunk` left this
-    /// set when its tag changed to `internal`: it reads session-scoped
-    /// staged payload handles by chunk index — internal store plumbing
-    /// (staged uploads and blob-family read-backs), not a public content
-    /// read; `wiki.api.v1` `ReadContent` serves the public reads.
+    /// The app–daemon RPCs whose `wiki.api.v1` counterparts the app is
+    /// adopting. Each tag names the tracking issue for the move. An RPC
+    /// leaves this set when the app no longer calls the app–daemon copy
+    /// and the copy retires (decision D4). `ReadPayloadChunk` left as
+    /// internal store plumbing. `GetCapabilities` (the session handshake
+    /// that carries the daemon instance binding), the three staged-upload
+    /// RPCs (the app's writes are internal store operations), and
+    /// `SubscribeEvents` (the app's queue UI needs the full internal event
+    /// vocabulary) are internal: `wiki.api.v1` serves their counterparts to
+    /// remote clients, and the app never moves off these copies.
     static let pendingPublicRPCs: Set<String> = [
-        "GetCapabilities", "ListWikis", "GetPage", "ListPages",
-        "BeginPayloadUpload", "AppendPayloadChunk", "CommitPayloadUpload",
-        "EnqueueItem", "CancelItem", "RetryItem", "SubscribeEvents",
+        "ListWikis", "GetPage", "ListPages",
+        "EnqueueItem", "CancelItem", "RetryItem",
     ]
 
     /// The api-scope tag carried by the comment line directly above each

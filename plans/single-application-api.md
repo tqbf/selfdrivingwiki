@@ -145,21 +145,18 @@ run the same authorization code and the same tests.
 
 ## The overlap between the two contracts
 
-`service.proto` declares 54 RPCs. This is the starting classification for
-the tags of D5. Phase 0 applies it. Phase 0 and the read adoption
-corrected it once: `ReadPayloadChunk` is internal, so 11 RPCs are
-`pending-public`.
+`service.proto` declares 54 RPCs. This is the classification for the
+tags of D5 after Phase 0 and the read adoption corrected it. A
+`pending-public` tag means the app is moving off the app–daemon copy. Six
+RPCs carry it.
 
-**`pending-public` (11).** Each has a counterpart in `wiki.api.v1`:
+**`pending-public` (6).** Each has a counterpart in `wiki.api.v1`:
 
 | `wikid.appdaemon.v1` | `wiki.api.v1` |
 | --- | --- |
-| `GetCapabilities` | `GetCapabilities` |
 | `ListWikis` | `ListWikis` |
 | `GetPage`, `ListPages` | `GetPage`, `ListPages` |
-| `BeginPayloadUpload`, `AppendPayloadChunk`, `CommitPayloadUpload` | `BeginUpload`, `WriteUpload`, `FinishUpload` |
 | `EnqueueItem`, `CancelItem`, `RetryItem` | `SubmitJob`, `CancelJob`, `RetryJob` |
-| `SubscribeEvents` | `WatchJobs`, for job events only |
 
 Three are adopted. The app calls `GetPage`, `ListPages`, and `ListWikis`
 through `wiki.api.v1` and no longer calls the app–daemon copies. The
@@ -170,11 +167,17 @@ resolved version id on `GetPage`, `created_at` on `PageSummary`, a sort
 order on `ListPages`, and `created_at`, `last_used_at`, and
 `home_page_id` on `Wiki`.
 
-Two items need care. The app binds its session credential to one daemon
-instance. The app–daemon `GetCapabilitiesReply` carries that instance ID.
-Phase 2 decides where the app reads it after it adopts `wiki.api.v1`.
-`SubscribeEvents` also streams registry and store events. That stream stays
-`internal` for those families.
+**Internal for the app, public for remote clients (5).** `wiki.api.v1`
+serves the counterparts to remote clients. The app keeps the app–daemon
+copies, because each one does internal work:
+
+- `GetCapabilities` is the session handshake. Its reply carries the daemon
+  instance ID that the app binds its credential to.
+- `BeginPayloadUpload`, `AppendPayloadChunk`, and `CommitPayloadUpload`
+  write staged payloads for internal store operations. The public upload
+  session is `BeginUpload`, `WriteUpload`, and `FinishUpload`.
+- `SubscribeEvents` streams the full event vocabulary that the app's queue
+  UI needs. `WatchJobs` carries job events only.
 
 **`internal` (29).** No public counterpart is planned in v1:
 
@@ -298,8 +301,10 @@ Each phase gets its own implementation plan with acceptance criteria.
   `wiki.api.v1` only if it also makes sense on a phone.
 - **The socket listener grants more than the network path.** D10 requires one
   authorization path and the same tests on both listeners.
-- **The app loses its daemon instance binding.** Phase 2 decides where the
-  app reads the instance ID before it adopts `wiki.api.v1` `GetCapabilities`.
+- **The app loses its daemon instance binding.** Resolved: the app keeps
+  the app–daemon `GetCapabilities`, which is the session handshake that
+  carries the instance ID. It is `internal`. `wiki.api.v1`
+  `GetCapabilities` serves remote clients.
 
 ## Conditions for full convergence
 

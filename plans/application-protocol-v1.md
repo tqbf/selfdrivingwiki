@@ -267,10 +267,11 @@ The first call for every client, before any other call. The reply carries:
 
 ### ListWikis(ListWikisRequest) → ListWikisReply
 
-Every wiki the caller may access. Paged. Order: display name by UTF-8 bytes
-ascending, then `WikiId` ascending. Each `Wiki` row carries `wiki_id`,
-`display_name`, `created_at` (when the wiki was created), `last_used_at`
-(when the caller last selected it — most-recently-used ordering input), and
+Every wiki the caller may access. Paged. Order: most recently used first,
+as the registry records it. A wiki moves to the front when a caller selects
+it. Wikis that no caller has selected keep their registration order. Each
+`Wiki` row carries `wiki_id`, `display_name`, `created_at` (when the wiki was
+created), `last_used_at` (when the caller last selected it), and
 `home_page_id` (the page the wiki's home navigation points at, when one is
 set).
 

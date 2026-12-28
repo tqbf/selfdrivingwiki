@@ -51,7 +51,7 @@ service AppDaemon {
   // The FIRST workload call on a session: version + capability handshake.
   // Always authenticated (missing/expired/revoked credential fails here
   // before anything else).
-  // api-scope: pending-public(#1528)
+  // api-scope: internal
   rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesReply);
 
   // The wiki registry, MRU-ordered.
@@ -61,7 +61,7 @@ service AppDaemon {
   // Live registry events. Server-streaming. Ends only on client cancel or
   // session revocation; daemon-side overflow/epoch change fails the stream
   // with RESYNC_REQUIRED and the client resyncs from authoritative state.
-  // api-scope: pending-public(#1531)
+  // api-scope: internal
   rpc SubscribeEvents(SubscribeEventsRequest) returns (stream DaemonEvent);
 
   // --- Registry mutations (step 2) ---
@@ -106,11 +106,11 @@ service AppDaemon {
 
   // --- Staged payload handles (step 2) ---
 
-  // api-scope: pending-public(#1529)
+  // api-scope: internal
   rpc BeginPayloadUpload(BeginPayloadUploadRequest) returns (BeginPayloadUploadReply);
-  // api-scope: pending-public(#1529)
+  // api-scope: internal
   rpc AppendPayloadChunk(AppendPayloadChunkRequest) returns (AppendPayloadChunkReply);
-  // api-scope: pending-public(#1529)
+  // api-scope: internal
   rpc CommitPayloadUpload(CommitPayloadUploadRequest) returns (CommitPayloadUploadReply);
   // api-scope: internal
   rpc ReadPayloadChunk(ReadPayloadChunkRequest) returns (ReadPayloadChunkReply);
