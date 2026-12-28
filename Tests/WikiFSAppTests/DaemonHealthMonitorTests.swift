@@ -115,19 +115,6 @@ struct WikiDaemonConnectionHealthTests {
         #expect(await connection.healthCheck(timeout: 2) == false)
     }
 
-    @Test func daemonProxyReturnsProxyOnFreshConnection() throws {
-        let connection = try #require(try? WikiDaemonConnection.connect())
-        _ = try connection.daemonProxy()
-        connection.invalidate()
-    }
-
-    @Test func daemonProxyUsesGuardLetNotForceCast() throws {
-        let connection = try #require(try? WikiDaemonConnection.connect())
-        do { _ = try connection.daemonProxy() }
-        catch { #expect(error is WikiDaemonError) }
-        connection.invalidate()
-    }
-
     @Test func setInvalidationHandlerIsCallable() throws {
         let connection = try #require(try? WikiDaemonConnection.connect())
         connection.setInvalidationHandler {}

@@ -187,22 +187,23 @@ struct AppDaemonSmoke {
         let wikis = try await client.listWikis()
         print("app-daemon-smoke: listed \(wikis.wikis.count) wiki(s) over gRPC")
 
-        // 3. Live registry event leg: scratch wiki over the legacy XPC
-        //    route (still production until cutover), event over gRPC.
+        // 3. Live registry event leg: scratch wiki over the gRPC session,
+        //    event over the gRPC hub.
         let stream = client.subscribeRegistryEvents()
         // Settle: the server registers the subscription when the RPC
         // lands; the smoke gives it a beat before the mutation.
         try await Task.sleep(for: .seconds(1))
         let scratchName = "Smoke \(UUID().uuidString.prefix(8))"
-        let created = try await connection.createWiki(name: scratchName)
+        let created = try await client.createWiki(.with { $0.name = scratchName })
         let event = try await firstEvent(from: stream, timeout: .seconds(15))
-        guard event.kind == .created, event.wikiID.value == created.id.rawValue else {
+        guard event.kind == .created,
+              event.wikiID.value == created.descriptor.id.value else {
             throw SmokeError.failed(
-                "expected .created for \(created.id.rawValue), got \(event.kind) "
+                "expected .created for \(created.descriptor.id.value), got \(event.kind) "
                     + "\(event.wikiID.value)")
         }
         print("app-daemon-smoke: received live .created event for the scratch wiki")
-        _ = try await connection.deleteWiki(id: created.id)
+        _ = try await client.deleteWiki(.with { $0.id.value = created.descriptor.id.value })
 
         // 4. Stop the daemon (verified identity, TERM) and require
         //    reconnect to a NEW instance.

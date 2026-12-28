@@ -11,14 +11,14 @@ import WikiDaemonGRPCContract
 import WikiFSEngine
 @testable import wikid
 
+// The gRPC chat lifecycle over the daemon's chat host. (The former
+// "matches the legacy exporter" parity legs were removed with the dead XPC
+// workload surface.)
 @Suite(.serialized, .timeLimit(.minutes(3)))
 struct GRPCChatStoreTests {
-    private struct LegacyReplyTimeout: Error {}
-
     private struct Fixture {
         let directory: URL
         let daemon: WikiDaemon
-        let exporter: WikiDaemonExporter
         let handlers: AppDaemonServiceProvider.Handlers
         let wiki: WikiID
         let session = DaemonSessionStore.SessionContext(
@@ -36,7 +36,6 @@ struct GRPCChatStoreTests {
             }
             catch { Self.remove(root); throw error }
             daemon = started
-            exporter = WikiDaemonExporter(daemon: started)
             handlers = makeGRPCStoreHandlers(daemon: started)
             do {
                 let data = try #require(await started.createWiki(name: "Chat fixture"))
@@ -96,26 +95,6 @@ struct GRPCChatStoreTests {
         func stateRequest(_ id: ChatID) -> AppDaemonGetChatSessionStateRequest {
             .with { $0.wikiID = wireWiki; $0.chatID.value = id.rawValue }
         }
-
-        func legacy(_ invoke: (@escaping (Data) -> Void) -> Void) async throws -> Data {
-            let (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            invoke { data in
-                continuation.yield(data)
-                continuation.finish()
-            }
-            return try await withThrowingTaskGroup(of: Data.self) { group in
-                group.addTask {
-                    for await data in stream { return data }
-                    throw CancellationError()
-                }
-                group.addTask {
-                    try await Task.sleep(for: .seconds(5))
-                    throw LegacyReplyTimeout()
-                }
-                defer { group.cancelAll() }
-                return try #require(try await group.next())
-            }
-        }
     }
 
     private func withFixture(_ run: (Fixture) async throws -> Void) async throws {
@@ -161,9 +140,9 @@ struct GRPCChatStoreTests {
                 #expect(failure.code == .invalidRequest)
                 #expect(failure.message == "GetChatDiagnostics requires a version")
             }
-            // An unsupported version rides as DATA, exactly like the legacy
-            // boundary: the version-failure snapshot carries no export
-            // binding, so there is nothing to acknowledge.
+            // An unsupported version rides as DATA: the version-failure
+            // snapshot carries no export binding, so there is nothing to
+            // acknowledge.
             let staleVersionReply = try await h.getChatDiagnostics(s, .with {
                 $0.chatID.value = chat.id.rawValue
                 $0.version = UInt32(ChatDiagnosticTypes.currentVersion) + 1
@@ -216,7 +195,7 @@ struct GRPCChatStoreTests {
         }
     }
 
-    @Test func lifecycleAndDurableFollowUpsMatchLegacyExporter() async throws {
+    @Test func lifecycleAndDurableFollowUps() async throws {
         try await withFixture { f in
             let store = try await f.daemon.domainCommandStore(wikiID: f.wiki)
             let h = f.handlers
@@ -230,72 +209,47 @@ struct GRPCChatStoreTests {
                 $0.wikiID = f.wireWiki; $0.firstMessage = first
                 $0.providerID = Fixture.providerID.rawValue; $0.modelID = Fixture.modelID.rawValue
             })
-            let grpcID = ChatID(rawValue: started.chatID.value)
-            let startData = try JSONEncoder().encode(ChatStartRequest(wikiID: f.wiki, firstMessage: first,
-                providerId: Fixture.providerID, modelId: Fixture.modelID))
-            let legacyStart = try JSONDecoder().decode(ChatStartReply.self, from: await f.legacy {
-                f.exporter.startChat(request: startData, reply: $0)
-            })
-            #expect(legacyStart.error == nil)
-            let legacyID = try #require(legacyStart.chatID)
-            #expect(grpcID != legacyID)
+            let id = ChatID(rawValue: started.chatID.value)
 
-            let grpc = try await h.getChatSessionState(s, f.stateRequest(grpcID))
-            let legacy = try await legacyState(f, legacyID)
-            #expect(grpc.turnState == .generating)
-            #expect(legacy.activeTurn?.state == .responding)
-            #expect(grpc.providerID == legacy.providerState.providerID?.rawValue)
-            #expect(grpc.modelID == legacy.providerState.modelID?.rawValue)
-            #expect(grpc.transcript.map(\.body) == (try legacy.transcriptOverlay.map(GRPCStoreMapping.chatTranscriptRow)).map(\.body))
-            #expect(!grpc.hasRunMetadata)
+            let state = try await h.getChatSessionState(s, f.stateRequest(id))
+            #expect(state.turnState == .generating)
+            #expect(state.providerID == Fixture.providerID.rawValue)
+            #expect(state.modelID == Fixture.modelID.rawValue)
+            #expect(!state.hasRunMetadata)
 
             _ = try await h.setChatConfigOption(s, .with {
                 $0.wikiID = f.wireWiki; $0.chatID = started.chatID
                 $0.optionID = option; $0.valueID = value
             })
-            let config = try JSONEncoder().encode(ChatConfigOptionRequest(wikiID: f.wiki, chatID: legacyID,
-                option: option, value: value))
-            try await legacySuccess(f) { f.exporter.setChatConfigOption(request: config, reply: $0) }
             // The gRPC snapshot has no field for the selected config value.
-            // Verify the provider-confirmed selection in both persisted chats.
-            for id in [grpcID, legacyID] {
-                let chat = try await store.getChat(id: id)
-                #expect(chat.effectiveThinkingOptionID?.rawValue == value)
-            }
-            let configured = try await h.getChatSessionState(s, f.stateRequest(grpcID))
+            // Verify the provider-confirmed selection in the persisted chat.
+            let chat = try await store.getChat(id: id)
+            #expect(chat.effectiveThinkingOptionID?.rawValue == value)
+            let configured = try await h.getChatSessionState(s, f.stateRequest(id))
             #expect(!configured.hasRunMetadata)
 
             _ = try await h.stopChat(s, .with { $0.wikiID = f.wireWiki; $0.chatID = started.chatID })
-            let stop = try JSONEncoder().encode(ChatStopRequest(wikiID: f.wiki, chatID: legacyID))
-            _ = try await f.legacy { receive in f.exporter.stopChat(request: stop) { receive(Data()) } }
-            let stopped = try await h.getChatSessionState(s, f.stateRequest(grpcID))
+            let stopped = try await h.getChatSessionState(s, f.stateRequest(id))
             #expect(stopped.lifecycle == .closed)
-            #expect((try await legacyState(f, legacyID)).lifecycle == .closed)
 
             _ = try await h.continueChat(s, .with {
                 $0.wikiID = f.wireWiki; $0.chatID = started.chatID; $0.userText = continuation
             })
-            let resume = try JSONEncoder().encode(ChatContinueRequest(wikiID: f.wiki, chatID: legacyID, message: continuation))
-            try await legacySuccess(f) { f.exporter.continueChat(request: resume, reply: $0) }
 
             _ = try await h.sendChatMessage(s, .with {
                 $0.wikiID = f.wireWiki; $0.chatID = started.chatID; $0.userText = followUp
             })
-            let send = try JSONEncoder().encode(ChatMessageRequest(wikiID: f.wiki, chatID: legacyID, message: followUp))
-            try await legacySuccess(f) { f.exporter.sendChatMessage(request: send, reply: $0) }
 
-            for id in [grpcID, legacyID] {
-                let page = try await store.readChatTranscriptPage(chatID: id, after: nil, limit: 20)
-                let messages = page.items.compactMap { row -> String? in
-                    guard case .message(let message) = row.item, message.role == .user else { return nil }
-                    return message.text
-                }
-                #expect(messages == [first, continuation, followUp])
-                let chat = try await store.getChat(id: id)
-                #expect(chat.modelProviderId == Fixture.providerID)
-                #expect(chat.modelId == Fixture.modelID)
-                #expect(chat.configuredThinkingOptionID?.rawValue == value)
+            let page = try await store.readChatTranscriptPage(chatID: id, after: nil, limit: 20)
+            let messages = page.items.compactMap { row -> String? in
+                guard case .message(let message) = row.item, message.role == .user else { return nil }
+                return message.text
             }
+            #expect(messages == [first, continuation, followUp])
+            let persisted = try await store.getChat(id: id)
+            #expect(persisted.modelProviderId == Fixture.providerID)
+            #expect(persisted.modelId == Fixture.modelID)
+            #expect(persisted.configuredThinkingOptionID?.rawValue == value)
         }
     }
 
@@ -323,23 +277,11 @@ struct GRPCChatStoreTests {
             #expect(chat.configuredThinkingOptionID?.rawValue == "high")
             let state = try await f.handlers.getChatSessionState(f.session, f.stateRequest(id))
             let projection = try ChatSyncSnapshotEnvelope.decodeData(state.syncSnapshotEnvelope).projection
-            #expect(projection == (try await legacyState(f, id)))
+            #expect(projection.chatID == id)
             #expect(state.generation == projection.generation.rawValue)
             #expect(state.lastIncludedSequence == projection.lastIncludedSequence.rawValue)
             #expect(state.committedCursor.rawValue == projection.committedCursor.rawValue)
         }
-    }
-
-    private func legacyState(_ f: Fixture, _ id: ChatID) async throws -> ChatSyncProjection {
-        let request = try JSONEncoder().encode(ChatSessionStateRequest(wikiID: f.wiki, chatID: id))
-        return try ChatSyncSnapshotEnvelope.decodeData(await f.legacy {
-            f.exporter.chatSessionState(request: request, reply: $0)
-        }).projection
-    }
-
-    private func legacySuccess(_ f: Fixture, _ invoke: (@escaping (Data) -> Void) -> Void) async throws {
-        let reply = try JSONDecoder().decode(ChatErrorReply.self, from: await f.legacy(invoke))
-        try #require(reply.error == nil)
     }
 
     @Test func coordinatorDispatchesAuthenticatedGetChatSessionState() async throws {

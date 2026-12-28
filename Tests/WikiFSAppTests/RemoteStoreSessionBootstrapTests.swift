@@ -109,7 +109,7 @@ struct RemoteStoreSessionBootstrapTests {
             requestID: UUID().uuidString, family: .store,
             operation: operation.rawValue,
             payload: try DaemonStoreWire.encode(storeRequest))
-        let reply = try await transport.send(domainRequest, sinkRegistrationID: nil)
+        let reply = try await transport.send(domainRequest)
         if let domainError = reply.error {
             Issue.record(
                 "domain rejection \(domainError.code.rawValue): \(domainError.message)")

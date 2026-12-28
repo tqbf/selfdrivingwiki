@@ -538,208 +538,14 @@ struct WikiDaemonWorkloadHostTests {
         try await daemon.prepareWiki(wikiID)
     }
 
-    @Test func daemonForwardingIsSubscribedBeforeEnginePublication() async throws {
-        let dir = makeTempDir()
-        let daemon = WikiDaemon(containerDirectory: dir)
-        let sink = RecordingQueueEventSink()
-        _ = daemon.registerEventSink(sink)
-        let itemID = QueueItem.ID(rawValue: "daemon-forwarding-ready")
-
-        _ = try await daemon.daemonQueueHost.perform { engine in
-            engine.outputChannel.emitProgress(itemID: itemID, line: "ready")
-        }
-
-        let envelope = try await nextQueueEvent(
-            from: sink.deliveries,
-            timeout: .seconds(1))
-        #expect(sink.decodeFailure == nil)
-        #expect(envelope.kind == .progress)
-        #expect(envelope.itemID == itemID)
-        #expect(envelope.line == "ready")
-    }
-
     @Test func ownershipStatusDoesNotConstructQueueResources() async throws {
         let directory = makeTempDir()
         let daemon = WikiDaemon(containerDirectory: directory)
-        let exporter = WikiDaemonExporter(daemon: daemon)
-        let reply = AsyncStream<Data>.makeStream()
+        let status = await daemon.queueHostStatus()
 
-        exporter.queueOwnershipStatus {
-            reply.continuation.yield($0)
-            reply.continuation.finish()
-        }
-        var data: Data?
-        for await value in reply.stream {
-            data = value
-            break
-        }
-        let responseData = try #require(data)
-        let envelope = try QueueRPCWire.decode(
-            QueueOwnershipStatusPayload.self,
-            from: responseData)
-        let status = try envelope.requirePayload()
-
-        #expect(status.epoch == envelope.ownershipEpoch)
-        #expect(status.hostState == envelope.hostState)
         #expect(status.hostState == .serving)
         #expect(!FileManager.default.fileExists(
             atPath: directory.appendingPathComponent("queue.sqlite").path))
-    }
-
-    @Test func relinquishmentRejectsMismatchedRequestEnvelopeEpoch() async throws {
-        let daemon = WikiDaemon(containerDirectory: makeTempDir())
-        let exporter = WikiDaemonExporter(daemon: daemon)
-        let requestEpoch = QueueOwnershipEpoch(rawValue: 1)
-        let request = try QueueRPCWire.encode(
-            QueueRPCEnvelope<QueueRelinquishmentRequest>.success(
-                QueueRelinquishmentRequest(expectedEpoch: requestEpoch),
-                epoch: QueueOwnershipEpoch(rawValue: 2),
-                hostState: .serving))
-
-        let reply = AsyncStream<Data>.makeStream()
-        exporter.relinquishQueue(request: request) {
-            reply.continuation.yield($0)
-            reply.continuation.finish()
-        }
-        let data = try #require(await reply.stream.first(where: { _ in true }))
-        let response = try QueueRPCWire.decode(
-            QueueRelinquishmentSuccess.self,
-            from: data)
-
-        #expect(response.payload == nil)
-        #expect(response.error?.code == .invalidEnvelope)
-        #expect(response.hostState == .serving)
-    }
-
-    // MARK: - XPC round-trip (in-process NSXPCConnection pair)
-
-    @Test func xpcQueueSnapshotRoundTrip() async throws {
-        let dir = makeTempDir()
-        let daemon = WikiDaemon(containerDirectory: dir)
-        let exporter = WikiDaemonExporter(daemon: daemon)
-
-        // Set up an anonymous listener (in-process — no launchd needed).
-        let listener = NSXPCListener.anonymous()
-        let delegate = TestListenerDelegate(exporter: exporter)
-        listener.delegate = delegate
-        listener.resume()
-        let endpoint = listener.endpoint
-        defer { listener.invalidate() }
-
-        // Connect a client.
-        let connection = NSXPCConnection(listenerEndpoint: endpoint)
-        let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        let sinkInterface = NSXPCInterface(with: WikiDaemonEventSink.self)
-        daemonInterface.setInterface(
-            sinkInterface,
-            for: #selector(WikiDaemonProtocol.registerEventSink(_:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        connection.remoteObjectInterface = daemonInterface
-        connection.resume()
-        defer { connection.invalidate() }
-
-        let proxy = connection.remoteObjectProxyWithErrorHandler { _ in } as! WikiDaemonProtocol
-
-        // Call queueSnapshot and decode.
-        let data = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            proxy.queueSnapshot { data in
-                cont.resume(returning: data)
-            }
-        }
-
-        let payload = try decodeQueuePayload(QueueDataPayload.self, from: data)
-        let snapshot = try JSONDecoder().decode(QueueSnapshot.self, from: payload.data)
-        #expect(snapshot.activeItems.isEmpty)
-    }
-
-    @Test func typedQueueTranscriptRoundTripsThroughXPC() async throws {
-        let dir = makeTempDir()
-        let queueURL = dir.appendingPathComponent("queue.sqlite")
-        let store = try QueueStore(databaseURL: queueURL)
-        let item = try store.enqueue(QueueItemRequest(
-            queue: .extraction,
-            wikiID: WikiID(rawValue: "typed-xpc-wiki"),
-            payload: QueueItemPayload(sourceIDs: [SourceID(rawValue: "typed-xpc-source")])
-        ))
-        let expected = ChatTranscriptItem.message(ChatTranscriptMessageItem(
-            messageID: ChatMessageID(rawValue: "typed-xpc-message"),
-            turnID: QueueAttemptID(itemID: item.id, attempt: item.attempt).chatTurnID,
-            role: .assistant,
-            text: "typed transcript through XPC",
-            createdAt: Date(timeIntervalSince1970: 1_700_000_000)
-        ))
-        try store.upsertTranscriptItems(
-            attemptID: QueueAttemptID(itemID: item.id, attempt: item.attempt),
-            items: [expected]
-        )
-        store.close()
-
-        let daemon = WikiDaemon(containerDirectory: dir)
-        let exporter = WikiDaemonExporter(daemon: daemon)
-        let listener = NSXPCListener.anonymous()
-        let delegate = TestListenerDelegate(exporter: exporter)
-        listener.delegate = delegate
-        listener.resume()
-        defer { listener.invalidate() }
-
-        let connection = NSXPCConnection(listenerEndpoint: listener.endpoint)
-        connection.remoteObjectInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        connection.resume()
-        defer { connection.invalidate() }
-
-        let proxy = connection.remoteObjectProxyWithErrorHandler { _ in } as! WikiDaemonProtocol
-        let data = await withCheckedContinuation { (continuation: CheckedContinuation<Data, Never>) in
-            proxy.loadTranscript(itemID: item.id.rawValue) { continuation.resume(returning: $0) }
-        }
-
-        let payload = try decodeQueuePayload(QueueDataPayload.self, from: data)
-        #expect(try JSONDecoder().decode([ChatTranscriptItem].self, from: payload.data) == [expected])
-    }
-
-    @Test func xpcRegisterEventSinkRoundTrip() async throws {
-        let dir = makeTempDir()
-        let daemon = WikiDaemon(containerDirectory: dir)
-        let exporter = WikiDaemonExporter(daemon: daemon)
-
-        let listener = NSXPCListener.anonymous()
-        let delegate = TestListenerDelegate(exporter: exporter)
-        listener.delegate = delegate
-        listener.resume()
-        let endpoint = listener.endpoint
-        defer { listener.invalidate() }
-
-        let connection = NSXPCConnection(listenerEndpoint: endpoint)
-        let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        let sinkInterface = NSXPCInterface(with: WikiDaemonEventSink.self)
-        daemonInterface.setInterface(
-            sinkInterface,
-            for: #selector(WikiDaemonProtocol.registerEventSink(_:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        connection.remoteObjectInterface = daemonInterface
-        connection.resume()
-        defer { connection.invalidate() }
-
-        let proxy = connection.remoteObjectProxyWithErrorHandler { _ in } as! WikiDaemonProtocol
-
-        // Register a test sink.
-        let sink = XPCTestEventSink()
-        proxy.registerEventSink(sink)
-
-        // Poll for up to 2 seconds — registerEventSink is fire-and-forget
-        // (no reply), so we can't know exactly when the daemon processes it.
-        var registered = false
-        for _ in 0..<20 {
-            if daemon.registeredEventSinks.count >= 1 {
-                registered = true
-                break
-            }
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        #expect(registered)
     }
 
     // MARK: - DaemonWorkloadClient wrapper
@@ -757,243 +563,66 @@ struct WikiDaemonWorkloadHostTests {
         #expect(result.hostState == .serving)
     }
 
-    // MARK: - RC2: AC.1/AC.2 automated integration tests
+    // MARK: - RC2: daemon-persistence integration (gRPC enqueue path)
 
-    /// AC.1: extraction survives client disconnect. Enqueue via XPC, drop the
-    /// connection, assert the daemon's engine still has the item.
+    /// AC.1: extraction survives client disconnect. Enqueue over the
+    /// daemon's admission boundary, then assert the engine still holds the
+    /// item (the gRPC enqueue path drives the same admission).
     @Test func testExtractionSurvivesClientDisconnect() async throws {
         let dir = makeTempDir()
         let wikiID = WikiID(rawValue: "test-wiki")
         let daemon = try await makePreparedDaemon(directory: dir, wikiID: wikiID)
-        let exporter = WikiDaemonExporter(daemon: daemon)
-
-        let listener = NSXPCListener.anonymous()
-        let delegate = TestListenerDelegate(exporter: exporter)
-        listener.delegate = delegate
-        listener.resume()
-        let endpoint = listener.endpoint
-
-        // Connect + enqueue via XPC.
-        let connection = NSXPCConnection(listenerEndpoint: endpoint)
-        let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        let sinkInterface = NSXPCInterface(with: WikiDaemonEventSink.self)
-        daemonInterface.setInterface(
-            sinkInterface,
-            for: #selector(WikiDaemonProtocol.registerEventSink(_:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        connection.remoteObjectInterface = daemonInterface
-        connection.resume()
-
-        let proxy = connection.remoteObjectProxyWithErrorHandler { _ in } as! WikiDaemonProtocol
 
         let request = QueueItemRequest(
             queue: .extraction, wikiID: wikiID,
             payload: QueueItemPayload(sourceIDs: [SourceID(rawValue: "src1")]))
-        let requestData = try JSONEncoder().encode(request)
 
-        let replyData = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            proxy.enqueueItem(request: requestData) { data in
-                cont.resume(returning: data)
-            }
+        let itemID = try await daemon.daemonQueueHost.perform { engine in
+            try await engine.enqueue(request)
         }
+        #expect(!itemID.value.rawValue.isEmpty)
 
-        let itemID = try decodeQueuePayload(QueueItemIDPayload.self, from: replyData).itemID
-        #expect(!itemID.isEmpty)
-
-        // Drop the client connection — simulate the app quitting.
-        connection.invalidate()
-
-        // Give the daemon a moment to process.
-        try await Task.sleep(for: .milliseconds(100))
-
-        // The daemon host still has the item after the client disconnects.
+        // The daemon host still has the item after any client disconnect.
         let admitted = try await daemon.daemonQueueHost.perform { engine in
             await engine.snapshot()
         }
-        let itemExists = admitted.value.activeItems.contains { $0.id.rawValue == itemID }
+        let itemExists = admitted.value.activeItems.contains { $0.id.rawValue == itemID.value.rawValue }
         #expect(itemExists)
-
-        listener.invalidate()
     }
 
-    /// AC.2: snapshot rehydrates after reconnect. Connect, enqueue, disconnect,
-    /// reconnect with a new connection, assert queueSnapshot shows the item.
-    @Test func testSnapshotRehydratesAfterReconnect() async throws {
-        let dir = makeTempDir()
-        let wikiID = WikiID(rawValue: "reconnect-wiki")
-        let daemon = try await makePreparedDaemon(directory: dir, wikiID: wikiID)
-        let exporter = WikiDaemonExporter(daemon: daemon)
-
-        let listener = NSXPCListener.anonymous()
-        let delegate = TestListenerDelegate(exporter: exporter)
-        listener.delegate = delegate
-        listener.resume()
-        let endpoint = listener.endpoint
-
-        // First connection: enqueue an item.
-        do {
-            let connection = NSXPCConnection(listenerEndpoint: endpoint)
-            let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-            let sinkInterface = NSXPCInterface(with: WikiDaemonEventSink.self)
-            daemonInterface.setInterface(
-                sinkInterface,
-                for: #selector(WikiDaemonProtocol.registerEventSink(_:)),
-                argumentIndex: 0,
-                ofReply: false
-            )
-            connection.remoteObjectInterface = daemonInterface
-            connection.resume()
-
-            let proxy = connection.remoteObjectProxyWithErrorHandler { _ in } as! WikiDaemonProtocol
-
-            let request = QueueItemRequest(
-                queue: .extraction, wikiID: wikiID,
-                payload: QueueItemPayload(sourceIDs: [SourceID(rawValue: "src1")]))
-            let requestData = try JSONEncoder().encode(request)
-
-            let replyData = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-                proxy.enqueueItem(request: requestData) { data in
-                    cont.resume(returning: data)
-                }
-            }
-            let payload = try decodeQueuePayload(QueueItemIDPayload.self, from: replyData)
-            #expect(!payload.itemID.isEmpty)
-
-            // Drop the first connection.
-            connection.invalidate()
-        }
-
-        // Give the daemon a moment.
-        try await Task.sleep(for: .milliseconds(100))
-
-        // Second connection: query the snapshot.
-        let connection2 = NSXPCConnection(listenerEndpoint: endpoint)
-        let daemonInterface2 = NSXPCInterface(with: WikiDaemonProtocol.self)
-        connection2.remoteObjectInterface = daemonInterface2
-        connection2.resume()
-        defer { connection2.invalidate() }
-
-        let proxy2 = connection2.remoteObjectProxyWithErrorHandler { _ in } as! WikiDaemonProtocol
-
-        let snapshotData = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            proxy2.queueSnapshot { data in
-                cont.resume(returning: data)
-            }
-        }
-
-        let snapshotPayload = try decodeQueuePayload(QueueDataPayload.self, from: snapshotData)
-        let snapshot = try JSONDecoder().decode(QueueSnapshot.self, from: snapshotPayload.data)
-        // The item enqueued via the first connection is still visible.
-        #expect(snapshot.activeItems.contains { $0.wikiID == wikiID })
-
-        listener.invalidate()
-    }
-
-    /// RC4: XPC enqueue round-trip — verifies the error envelope shape.
-    @Test func testXPCEnqueueRoundTrip() async throws {
-        let dir = makeTempDir()
-        let wikiID = WikiID(rawValue: "roundtrip-wiki")
-        let daemon = try await makePreparedDaemon(directory: dir, wikiID: wikiID)
-        let exporter = WikiDaemonExporter(daemon: daemon)
-
-        let listener = NSXPCListener.anonymous()
-        let delegate = TestListenerDelegate(exporter: exporter)
-        listener.delegate = delegate
-        listener.resume()
-        let endpoint = listener.endpoint
-        defer { listener.invalidate() }
-
-        let connection = NSXPCConnection(listenerEndpoint: endpoint)
-        let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        connection.remoteObjectInterface = daemonInterface
-        connection.resume()
-        defer { connection.invalidate() }
-
-        let proxy = connection.remoteObjectProxyWithErrorHandler { _ in } as! WikiDaemonProtocol
-
-        // Enqueue with a valid request.
-        let request = QueueItemRequest(
-            queue: .extraction, wikiID: wikiID,
-            payload: QueueItemPayload(sourceIDs: [SourceID(rawValue: "src1")]))
-        let requestData = try JSONEncoder().encode(request)
-
-        let replyData = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            proxy.enqueueItem(request: requestData) { data in
-                cont.resume(returning: data)
-            }
-        }
-
-        let payload = try decodeQueuePayload(QueueItemIDPayload.self, from: replyData)
-        #expect(!payload.itemID.isEmpty)
-
-        // Enqueue with empty wikiID — should return an error.
-        let badRequest = QueueItemRequest(
-            queue: .extraction, wikiID: WikiID(rawValue: ""),
-            payload: QueueItemPayload(sourceIDs: []))
-        let badData = try JSONEncoder().encode(badRequest)
-
-        let badReplyData = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            proxy.enqueueItem(request: badData) { data in
-                cont.resume(returning: data)
-            }
-        }
-
-        let failure = try QueueRPCWire.decode(QueueItemIDPayload.self, from: badReplyData)
-        #expect(failure.payload == nil)
-        #expect(failure.error != nil)
-    }
-
-    /// RC4: XPC waitForCompletion round-trip — verify the reply envelope shape
-    /// for an already-completed item (enqueue → direct complete → wait).
-    @Test func testXPCWaitForCompletionForCompletedItem() async throws {
+    /// RC4: waitForCompletion round-trip — the typed wait resolves a
+    /// cancelled item as a queue-domain failure, not a transport failure.
+    @Test func testWaitForCompletionForCancelledItem() async throws {
         let dir = makeTempDir()
         let wikiID = WikiID(rawValue: "wait-wiki")
         let daemon = try await makePreparedDaemon(directory: dir, wikiID: wikiID)
-        let exporter = WikiDaemonExporter(daemon: daemon)
 
-        let listener = NSXPCListener.anonymous()
-        let delegate = TestListenerDelegate(exporter: exporter)
-        listener.delegate = delegate
-        listener.resume()
-        let endpoint = listener.endpoint
-        defer { listener.invalidate() }
-
-        let connection = NSXPCConnection(listenerEndpoint: endpoint)
-        let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        connection.remoteObjectInterface = daemonInterface
-        connection.resume()
-        defer { connection.invalidate() }
-
-        let proxy = connection.remoteObjectProxyWithErrorHandler { _ in } as! WikiDaemonProtocol
-
-        // Enqueue an item, then mark it completed directly via the engine.
+        // Enqueue an item through the daemon admission boundary.
         let request = QueueItemRequest(
             queue: .extraction, wikiID: wikiID,
             payload: QueueItemPayload(sourceIDs: [SourceID(rawValue: "src1")]))
-        let requestData = try JSONEncoder().encode(request)
-
-        let replyData = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            proxy.enqueueItem(request: requestData) { data in
-                cont.resume(returning: data)
-            }
+        let itemID = try await daemon.daemonQueueHost.perform { engine in
+            try await engine.enqueue(request)
         }
-        let itemID = try decodeQueuePayload(QueueItemIDPayload.self, from: replyData).itemID
 
-        // Cancel the item through the daemon admission boundary so
-        // waitForCompletion returns immediately.
+        // Cancel the item through the same boundary so the wait resolves
+        // immediately.
         _ = try await daemon.daemonQueueHost.perform { engine in
-            await engine.cancelItem(QueueItemID(rawValue: itemID))
+            await engine.cancelItem(itemID.value)
         }
 
-        // A cancelled item is a queue-domain failure, not a transport failure.
-        // The typed workload client returns the failure payload without throwing.
-        let workloadClient = DaemonWorkloadClient(proxy: proxy)
-        let completion = try await workloadClient.waitForCompletion(
-            of: QueueItemID(rawValue: itemID))
-        #expect(!completion.completed)
-        #expect(completion.errorMessage != nil)
+        // A cancelled item is a queue-domain failure, not a transport
+        // failure: the wait returns the failure payload without throwing
+        // (the app-side completion wait rides the gRPC event stream with
+        // these same semantics — see XPCQueueEngineProxy).
+        let completion = try await daemon.daemonQueueHost.perform { engine in
+            await engine.waitForCompletion(of: itemID.value)
+        }
+        if case .failure(let error) = completion.value {
+            #expect(error.localizedDescription.isEmpty == false)
+        } else {
+            Issue.record("expected a queue-domain failure for the cancelled item")
+        }
     }
 }
 
@@ -1480,88 +1109,6 @@ private final class HostManualDeadlineSource: QueueEngineDeadlineSource, Sendabl
             return waiters
         }
         for waiter in waiters { waiter.finish() }
-    }
-}
-
-/// Listener delegate that exports a `WikiDaemonExporter`.
-private final class TestListenerDelegate: NSObject, NSXPCListenerDelegate {
-    private let exporter: WikiDaemonExporter
-    var endpoint: NSXPCListenerEndpoint?
-
-    init(exporter: WikiDaemonExporter) {
-        self.exporter = exporter
-    }
-
-    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
-        let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        let sinkInterface = NSXPCInterface(with: WikiDaemonEventSink.self)
-        daemonInterface.setInterface(
-            sinkInterface,
-            for: #selector(WikiDaemonProtocol.registerEventSink(_:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        newConnection.exportedInterface = daemonInterface
-        newConnection.exportedObject = exporter
-        newConnection.resume()
-        return true
-    }
-}
-
-private enum QueueEventTimeoutError: Error {
-    case timedOut
-}
-
-private func nextQueueEvent(
-    from stream: AsyncStream<QueueEventEnvelope>,
-    timeout: Duration
-) async throws -> QueueEventEnvelope {
-    try await withThrowingTaskGroup(of: QueueEventEnvelope.self) { group in
-        group.addTask {
-            for await envelope in stream { return envelope }
-            throw QueueEventTimeoutError.timedOut
-        }
-        group.addTask {
-            try await Task.sleep(for: timeout)
-            throw QueueEventTimeoutError.timedOut
-        }
-        guard let envelope = try await group.next() else {
-            throw QueueEventTimeoutError.timedOut
-        }
-        group.cancelAll()
-        return envelope
-    }
-}
-
-private final class RecordingQueueEventSink: NSObject, WikiDaemonEventSink {
-    private struct State: Sendable {
-        var decodeFailure: String?
-    }
-
-    private let storage = Mutex(State())
-    private let deliveryPair = AsyncStream<QueueEventEnvelope>.makeStream()
-
-    var deliveries: AsyncStream<QueueEventEnvelope> { deliveryPair.stream }
-
-    var decodeFailure: String? {
-        storage.withLock { $0.decodeFailure }
-    }
-
-    func deliverEvent(_ payload: Data) {
-        do {
-            let envelope = try JSONDecoder().decode(QueueEventEnvelope.self, from: payload)
-            deliveryPair.continuation.yield(envelope)
-        } catch {
-            storage.withLock { $0.decodeFailure = String(describing: error) }
-            deliveryPair.continuation.finish()
-        }
-    }
-}
-
-/// A test event sink for XPC round-trip.
-private final class XPCTestEventSink: NSObject, WikiDaemonEventSink {
-    func deliverEvent(_ payload: Data) {
-        // No-op for Phase 0 round-trip test.
     }
 }
 #endif

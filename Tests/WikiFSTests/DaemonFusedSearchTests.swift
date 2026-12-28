@@ -71,13 +71,13 @@ struct DaemonFusedSearchTests {
     // MARK: - Fixture
 
     /// In-process fixture daemon + the store transport the app uses, wired
-    /// through `WikiDaemonExporter.storeOperation` (the same invoker seam an
+    /// through `FixtureStoreExporter.storeOperation` (the same invoker seam an
     /// XPC connection vends). The daemon embeds through the installed test
     /// embedder; its Tantivy runtime lives under the fixture container.
     private final class Fixture {
         let container: URL
         let daemon: WikiDaemon
-        let exporter: WikiDaemonExporter
+        let exporter: FixtureStoreExporter
         let wikiID: WikiID
         let store: RemoteWikiStore
 
@@ -90,9 +90,9 @@ struct DaemonFusedSearchTests {
                 testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0, sourceEmbeddingPolicy: $1) })
             let data = try #require(daemon.testFixtureCreateWiki(name: wikiName))
             wikiID = try JSONDecoder().decode(WikiDescriptor.self, from: data).id
-            exporter = WikiDaemonExporter(daemon: daemon)
+            exporter = FixtureStoreExporter(daemon: daemon)
             store = RemoteWikiStore(
-                transport: XPCStoreTransport(
+                transport: InProcessStoreTransport(
                     invoker: { [exporter] wikiID, request, reply in
                         exporter.storeOperation(wikiID, request: request, reply: reply)
                     },

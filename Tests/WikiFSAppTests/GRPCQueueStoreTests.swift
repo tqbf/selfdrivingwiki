@@ -11,12 +11,15 @@ import WikiFSCore
 import WikiFSEngine
 @testable import wikid
 
+// The gRPC queue lifecycle over the daemon's queue store. (The former
+// "matches the exporter" parity legs were removed with the dead XPC
+// workload surface; the socket CLI path shares the same
+// `DaemonQueueWorkload` handlers for the verbs it serves.)
 @Suite(.serialized, .timeLimit(.minutes(3)))
 struct GRPCQueueStoreTests {
     private struct Fixture {
         let directory: URL
         let daemon: WikiDaemon
-        let exporter: WikiDaemonExporter
         let handlers: AppDaemonServiceProvider.Handlers
         let wiki: WikiID
         let store: QueueStore
@@ -28,7 +31,6 @@ struct GRPCQueueStoreTests {
             directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             daemon = WikiDaemon(containerDirectory: directory)
-            exporter = WikiDaemonExporter(daemon: daemon)
             handlers = makeGRPCStoreHandlers(daemon: daemon)
             do {
                 wiki = try Self.createWiki(daemon, name: "Queue fixture")
@@ -51,35 +53,6 @@ struct GRPCQueueStoreTests {
             catch { Issue.record("Fixture cleanup failed: \(error)") }
         }
 
-        func legacy<T: Codable & Sendable>(
-            _ type: T.Type, _ invoke: (@escaping (Data) -> Void) -> Void
-        ) async throws -> QueueRPCEnvelope<T> {
-            // Cancelling the consumer ends the stream even if the exporter never calls back.
-            let (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            invoke { data in
-                continuation.yield(data)
-                continuation.finish()
-            }
-            let data = try await withThrowingTaskGroup(of: Data.self) { group in
-                group.addTask {
-                    for await data in stream { return data }
-                    throw CancellationError()
-                }
-                group.addTask {
-                    try await Task.sleep(for: .seconds(5))
-                    throw LegacyReplyTimeout()
-                }
-                defer { group.cancelAll() }
-                return try #require(try await group.next())
-            }
-            return try QueueRPCWire.decode(type, from: data)
-        }
-
-        func legacySnapshot() async throws -> QueueSnapshot {
-            let envelope = try await legacy(QueueDataPayload.self) { exporter.queueSnapshot(reply: $0) }
-            return try JSONDecoder().decode(QueueSnapshot.self, from: envelope.requirePayload().data)
-        }
-
         func snapshot() async throws -> AppDaemonGetQueueSnapshotReply {
             try await handlers.getQueueSnapshot(session, .init())
         }
@@ -97,9 +70,7 @@ struct GRPCQueueStoreTests {
         }
     }
 
-    private struct LegacyReplyTimeout: Error {}
-
-    @Test func lifecycleMatchesExporterOnSameStore() async throws {
+    @Test func lifecycleDrivesQueueStoreThroughGRPC() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
         let h = f.handlers
@@ -109,55 +80,29 @@ struct GRPCQueueStoreTests {
         #expect(try f.store.queueRunState(for: .ingestion) == .paused)
         let resumed = try await h.resumeQueue(s, .with { $0.kind = .ingestion })
         #expect(try f.store.queueRunState(for: .ingestion) != .paused)
-        for control in [f.exporter.pauseQueue, f.exporter.resumeQueue, f.exporter.pauseQueue] {
-            let reply = try await f.legacy(QueueVoidPayload.self) { control(QueueKind.ingestion.rawValue, $0) }
-            _ = try reply.requirePayload()
-            #expect(reply.ownershipEpoch.rawValue == paused.ownership.epoch.value)
-        }
-        #expect(paused.ownership == resumed.ownership)
+        _ = try await h.pauseQueue(s, .with { $0.kind = .ingestion })
         #expect(try f.store.queueRunState(for: .ingestion) == .paused)
+        #expect(paused.ownership == resumed.ownership)
 
         let wikiStore = try await f.daemon.domainCommandStore(wikiID: f.wiki)
         let source = try await wikiStore.addSource(filename: "queue.txt", data: Data("source text".utf8)).id
         let grpc = try await h.enqueueItem(s, f.ingestion(source))
-        let legacyRequest = try JSONEncoder().encode(QueueItemRequest(
-            queue: .ingestion, wikiID: f.wiki, payload: .init(sourceIDs: [source])))
-        let legacy = try await f.legacy(QueueItemIDPayload.self) {
-            f.exporter.enqueueItem(request: legacyRequest, reply: $0)
-        }
         let grpcID = QueueItemID(rawValue: grpc.itemID.value)
-        let legacyID = QueueItemID(rawValue: try legacy.requirePayload().itemID)
-        #expect(grpcID != legacyID)
-        #expect(grpc.ownership.epoch.value == legacy.ownershipEpoch.rawValue)
-        let ids = [grpcID, legacyID]
+        #expect(!grpcID.rawValue.isEmpty)
         let snapshot = try await f.snapshot()
-        let legacySnapshot = try await f.legacySnapshot()
-        #expect(snapshot.rows.map(\.itemID.value) == legacySnapshot.activeItems.map(\.id.rawValue))
-        for id in ids {
-            let row = try #require(snapshot.rows.first { $0.itemID.value == id.rawValue })
-            #expect(row.wikiID == f.wireWiki && row.kind == .ingestion && row.state == .queued)
-            #expect(try f.store.getItem(id)?.payload.sourceIDs == [source])
-        }
+        let row = try #require(snapshot.rows.first { $0.itemID.value == grpcID.rawValue })
+        #expect(row.wikiID == f.wireWiki && row.kind == .ingestion && row.state == .queued)
+        #expect(try f.store.getItem(grpcID)?.payload.sourceIDs == [source])
 
-        for id in ids {
-            try f.store.markRunning(id: id, providerID: ProviderID(rawValue: "fixture"))
-            try f.store.markFailed(id: id, error: "fixture failure")
-        }
+        try f.store.markRunning(id: grpcID, providerID: ProviderID(rawValue: "fixture"))
+        try f.store.markFailed(id: grpcID, error: "fixture failure")
         let retry = try await h.retryItem(s, .with { $0.itemID.value = grpcID.rawValue })
-        let legacyRetry = try await f.legacy(QueueVoidPayload.self) {
-            f.exporter.retryItem(id: legacyID.rawValue, reply: $0)
-        }
-        _ = try legacyRetry.requirePayload()
-        #expect(retry.ownership.epoch.value == legacyRetry.ownershipEpoch.rawValue)
-        for id in ids { #expect(try f.store.getItem(id)?.state == .queued) }
+        #expect(retry.ownership.hasEpoch)
+        #expect(try f.store.getItem(grpcID)?.state == .queued)
 
         let cancel = try await h.cancelItem(s, .with { $0.itemID.value = grpcID.rawValue })
-        let legacyCancel = try await f.legacy(QueueVoidPayload.self) {
-            f.exporter.cancelItem(id: legacyID.rawValue, reply: $0)
-        }
-        _ = try legacyCancel.requirePayload()
-        #expect(cancel.ownership.epoch.value == legacyCancel.ownershipEpoch.rawValue)
-        for id in ids { #expect(try f.store.getItem(id)?.state == .cancelled) }
+        #expect(cancel.ownership.hasEpoch)
+        #expect(try f.store.getItem(grpcID)?.state == .cancelled)
     }
 
     @Test func cancelAllTargetsOnlyRunningItemsInRequestedWiki() async throws {
@@ -177,8 +122,9 @@ struct GRPCQueueStoreTests {
         #expect(try f.store.getItem(target.id)?.state == .cancelled)
         #expect(try f.store.getItem(untouched.id)?.state == .running)
         #expect(try f.store.getItem(queued.id)?.state == .queued)
-        let global = try await f.legacy(QueueCountPayload.self) { f.exporter.cancelAllInFlight(reply: $0) }
-        #expect(try global.requirePayload().count == 1)
+        // The app-wide scope cancels every running item in every lane.
+        let global = try await f.handlers.cancelAllInFlight(f.session, .init())
+        #expect(global.cancelled == 1)
         #expect(try f.store.getItem(untouched.id)?.state == .cancelled)
         #expect(try f.store.getItem(queued.id)?.state == .queued)
     }
@@ -201,15 +147,13 @@ struct GRPCQueueStoreTests {
         let repeatHalt = try await f.handlers.haltQueue(f.session, .with { $0.kind = .ingestion })
         #expect(repeatHalt.halted == 0)
         try f.store.markRunning(id: running.id, providerID: provider)
-        let legacy = try await f.legacy(QueueVoidPayload.self) {
-            f.exporter.haltQueue(queue: QueueKind.ingestion.rawValue, reply: $0)
-        }
-        _ = try legacy.requirePayload()
+        let reHalt = try await f.handlers.haltQueue(f.session, .with { $0.kind = .ingestion })
+        #expect(reHalt.halted == 1)
         #expect(try f.store.queueRunState(for: .ingestion) == .paused)
         #expect(try f.store.getItem(running.id)?.state == .queued)
     }
 
-    @Test func reorderAndActiveWorkMatchExporter() async throws {
+    @Test func reorderMovesItemAndActiveWorkReportsPerWiki() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
         _ = try await f.handlers.pauseQueue(f.session, .with { $0.kind = .ingestion })
@@ -220,23 +164,19 @@ struct GRPCQueueStoreTests {
             $0.itemID.value = second.rawValue; $0.beforeItemID.value = first.rawValue
         })
         #expect(try f.store.loadActive().map(\.id) == [second, first])
-        let legacy = try await f.legacy(QueueVoidPayload.self) {
-            f.exporter.reorderItem(id: first.rawValue, beforeItemID: second.rawValue, reply: $0)
-        }
-        _ = try legacy.requirePayload()
+        // Reorder back to the original order.
+        _ = try await f.handlers.reorderItem(f.session, .with {
+            $0.itemID.value = first.rawValue; $0.beforeItemID.value = second.rawValue
+        })
         #expect(try f.store.loadActive().map(\.id) == [first, second])
         let other = try Fixture.createWiki(f.daemon, name: "Empty wiki")
         for (wiki, expected) in [(f.wiki, true), (other, false)] {
             let grpc = try await f.handlers.hasActiveWork(f.session, .with { $0.wikiID.value = wiki.rawValue })
-            let xpc = try await f.legacy(QueueBoolPayload.self) {
-                f.exporter.hasActiveWork(wikiID: wiki.rawValue, reply: $0)
-            }
             #expect(grpc.active == expected)
-            #expect(try xpc.requirePayload().value == expected)
         }
     }
 
-    @Test func persistedReadProjectionsMatchExporterWithinSnapshotBounds() async throws {
+    @Test func persistedReadProjectionsServeWithinAndBeyondSnapshotBounds() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
         let h = f.handlers
@@ -258,10 +198,7 @@ struct GRPCQueueStoreTests {
         try f.store.markCompleted(id: item.id)
 
         let transcript = try await h.loadQueueTranscript(s, .with { $0.itemID.value = id })
-        let legacyTranscript = try await f.legacy(QueueDataPayload.self) { f.exporter.loadTranscript(itemID: id, reply: $0) }
-        let exportedItems = try JSONDecoder().decode([ChatTranscriptItem].self, from: legacyTranscript.requirePayload().data)
-        #expect(exportedItems == [message])
-        #expect(try transcript.items.map(GRPCTranscript.decode) == exportedItems)
+        #expect(try transcript.items.map(GRPCTranscript.decode) == [message])
         #expect(transcript.rows.count == 1)
         let activity = try await h.loadQueueActivitySnapshots(s, .init())
         let activityRow = try #require(activity.rows.first { $0.itemID.value == id })
@@ -283,43 +220,19 @@ struct GRPCQueueStoreTests {
         let snapshot = try await f.snapshot()
         try #require(!snapshot.rows.contains { $0.itemID.value == id })
         let activityReply = try await h.loadQueueActivitySnapshots(s, .init())
-        // The legacy exporter reads all persisted activity, not just snapshot rows.
+        // The activity read serves ALL persisted activity, not just snapshot rows.
         let outsideActivity = try #require(activityReply.rows.first { $0.itemID.value == id })
-        let legacyActivity = try await f.legacy(QueueDataPayload.self) { f.exporter.loadAllActivitySnapshots(reply: $0) }
-        let activities = try JSONDecoder().decode([String: QueueEngine.ActivitySnapshotData].self,
-            from: legacyActivity.requirePayload().data)
-        let exportedActivity = try #require(activities[id])
-        #expect(Set(activityReply.rows.map { $0.itemID.value }) == Set(activities.keys))
-        #expect(outsideActivity.progressLog == exportedActivity.progressLog)
-        #expect((outsideActivity.hasLogURL ? outsideActivity.logURL : nil) == exportedActivity.logURL?.absoluteString)
-        #expect((outsideActivity.hasDebugURL ? outsideActivity.debugURL : nil) == exportedActivity.debugURL?.absoluteString)
-        #expect((outsideActivity.hasUsage ? GRPCSessionUsage.decode(outsideActivity.usage) : nil) == exportedActivity.usage)
+        #expect(outsideActivity.progressLog == activityRow.progressLog)
         let bounded = try await h.loadQueueReport(s, reportRequest)
         guard case .loaded(let outside) = bounded.outcome else {
             Issue.record("Report should remain available outside the snapshot"); return
         }
         #expect(outside.itemID == loaded.itemID && outside.attempt == loaded.attempt)
         #expect(!outside.hasStartedAt && !outside.hasFinishedAt)
-        let legacyReport = try await f.legacy(QueueDataPayload.self) { f.exporter.loadQueueReport(itemID: id, reply: $0) }
-        guard case .loaded(let legacyLoaded) = try JSONDecoder().decode(QueueReportLoadResult.self,
-            from: legacyReport.requirePayload().data) else {
-            Issue.record("Expected legacy report outside the snapshot"); return
-        }
-        #expect(legacyLoaded.attemptID == attempt)
         let summaries = try await h.loadQueueReportSummaries(s, .with { $0.itemIds = [loaded.itemID] })
         let summary = try #require(summaries.summaries.first)
         #expect(summary.itemID == loaded.itemID && !summary.hasUpdatedAt)
-        let rawIDs = try JSONEncoder().encode([id])
-        let legacySummaries = try await f.legacy(QueueDataPayload.self) {
-            f.exporter.loadQueueReportSummaries(itemIDs: rawIDs, reply: $0)
-        }
-        guard case .loaded(let values) = try JSONDecoder().decode(QueueReportSummariesResult.self,
-            from: legacySummaries.requirePayload().data) else {
-            Issue.record("Expected legacy summaries"); return
-        }
-        #expect(try GRPCQueueReport.decode(loaded) == legacyLoaded)
-        #expect(try GRPCQueueReport.decode(outside) == legacyLoaded)
-        #expect(try GRPCQueueReport.decode(summary) == values[item.id])
+        #expect(try GRPCQueueReport.decode(loaded) == GRPCQueueReport.decode(outside))
     }
 
     @Test func enqueueRejectsUnrepresentableFields() async throws {
@@ -350,43 +263,24 @@ struct GRPCQueueStoreTests {
         #expect(try f.store.loadActive().isEmpty)
     }
 
-    @Test func ownershipStatusAndEmptyRelinquishmentMatchExporter() async throws {
+    @Test func ownershipStatusAndEmptyRelinquishment() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
         let status = try await f.handlers.getQueueOwnershipStatus(f.session, .init())
-        let legacy = try await f.legacy(QueueOwnershipStatusPayload.self) { f.exporter.queueOwnershipStatus(reply: $0) }
-        let epoch = try legacy.requirePayload().epoch
         #expect(status.hasOwnership && status.ownership.hasEpoch)
-        #expect(status.ownership.epoch.value == epoch.rawValue)
-        #expect(status.ownership.hostState == .serving && legacy.hostState == .serving)
-        let stale = QueueOwnershipEpoch(rawValue: epoch.rawValue ^ 1)
+        #expect(status.ownership.hostState == .serving)
+        let epoch = status.ownership.epoch.value
+        let stale = QueueOwnershipEpoch(rawValue: epoch ^ 1)
         do {
             _ = try await f.handlers.relinquishQueue(f.session, .with { $0.expectedEpoch.value = stale.rawValue })
             Issue.record("Stale epoch was accepted")
         } catch let failure as AppDaemonFailure {
             #expect(failure.code == .queueOwnershipTransition)
         }
-        let staleRequest = try QueueRPCWire.encode(QueueRPCEnvelope<QueueRelinquishmentRequest>.success(
-            .init(expectedEpoch: stale), epoch: stale, hostState: .serving))
-        let staleReply = try await f.legacy(QueueRelinquishmentSuccess.self) {
-            f.exporter.relinquishQueue(request: staleRequest, reply: $0)
-        }
-        do {
-            _ = try staleReply.requirePayload()
-            Issue.record("Legacy selector accepted a stale epoch")
-        } catch let failure as QueueRPCError {
-            #expect(failure.code == .ownershipTransition)
-        }
-        #expect(staleReply.ownershipEpoch == epoch && staleReply.hostState == .serving)
-        let released = try await f.handlers.relinquishQueue(f.session, .with { $0.expectedEpoch.value = epoch.rawValue })
-        let request = try QueueRPCWire.encode(QueueRPCEnvelope<QueueRelinquishmentRequest>.success(
-            .init(expectedEpoch: epoch), epoch: epoch, hostState: .relinquished))
-        let repeated = try await f.legacy(QueueRelinquishmentSuccess.self) {
-            f.exporter.relinquishQueue(request: request, reply: $0)
-        }
-        #expect(released.completedEpoch.value == (try repeated.requirePayload()).completedEpoch.rawValue)
+        let released = try await f.handlers.relinquishQueue(f.session, .with { $0.expectedEpoch.value = epoch })
+        #expect(released.completedEpoch.value == epoch)
         let after = try await f.handlers.getQueueOwnershipStatus(f.session, .init())
-        #expect(after.ownership.hostState == .relinquished && repeated.hostState == .relinquished)
+        #expect(after.ownership.hostState == .relinquished)
     }
 
     @Test func coordinatorDispatchesAuthenticatedGetQueueSnapshot() async throws {

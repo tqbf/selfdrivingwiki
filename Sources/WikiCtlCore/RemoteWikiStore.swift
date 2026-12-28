@@ -39,13 +39,12 @@ import WikiFSTypes
 //   requirements still reject typed from
 //   `RemoteWikiStore+PendingSurface.swift`.
 //
-// Event feed (plan 2c client side): the store conforms to
-// `WikiDaemonEventSink`, so session wiring (or a test) registers it with the
-// daemon's exporter; `deliverEvent` decodes `DaemonStoreEventEnvelope`
-// payloads, drops `sequence <=` the epoch's watermark, adopts epoch changes
-// (never dedupes across epochs), feeds each batch into `eventBus`, updates
-// the cached change tokens, and fires ``onReloadSignal`` once when a token
-// advance or a sequence gap needs one reconciliation reload.
+// Event feed (plan 2c client side): the gRPC store stream's
+// `DaemonStoreEventEnvelope` frames land in `deliverEvent`, which drops
+// `sequence <=` the epoch's watermark, adopts epoch changes (never dedupes
+// across epochs), feeds each batch into `eventBus`, updates the cached
+// change tokens, and fires ``onReloadSignal`` once when a token advance or
+// a sequence gap needs one reconciliation reload.
 //
 // Sendable: internal mutable state is NSLock-guarded; the three client
 // properties (`eventBus`, registered inputs, renderer types) follow
@@ -109,17 +108,15 @@ public enum RemoteStoreClientError: Error, Sendable, Equatable,
 // MARK: - Transport
 
 /// The connection abstraction under the store: one `.store`-family round
-/// trip. The production conformer runs the framed domain socket
-/// (``DomainSocketStoreTransport``); tests substitute the in-process
-/// executor path where the fixture daemon's sink correlation
-/// (`sinkRegistrationID`) is reachable.
+/// trip. The production conformer runs the admitted gRPC session
+/// (``GRPCStoreTransport``, lazily via ``LazyGRPCStoreTransport``); tests
+/// substitute the in-process executor path.
 public protocol RemoteWikiStoreTransport: Sendable {
     /// Encode-and-send is the caller's job; the transport carries ONE
     /// domain envelope and returns ONE reply. A transport-level failure
     /// (connect, write, read, deadline) throws.
     func send(
-        _ request: DaemonDomainRequest,
-        sinkRegistrationID: UUID?
+        _ request: DaemonDomainRequest
     ) async throws -> DaemonDomainReply
 
     /// The correlation id this transport's connection contributes to staged
@@ -146,8 +143,7 @@ public struct DomainSocketStoreTransport: RemoteWikiStoreTransport {
     public var connectionIdentifier: String? { nil }
 
     public func send(
-        _ request: DaemonDomainRequest,
-        sinkRegistrationID: UUID? = nil
+        _ request: DaemonDomainRequest
     ) async throws -> DaemonDomainReply {
         try await client.send(
             family: .store,
@@ -159,7 +155,7 @@ public struct DomainSocketStoreTransport: RemoteWikiStoreTransport {
 
 // MARK: - The store
 
-public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
+public final class RemoteWikiStore: NSObject, WikiStore,
     // swiftlint:disable:next unchecked_sendable
     @unchecked Sendable {
     // Sendable invariant: ALL mutable session state (`state`) sits behind
@@ -204,9 +200,6 @@ public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
         /// ONE barrier task), so concurrent first callers join one round
         /// trip pair instead of stampeding the daemon.
         var handshakeTask: Task<SessionEstablishment, Error>?
-        /// The sink registration id threaded into handshake requests (the
-        /// XPC exporter correlates it; the domain-socket transport cannot).
-        var sinkRegistrationID: UUID?
         /// Event-watermark state, KEYED BY EPOCH (plan 2c): a daemon
         /// restart's sequence restart must never be read as a duplicate.
         var watermarkEpoch: UInt64?
@@ -270,16 +263,6 @@ public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
     /// fail explicitly through their normal throw path. Set-once by the
     /// wiring (the same convention as ``onReloadSignal``).
     public var onTransportDegraded: (@Sendable () -> Void)?
-
-    /// Fired when the firehose delivers a `wikid.search-upgrade-event.v1`
-    /// envelope for THIS wiki (the daemon-side search-upgrade backfill's
-    /// progress — plan 5.2). The session wiring installs ONE closure that
-    /// hops to the main actor and drives `WikiStoreModel.searchUpgrade` (the
-    /// non-dismissible sheet state). Progress is delivery-only: envelopes
-    /// carry no watermark, and the terminal `complete`/`failed` state is
-    /// what resolves the sheet. Set-once by the wiring (the same convention
-    /// as ``onReloadSignal``).
-    public var onSearchUpgradeEvent: (@Sendable (DaemonSearchUpgradeEvent) -> Void)?
 
     /// The symmetric recovery leg: fired on the first SUCCESSFUL call after
     /// a degradation was flagged, so the health surface can stand the
@@ -472,7 +455,7 @@ public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
                 if operation == .getPage, let grpc = transport as? GRPCStoreTransport {
                     return try await grpc.sendWithPageBody(domainRequest)
                 }
-                return (try await transport.send(domainRequest, sinkRegistrationID: nil), nil)
+                return (try await transport.send(domainRequest), nil)
             }
         } catch {
             // Transport-level failure. The transport contract does not pin
@@ -759,14 +742,12 @@ public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
         }
         state.phase = .awaiting
         let transport = self.transport
-        let registrationID = state.sinkRegistrationID
         let deadline = callDeadline
         let wikiID = self.wikiID
         let task = Task<SessionEstablishment, Error> { @Sendable in
             try await RemoteWikiStore.performSessionEstablishment(
                 transport: transport,
                 wikiID: wikiID,
-                sinkRegistrationID: registrationID,
                 deadline: deadline)
         }
         state.handshakeTask = task
@@ -786,7 +767,6 @@ public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
     /// the reply carries the epoch + one watermark per prepared wiki.
     private static func performHandshake(
         transport: any RemoteWikiStoreTransport,
-        sinkRegistrationID: UUID?,
         deadline: TimeInterval
     ) async throws -> DaemonSinkHandshakeReply {
         let storeRequest = DaemonStoreRequest(
@@ -799,8 +779,7 @@ public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
             operation: storeRequest.operation,
             payload: try DaemonStoreWire.encode(storeRequest))
         let reply = try await raceDeadline(deadline, operation: "sinkHandshake") {
-            try await transport.send(
-                domainRequest, sinkRegistrationID: sinkRegistrationID)
+            try await transport.send(domainRequest)
         }
         if let domainError = reply.error {
             throw RemoteStoreClientError.daemonUnavailable(
@@ -887,12 +866,10 @@ public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
     private static func performSessionEstablishment(
         transport: any RemoteWikiStoreTransport,
         wikiID: WikiID,
-        sinkRegistrationID: UUID?,
         deadline: TimeInterval
     ) async throws -> SessionEstablishment {
         let handshake = try await performHandshake(
             transport: transport,
-            sinkRegistrationID: sinkRegistrationID,
             deadline: deadline)
         let bootstrap = try await performSessionBootstrap(
             transport: transport, wikiID: wikiID, deadline: deadline)
@@ -917,7 +894,7 @@ public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
             payload: try DaemonStoreWire.encode(storeRequest))
         let reply = try await raceDeadline(
             deadline, operation: "sessionBootstrap") {
-            try await transport.send(domainRequest, sinkRegistrationID: nil)
+            try await transport.send(domainRequest)
         }
         if let domainError = reply.error {
             throw RemoteStoreClientError.daemonUnavailable(
@@ -1044,18 +1021,7 @@ public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
         }
     }
 
-    // MARK: - Event feed (WikiDaemonEventSink)
-
-    /// The session wiring registers THIS store as the connection's event
-    /// sink (`daemon.registerEventSink(store)`) and threads the returned
-    /// registration id here, so the handshake correlates with the exporter's
-    /// sink table exactly as `WikiDaemon.storeOperation` expects. Safe to
-    /// call before or after the first store operation.
-    public func registerSink(registrationID: UUID) {
-        stateLock.lock()
-        state.sinkRegistrationID = registrationID
-        stateLock.unlock()
-    }
+    // MARK: - Session
 
     /// Explicit readiness barrier — the same handshake `ensureSession` runs
     /// lazily. Exposed so the session wiring can force the barrier at open
@@ -1084,25 +1050,13 @@ public final class RemoteWikiStore: NSObject, WikiStore, WikiDaemonEventSink,
         return state.changeTokens[rawWikiID]
     }
 
-    /// One pushed firehose payload. Queue/chat workload envelopes fail the
-    /// store-envelope decode and are ignored here (the workload sink in the
-    /// app layer consumes those); `wikid.store-event.v1` payloads flow into
-    /// ``consume``, and `wikid.search-upgrade-event.v1` payloads (P5.2)
-    /// flow into ``onSearchUpgradeEvent`` — the three firehose grammars are
-    /// pairwise two-way disjoint, so each decode miss is deterministic.
+    /// One pushed store-event payload (the gRPC store stream's
+    /// JSON-encoded `DaemonStoreEventEnvelope` frames). A payload that fails
+    /// the decode is a no-op, not an error to surface.
     public func deliverEvent(_ payload: Data) {
-        // The decode MISS is the two-way discrimination contract (the
-        // envelope grammar is deliberately disjoint from `QueueEventEnvelope`
-        // — see DaemonStoreEventsWire.swift): a non-store payload is a
-        // no-op, not an error to surface.
-        // swiftlint:disable:next silent_try_optional
-        if let envelope = try? JSONDecoder().decode(
-            DaemonSearchUpgradeEventEnvelope.self, from: payload),
-            envelope.wire == DaemonSearchUpgradeEventWire.marker {
-            guard envelope.event.wikiID == wikiID.rawValue else { return }
-            onSearchUpgradeEvent?(envelope.event)
-            return
-        }
+        // The decode MISS is the discrimination contract (the envelope
+        // grammar is deliberately disjoint — see DaemonStoreEventsWire.swift):
+        // a non-store payload is dropped.
         // swiftlint:disable:next silent_try_optional
         guard let envelope = try? JSONDecoder().decode(
             DaemonStoreEventEnvelope.self, from: payload),

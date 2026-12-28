@@ -87,21 +87,17 @@ struct RemoteStoreConcurrencyTests {
         }
     }
 
-    /// The sink's transport is the IN-PROCESS executor — the domain socket
-    /// has no reverse-push channel, so the handshake's sink correlation
-    /// (flipping the sink live) only works through the executor path
-    /// (RemoteWikiStoreTests' established pattern).
+    /// The in-process executor path — the same `DaemonStoreCommandExecutor`
+    /// seam the gRPC store transport serves.
     private struct SinkExecutorTransport: RemoteWikiStoreTransport {
         let daemon: WikiDaemon
 
         var connectionIdentifier: String? { nil }
 
         func send(
-            _ request: DaemonDomainRequest,
-            sinkRegistrationID: UUID?
+            _ request: DaemonDomainRequest
         ) async throws -> DaemonDomainReply {
-            await daemon.storeCommandExecutor().handleStoreOperation(
-                request, sinkRegistrationID: sinkRegistrationID)
+            await daemon.storeCommandExecutor().handleStoreOperation(request)
         }
     }
 
@@ -116,8 +112,6 @@ struct RemoteStoreConcurrencyTests {
         _ = bus.subscribe(nil) { [recorder] event in
             recorder.record(event)
         }
-        let registrationID = daemon.registerEventSink(remote)
-        remote.registerSink(registrationID: registrationID)
         return (remote, recorder)
     }
 
@@ -131,6 +125,32 @@ struct RemoteStoreConcurrencyTests {
             if ContinuousClock.now >= deadline {
                 Issue.record("timed out waiting for \(what)")
                 return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Replay what the daemon's coordinator has stamped — exactly what a
+    /// fresh gRPC store stream delivers — then wait for the recorder to
+    /// reach `count`. Replays are idempotent: the store's watermark dedupe
+    /// drops sequences it has already consumed.
+    private func pumpStreamDelivery(
+        _ daemon: WikiDaemon, remote: RemoteWikiStore, wikiID: WikiID,
+        recorder: BusRecorder, count: Int, what: String,
+        timeout: Duration = .seconds(10)
+    ) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while recorder.snapshot().count < count {
+            if ContinuousClock.now >= deadline {
+                Issue.record("timed out waiting for \(what)")
+                return
+            }
+            var cursor = daemon.storeEvents.startCursor(wikiID: wikiID)
+            cursor.sequence = 0
+            while let event = try daemon.storeEvents.nextEvent(
+                wikiID: wikiID, cursor: &cursor) {
+                remote.deliverEvent(try JSONEncoder().encode(
+                    DaemonStoreEventEnvelope(event: event)))
             }
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -236,8 +256,9 @@ struct RemoteStoreConcurrencyTests {
         let created = try await remote.upsertPage(
             id: nil, title: "Rollback Page", rawBody: "committed once",
             expectation: .expectedAbsence, author: nil, provenance: [])
-        try await waitFor(
-            { sink.recorder.snapshot().count == baseline + 1 },
+        try await pumpStreamDelivery(
+            daemon, remote: remote, wikiID: wikiID,
+            recorder: sink.recorder, count: baseline + 1,
             what: "the create's single event")
         let afterCreate = sink.recorder.snapshot().count
 
@@ -265,7 +286,11 @@ struct RemoteStoreConcurrencyTests {
             #expect(error.expectedVersionID == stale)
         }
 
-        try await Task.sleep(for: .milliseconds(300))
+        try await pumpStreamDelivery(
+            daemon, remote: remote, wikiID: wikiID,
+            recorder: sink.recorder, count: afterCreate,
+            what: "no additional events after the failed writes",
+            timeout: .milliseconds(500))
         #expect(
             sink.recorder.snapshot().count == afterCreate,
             "failed expectation writes must emit NOTHING")
@@ -296,8 +321,9 @@ struct RemoteStoreConcurrencyTests {
                 id: nil, title: "Batch Commit \(index)", rawBody: "b\(index)",
                 expectation: .expectedAbsence, author: nil, provenance: [])
         }
-        try await waitFor(
-            { sink.recorder.snapshot().count >= baseline + commits },
+        try await pumpStreamDelivery(
+            daemon, remote: remote, wikiID: wikiID,
+            recorder: sink.recorder, count: baseline + commits,
             what: "every commit's event to reach the bus")
         // Settle: no further deliveries may arrive.
         try await Task.sleep(for: .milliseconds(400))

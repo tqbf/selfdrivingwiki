@@ -3,19 +3,20 @@ import Foundation
 import WikiDaemonContract
 import WikiFSCore
 
-/// One request/reply round trip to the daemon's `search(request:reply:)` XPC
-/// endpoint. `reply` fires exactly once — with the daemon's JSON-encoded
-/// `SearchRPCReply`, or with a failure when the connection died before any
-/// reply (the daemon's own query failures arrive AS replies carrying a
-/// `SearchRPCError`). This closure is ``DaemonSearchClient``'s injection seam.
+/// One request/reply round trip to the daemon's search endpoint. `reply`
+/// fires exactly once — with the daemon's JSON-encoded `SearchRPCReply`, or
+/// with a failure when the transport died before any reply (the daemon's own
+/// query failures arrive AS replies carrying a `SearchRPCError`). This
+/// closure is ``DaemonSearchClient``'s injection seam.
 public typealias DaemonSearchTransport = @Sendable (
     _ request: Data,
     _ reply: @escaping @Sendable (Result<Data, any Error>) -> Void
 ) -> Void
 
 /// Resume-once carrier for one daemon search reply (#1428 pattern, same as
-/// `DaemonXPCReplyBox` behind `DaemonWorkloadClient`): the reply, a timeout,
-/// or a cancellation settles the box exactly once; stragglers are absorbed.
+/// `DaemonXPCReplyBox` behind the former XPC workload client): the reply, a
+/// timeout, or a cancellation settles the box exactly once; stragglers are
+/// absorbed.
 // NSLock protects the only mutable field and each continuation resumes at most once.
 // swiftlint:disable:next unchecked_sendable
 private final class SearchReplyBox: @unchecked Sendable {
@@ -27,7 +28,11 @@ private final class SearchReplyBox: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private var payload: Payload = .idle
+    private var payload: Payload
+
+    init() {
+        self.payload = .idle
+    }
 
     func fulfill(_ data: Data) {
         settle(.success(data))
@@ -82,9 +87,14 @@ private final class SearchReplyBox: @unchecked Sendable {
     }
 }
 
-/// Async client for the daemon's unified search + autocomplete endpoint
-/// (`WikiDaemonProtocol.search(request:reply:)`). The daemon is the sole
-/// index owner; every search/autocomplete is one timed XPC round trip.
+/// Async client for the daemon's unified search + autocomplete endpoint over
+/// an injected transport — the standalone CLI's Tantivy leg rides the
+/// daemon's local search socket (`CLITantivyLegResolver`). The daemon is the
+/// sole index owner; every search/autocomplete is one timed round trip.
+///
+/// The former XPC connection backend was removed with the dead XPC workload
+/// surface; the app's search leg is `GRPCSearchServices` on the admitted
+/// gRPC session.
 ///
 /// Callers pass a `WikiID`, a query, optional `TantivyDocumentKind` filters,
 /// and a limit, and get `[TantivyShadowSearchResult]` — or a thrown error:
@@ -96,43 +106,20 @@ private final class SearchReplyBox: @unchecked Sendable {
 // The backend and timeout are immutable Sendable values.
 public final class DaemonSearchClient: Sendable {
 
-    /// Production bound for one search round trip — matches
-    /// `DaemonWorkloadClient.defaultTimeout` so every daemon call shares one
-    /// documented worst case.
+    /// Production bound for one search round trip — shared with the daemon's
+    /// other per-call bounds so every daemon call documents one worst case.
     public static let defaultTimeout: TimeInterval = 30
 
-    private enum Backend: Sendable {
-        /// Production: the connection is retained here so it lives as long as
-        /// the client; each call vends a fresh error-handler proxy from it.
-        case connection(WikiDaemonConnection)
-        /// Injected transport (tests, alternate hosts).
-        case transport(DaemonSearchTransport)
-    }
-
-    private let backend: Backend
+    private let transport: DaemonSearchTransport
     private let timeout: TimeInterval
 
-    /// Create a client over an injected transport. Tests inject a fake here so
-    /// fault-injection scenarios never touch XPC.
+    /// Create a client over an injected transport. Tests inject a fake here
+    /// so fault-injection scenarios never touch a real socket.
     ///
     /// - Parameter timeout: per-call reply bound in seconds; tests inject a
     ///   short value, production callers use ``defaultTimeout``.
-    public convenience init(transport: @escaping DaemonSearchTransport, timeout: TimeInterval = DaemonSearchClient.defaultTimeout) {
-        self.init(backend: .transport(transport), timeout: timeout)
-    }
-
-    /// Create a client from an existing daemon connection (shares the same
-    /// `NSXPCConnection` — no second connection). Retains the connection so
-    /// async round trips outlive any single call scope.
-    public convenience init(
-        connection: WikiDaemonConnection,
-        timeout: TimeInterval = DaemonSearchClient.defaultTimeout
-    ) {
-        self.init(backend: .connection(connection), timeout: timeout)
-    }
-
-    private init(backend: Backend, timeout: TimeInterval) {
-        self.backend = backend
+    public init(transport: @escaping DaemonSearchTransport, timeout: TimeInterval = DaemonSearchClient.defaultTimeout) {
+        self.transport = transport
         self.timeout = timeout
     }
 
@@ -179,26 +166,14 @@ public final class DaemonSearchClient: Sendable {
 
     // MARK: - Round trip
 
-    /// Encode, send through the backend, await the reply under the timeout.
+    /// Encode, send through the transport, await the reply under the timeout.
     private func send(_ request: SearchRPCRequest) async throws -> Data {
         let requestData = try SearchRPCWire.encode(request)
         let box = SearchReplyBox()
-        switch backend {
-        case .connection(let connection):
-            // Per-call error-handler proxy (same pattern as
-            // `WikiDaemonConnection.healthCheck`): a dead connection fires the
-            // handler instead of leaving the reply to the timeout.
-            if let proxy = connection.daemonProxy(errorHandler: { box.fail($0) }) {
-                proxy.search(request: requestData) { box.fulfill($0) }
-            } else {
-                box.fail(WikiDaemonError.connectionFailed)
-            }
-        case .transport(let transport):
-            transport(requestData) { result in
-                switch result {
-                case .success(let data): box.fulfill(data)
-                case .failure(let error): box.fail(error)
-                }
+        transport(requestData) { result in
+            switch result {
+            case .success(let data): box.fulfill(data)
+            case .failure(let error): box.fail(error)
             }
         }
         return try await withTimeout {
@@ -206,8 +181,7 @@ public final class DaemonSearchClient: Sendable {
         }
     }
 
-    /// Race the reply wait against the timeout (same shape as
-    /// `DaemonWorkloadClient.withTimeout`).
+    /// Race the reply wait against the timeout.
     private func withTimeout<T: Sendable>(
         operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
@@ -256,68 +230,6 @@ public final class DaemonSearchClient: Sendable {
                 title: hit.title,
                 score: Float(hit.score))
         }
-    }
-}
-
-/// `SearchServices` backed by the daemon's per-wiki index. The daemon is the
-/// sole index owner; this adapter binds one wiki id at construction so the
-/// wiki-less `SearchServices` seam can be injected at session boot
-/// (`bootWikiSession(searchServices:)` in the app factory). Tests inject a
-/// ``DaemonSearchClient`` over a fake transport — no daemon required.
-public struct DaemonSearchServices: SearchServices {
-    private let wikiID: WikiID
-    private let client: DaemonSearchClient
-
-    /// Injected client — the seam tests and alternate factories use.
-    public init(wikiID: WikiID, client: DaemonSearchClient) {
-        self.wikiID = wikiID
-        self.client = client
-    }
-
-    /// Production adapter over an existing daemon connection (the app's
-    /// shared connection). Never fails — proxy vending and connection health
-    /// are checked per call, so a dead connection surfaces as a thrown error
-    /// from `search`/`autocomplete` instead of at construction.
-    public init(
-        wikiID: WikiID,
-        connection: WikiDaemonConnection,
-        timeout: TimeInterval = DaemonSearchClient.defaultTimeout
-    ) {
-        self.wikiID = wikiID
-        self.client = DaemonSearchClient(connection: connection, timeout: timeout)
-    }
-
-    /// Adapter that connects its own embedded XPC service connection.
-    /// Convenience for standalone hosts; the app should pass its existing
-    /// connection via ``init(wikiID:connection:timeout:)`` instead. Throws if
-    /// the XPC connection cannot be created.
-    public init(
-        wikiID: WikiID,
-        timeout: TimeInterval = DaemonSearchClient.defaultTimeout
-    ) throws {
-        self.init(wikiID: wikiID, connection: try WikiDaemonConnection.connect(), timeout: timeout)
-    }
-
-    public func search(
-        query: String,
-        kinds: [TantivyDocumentKind],
-        limit: Int
-    ) async throws -> [TantivyShadowSearchResult] {
-        try await client.search(wikiID: wikiID, query: query, kinds: kinds, limit: limit)
-    }
-
-    public func autocomplete(
-        partial: String,
-        kinds: Set<TantivyDocumentKind>,
-        distance: UInt8,
-        limit: Int
-    ) async throws -> [TantivyShadowSearchResult] {
-        try await client.autocomplete(
-            wikiID: wikiID,
-            partial: partial,
-            kinds: kinds,
-            distance: Int(distance),
-            limit: limit)
     }
 }
 #endif

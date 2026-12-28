@@ -64,8 +64,8 @@ struct StoreMutationTransportParityTests {
 
         // XPC transport uses its in-process invoker seam, but invokes the real
         // exporter selector and then the daemon's production store executor.
-        let exporter = WikiDaemonExporter(daemon: xpcDaemon)
-        let xpcTransport = XPCStoreTransport(invoker: { wikiID, data, reply in
+        let exporter = FixtureStoreExporter(daemon: xpcDaemon)
+        let xpcTransport = InProcessStoreTransport(invoker: { wikiID, data, reply in
             exporter.storeOperation(wikiID, request: data, reply: reply)
         })
         let xpcReply = try await xpcTransport.send(

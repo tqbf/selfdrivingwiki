@@ -15,9 +15,8 @@ client — never a silent local revival of a second writer.
 
 | Client | Transport | Ops surface |
 |---|---|---|
-| App (wiki store family, P2+) | XPC (`WikiDaemonProtocol`), one `storeOperation(request:reply:)` selector | typed store ops + events sink |
-| App (registry, P3) | existing XPC wiki lifecycle ops | create/delete/rename + registry events |
-| App (search/chat/queue, P4–P5) | existing XPC families (`SearchRPCWire`, chat, queue RPC) | daemon-hosted search, chat turns, queue engine |
+| App (all workloads) | gRPC session admitted over XPC (`grpcAdmission` → `DaemonGRPCSession`) | wiki store family, registry lifecycle, search, chat, queue engine, events (`SubscribeEvents`) |
+| App (connection lifecycle) | XPC (`WikiDaemonProtocol`): admission + health-check liveness read + signed-extractor probe | credential issuance, connected/reconnecting probing, extractor boundary probe |
 | `wikictl` (shipping) | App Group domain socket (`DaemonDomainSocketDispatcher`, `SearchSocketWire` framing) | CLI domain commands (already daemon-only) |
 | File Provider (P6) | App Group domain socket, read-only `projection` family | container listing, node lookup, content fetch, tokens, manifests |
 

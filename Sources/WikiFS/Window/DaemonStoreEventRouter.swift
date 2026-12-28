@@ -140,19 +140,14 @@ final class DaemonStoreEventRouter: @unchecked Sendable {
     func deliverEvent(_ payload: Data) {
         // Store leg: synchronous, thread-safe, decode-miss = no-op per
         // store (each store only consumes its own grammar, and within it,
-        // its own wiki + watermarks).
+        // its own wiki + watermarks). Registry events ride the gRPC hub's
+        // REGISTRY family (`route(AppDaemonRegistryEvent, ...)`), not this
+        // channel.
         let liveStores = lock.withLock {
             stores.values.compactMap(\.store)
         }
         for store in liveStores {
             store.deliverEvent(payload)
-        }
-        // Registry leg: the client is `@MainActor`, so this hops. Registry
-        // events are self-validating (each one answers with a full cache
-        // re-read), so delivery ordering and duplication cost nothing.
-        let registry = self.registry
-        Task { @MainActor in
-            DaemonRegistryEventFeed.route(payload, into: registry)
         }
     }
 }

@@ -133,7 +133,6 @@ struct WikiDaemonTests {
             testFixtureMakeStore: { try GRDBWikiStore(databaseURL: $0, sourceEmbeddingPolicy: $1) },
             testEmbeddingModel: { model })
         let runner = daemon.searchUpgradeRunner
-        let outcomes = Mutex<[DaemonSearchUpgradeEvent.State]>([])
         defer {
             release.signal()
             runner.shutdown()
@@ -146,9 +145,7 @@ struct WikiDaemonTests {
         switch target {
         case .pageUpgrade:
             _ = try store.createPage(title: "Page requiring an embedding", body: "Page body")
-            let started = await runner.start(wikiID: wikiID, store: store) { event in
-                outcomes.withLock { $0.append(event.state) }
-            }
+            let started = await runner.start(wikiID: wikiID, store: store)
             #expect(started.outcome == .started)
         case .sourceScheduler:
             let source = try store.addSource(filename: "held.txt", data: Data("original".utf8))
@@ -164,7 +161,7 @@ struct WikiDaemonTests {
 
         #expect(await daemon.deleteWikiOverSocket(id: wikiID))
         #expect(FileManager.default.fileExists(atPath: databaseURL.path))
-        let retriggered = await runner.start(wikiID: wikiID, store: store) { _ in }
+        let retriggered = await runner.start(wikiID: wikiID, store: store)
         #expect(retriggered.outcome == .embedderUnavailable)
         #expect(runner.hasJobs(wikiID: wikiID))
 
@@ -175,9 +172,6 @@ struct WikiDaemonTests {
         }
         #expect(FileManager.default.fileExists(atPath: databaseURL.path) == false)
         #expect(runner.hasJobs(wikiID: wikiID) == false)
-        if target == .pageUpgrade {
-            #expect(outcomes.withLock { $0.last } == .failed)
-        }
         await daemon.shutdown()
     }
 

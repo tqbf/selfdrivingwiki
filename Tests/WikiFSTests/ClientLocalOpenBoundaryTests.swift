@@ -98,7 +98,7 @@ struct ClientLocalOpenBoundaryTests {
     /// `RemoteWikiStoreTests` daemon-down shape).
     private static func remoteCatalog(
         wikiID: WikiID,
-        exporter: WikiDaemonExporter,
+        exporter: FixtureStoreExporter,
         gate: DaemonAvailabilityGate
     ) throws -> PluginCatalog {
         try AppPluginCatalog.build(factories: AppPluginCatalogFactories(
@@ -108,7 +108,7 @@ struct ClientLocalOpenBoundaryTests {
             storeOpenFactories: StorePlugin.StoreOpenFactories
                 .remoteStore { context in
                     RemoteWikiStore(
-                        transport: XPCStoreTransport(
+                        transport: InProcessStoreTransport(
                             invoker: { requestedWikiID, request, reply in
                                 gate.invoke(requestedWikiID, request, reply) {
                                     exporter.storeOperation($0, request: $1, reply: $2)
@@ -238,7 +238,7 @@ struct ClientLocalOpenBoundaryTests {
             daemon.testFixtureCreateWiki(name: "Remote Boundary Fixture"))
         let wikiID = try JSONDecoder()
             .decode(WikiDescriptor.self, from: fixtureData).id
-        let exporter = WikiDaemonExporter(daemon: daemon)
+        let exporter = FixtureStoreExporter(daemon: daemon)
 
         let container = try Self.makeContainer()
         defer { Self.removeContainer(container) }
@@ -394,8 +394,8 @@ final class DaemonAvailabilityGate: @unchecked Sendable {
     var downSettleMilliseconds: UInt64 { UInt64((timeout + 1) * 1000) }
 
     func invoke(
-        _ wikiID: String, _ request: Data, _ reply: @escaping (Data) -> Void,
-        route: (String, Data, @escaping (Data) -> Void) -> Void
+        _ wikiID: String, _ request: Data, _ reply: @escaping @Sendable (Data) -> Void,
+        route: @Sendable (String, Data, @escaping @Sendable (Data) -> Void) -> Void
     ) {
         let isUp: Bool = lock.withLock { up }
         guard isUp else { return } // never replies → typed deadlineExceeded

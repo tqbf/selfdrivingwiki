@@ -79,36 +79,22 @@ final class WikiDaemonListenerDelegate: NSObject, NSXPCListenerDelegate {
     }
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
-        // Build the daemon-side interface with the event-sink parameter
-        // declared as an interface proxy (not a serialized object). This is
-        // required for bidirectional XPC: when the app calls
-        // `registerEventSink(sink)`, XPC creates a proxy for `sink` on the
-        // daemon side so the daemon can call `deliverEvent(_:)` back on it.
-        let daemonInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
-        let sinkInterface = NSXPCInterface(with: WikiDaemonEventSink.self)
-        daemonInterface.setInterface(
-            sinkInterface,
-            for: #selector(WikiDaemonProtocol.registerEventSink(_:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        newConnection.exportedInterface = daemonInterface
+        newConnection.exportedInterface = NSXPCInterface(with: WikiDaemonProtocol.self)
 
         let exporter = WikiDaemonExporter(daemon: daemon)
         newConnection.exportedObject = exporter
 
-        // #622: Use the connection's invalidation handler to unregister the
-        // sink when the app disconnects. This replaces the problematic weak-ref
-        // approach and ensures the strong sink proxy is cleaned up.
+        // #622: Use the connection's invalidation handler for per-connection
+        // cleanup. (The former event-sink unregister left with the dead XPC
+        // workload surface.)
         newConnection.invalidationHandler = { [weak exporter] in
-            exporter?.unregisterSink()
             // Slice 2 disconnect sweep: drop the staged store uploads this
-            // connection keyed at payloadBegin (same cleanup site, same
-            // lifecycle as the sink unregister).
+            // connection keyed at payloadBegin (same lifecycle as the sink
+            // unregister it replaced).
             exporter?.dropStagedUploads()
             // The gRPC session bound to THIS connection dies with it
             // (plans/app-daemon-wire-contract.md): no new gRPC calls, live
-            // streams terminated. Runs before the sweeps above read state.
+            // streams terminated. Runs before the sweep above reads state.
             exporter?.revokeGRPCSession()
         }
 
@@ -118,32 +104,24 @@ final class WikiDaemonListenerDelegate: NSObject, NSXPCListenerDelegate {
 }
 
 /// Bridges the `@objc WikiDaemonProtocol` (XPC requires @objc) to the pure-Swift
-/// `WikiDaemon`. Each method serializes JSON `Data` over XPC.
+/// `WikiDaemon`. Each method serializes JSON `Data` over XPC. The narrowed
+/// protocol carries the liveness read (`queueSnapshot`), the signed-extractor
+/// probe, and gRPC endpoint admission only — all workloads ride gRPC.
 final class WikiDaemonExporter: NSObject, WikiDaemonProtocol, @unchecked Sendable {
     private let daemon: WikiDaemon
     private let lock = NSLock()
-    private var sinkID: UUID?
     /// Set by the invalidation handler BEFORE the sweeps run. The gRPC
     /// admission mint reads it under the session store's lock, so a
     /// connection that died mid-admission cannot mint an orphan session.
     private var grpcConnectionInvalidated = false
     /// The stable per-connection id the staged store uploads key to (slice
-    /// 2, the sinkRegistrationID-style lock-guarded state): `storeOperation`
-    /// threads it into the staging table's begin, and the connection's
-    /// invalidation handler sweeps exactly this id.
+    /// 2, lock-guarded state): the gRPC store path threads it into the
+    /// staging table's begin, and the connection's invalidation handler
+    /// sweeps exactly this id.
     private let connectionID = UUID().uuidString
 
     init(daemon: WikiDaemon) {
         self.daemon = daemon
-    }
-
-    /// Unregister the sink associated with this connection. Called by the
-    /// invalidation handler.
-    func unregisterSink() {
-        let id = lock.withLock { sinkID }
-        if let id {
-            daemon.unregisterEventSink(id: id)
-        }
     }
 
     /// Drop every staged store upload this connection keyed at
@@ -174,88 +152,10 @@ final class WikiDaemonExporter: NSObject, WikiDaemonProtocol, @unchecked Sendabl
     }
     #endif
 
-    func listWikis(reply: @escaping (Data) -> Void) {
-        reply(daemon.listWikis())
-    }
-
-    func createWiki(name: String, reply: @escaping (Data?) -> Void) {
-        let replyOnce = ReplyOnceBox(reply: reply)
-        Task { [daemon] in
-            let task = await daemon.startCreateWikiTask(name: name)
-            replyOnce.reply(await task.value)
-        }
-    }
-
-    func deleteWiki(id: String, reply: @escaping (Bool) -> Void) {
-        let sendableReply = SendableBoolReply(reply: reply)
-        Task { [daemon] in
-            let wikiID = WikiID(rawValue: id)
-            sendableReply.reply(await daemon.deleteWiki(id: wikiID))
-        }
-    }
-
-    func renameWiki(id: String, name: String, reply: @escaping (Bool) -> Void) {
-        reply(daemon.renameWiki(id: WikiID(rawValue: id), name: name))
-    }
-
-    func resolveWiki(selector: String, reply: @escaping (Data?) -> Void) {
-        reply(daemon.resolveWiki(selector: selector))
-    }
-
-    func openStore(wikiID: String, reply: @escaping (Bool) -> Void) {
-        let sendableReply = SendableBoolReply(reply: reply)
-        Task { [daemon] in
-            let id = WikiID(rawValue: wikiID)
-            sendableReply.reply(await daemon.openStore(wikiID: id))
-        }
-    }
-
-    func closeStore(wikiID: String, reply: @escaping () -> Void) {
-        let sendableReply = SendableVoidReply(reply: reply)
-        Task { [daemon] in
-            await daemon.closeStore(wikiID: WikiID(rawValue: wikiID))
-            sendableReply.reply()
-        }
-    }
-
-    func changeToken(wikiID: String, reply: @escaping (String) -> Void) {
-        let sendableReply = SendableStringReply(reply: reply)
-        Task { [daemon] in
-            let id = WikiID(rawValue: wikiID)
-            sendableReply.reply(await daemon.changeToken(wikiID: id))
-        }
-    }
-
     func runSignedExtractorProbe(request: Data, reply: @escaping (Data) -> Void) {
         let sendableReply = SendableDataReply(reply: reply)
         Task { [daemon] in
             sendableReply.reply(await daemon.signedExtractorProbeData(request: request))
-        }
-    }
-
-    func search(request: Data, reply: @escaping (Data) -> Void) {
-        let sendableReply = SendableDataReply(reply: reply)
-        Task { [daemon] in
-            sendableReply.reply(await daemon.searchData(request: request))
-        }
-    }
-
-    func storeOperation(_ wikiID: String, request: Data, reply: @escaping (Data) -> Void) {
-        let sendableReply = SendableDataReply(reply: reply)
-        // Phase 2c sink correlation: THIS connection's event-sink
-        // registration id rides into the daemon-scoped `sinkHandshake`, so
-        // the daemon knows which exported sink to flip from buffering to
-        // live (and whose pre-handshake ring to replay). Any other
-        // connection's registration id never matches.
-        let registrationID = lock.withLock { sinkID }
-        // Slice 2: THIS connection's stable id keys the staged store
-        // uploads, so the invalidation handler's sweep drops exactly them.
-        let connectionID = lock.withLock { self.connectionID }
-        Task { [daemon] in
-            sendableReply.reply(await daemon.storeOperationData(
-                wikiID: wikiID, request: request,
-                sinkRegistrationID: registrationID,
-                connectionID: connectionID))
         }
     }
 
@@ -293,22 +193,39 @@ final class WikiDaemonExporter: NSObject, WikiDaemonProtocol, @unchecked Sendabl
         }
     }
 
-    // MARK: - Workload: event sink registration (Phase 0)
+    // MARK: - Workload: queue engine (liveness probe)
 
-    func registerEventSink(_ sink: WikiDaemonEventSink) {
-        // Hold the lock across registration so that if the connection's
-        // invalidation handler fires concurrently, unregisterSink blocks
-        // until sinkID is set — preventing an orphaned strong sink ref.
-        lock.lock()
-        defer { lock.unlock() }
-        sinkID = daemon.registerEventSink(sink)
-    }
-
-    // MARK: - Workload: queue engine
+    // The one queue selector the narrowed protocol still carries. All other
+    // queue verbs live on the daemon's domain socket and gRPC surfaces;
+    // their shared handler logic is ``DaemonQueueWorkload`` below.
 
     #if canImport(WikiFSEngine)
     func queueSnapshot(reply: @escaping (Data) -> Void) {
-        queueReply(reply) { [daemon] in
+        let sendableReply = SendableDataReply(reply: reply)
+        Task { [daemon] in
+            sendableReply.reply(await DaemonQueueWorkload.queueSnapshot(daemon: daemon))
+        }
+    }
+    #else
+    // Engine-less macOS stub. The one selector the narrowed protocol still
+    // carries returns a typed envelope.
+    func queueSnapshot(reply: @escaping (Data) -> Void) {
+        reply(DaemonQueueWorkload.unavailableEnvelope(QueueDataPayload.self))
+    }
+    #endif
+}
+
+/// The daemon-side queue verb handlers shared by every transport: the XPC
+/// exporter (the liveness `queueSnapshot` read) and the domain-socket
+/// dispatcher (`wikictl`'s queue verbs). Each handler answers with the
+/// unchanged `QueueRPCEnvelope` bytes — error taxonomy, ownership epoch
+/// stamps, and engine-less fallbacks are identical across transports — and
+/// invokes its reply exactly once.
+#if canImport(WikiFSEngine)
+enum DaemonQueueWorkload {
+
+    static func queueSnapshot(daemon: WikiDaemon) async -> Data {
+        await reply(daemon: daemon) {
             let result = try await daemon.performQueueOperation { engine in
                 let snapshot = await engine.snapshot()
                 return try JSONEncoder().encode(snapshot)
@@ -317,8 +234,8 @@ final class WikiDaemonExporter: NSObject, WikiDaemonProtocol, @unchecked Sendabl
         }
     }
 
-    func enqueueItem(request: Data, reply: @escaping (Data) -> Void) {
-        queueReply(reply) { [daemon] in
+    static func enqueueItem(daemon: WikiDaemon, request: Data) async -> Data {
+        await reply(daemon: daemon) {
             let decoded: QueueItemRequest
             do {
                 decoded = try JSONDecoder().decode(QueueItemRequest.self, from: request)
@@ -333,208 +250,53 @@ final class WikiDaemonExporter: NSObject, WikiDaemonProtocol, @unchecked Sendabl
         }
     }
 
-    func cancelItem(id: String, reply: @escaping (Data) -> Void) {
-        queueReply(reply) { [daemon] in
-            let result = try await daemon.performQueueOperation { engine in
-                await engine.cancelItem(QueueItemID(rawValue: id))
-            }
-            return result.map { QueueVoidPayload() }
-        }
-    }
-
-    func cancelAllInFlight(reply: @escaping (Data) -> Void) {
-        queueReply(reply) { [daemon] in
-            let result = try await daemon.performQueueOperation { engine in
-                await engine.cancelAllInFlight()
-            }
-            return result.map { QueueCountPayload(count: $0) }
-        }
-    }
-
-    func retryItem(id: String, reply: @escaping (Data) -> Void) {
-        queueReply(reply) { [daemon] in
-            let result = try await daemon.performQueueOperation { engine in
-                try await engine.retryItem(QueueItemID(rawValue: id))
-            }
-            return result.map { QueueVoidPayload() }
-        }
-    }
-
-    func pauseQueue(queue: String, reply: @escaping (Data) -> Void) {
-        queueControlReply(queue: queue, reply: reply) { engine, queueKind in
-            await engine.pause(queueKind)
-        }
-    }
-
-    func resumeQueue(queue: String, reply: @escaping (Data) -> Void) {
-        queueControlReply(queue: queue, reply: reply) { engine, queueKind in
-            try await engine.resume(queueKind)
-        }
-    }
-
-    func haltQueue(queue: String, reply: @escaping (Data) -> Void) {
-        queueControlReply(queue: queue, reply: reply) { engine, queueKind in
-            await engine.halt(queueKind)
-        }
-    }
-
-    func reorderItem(id: String, beforeItemID: String?, reply: @escaping (Data) -> Void) {
-        queueReply(reply) { [daemon] in
-            let result = try await daemon.performQueueOperation { engine in
-                await engine.reorderItem(
-                    id: QueueItemID(rawValue: id),
-                    beforeItemID: beforeItemID.map(QueueItemID.init(rawValue:)))
-            }
-            return result.map { QueueVoidPayload() }
-        }
-    }
-
-    func hasActiveWork(wikiID: String, reply: @escaping (Data) -> Void) {
-        queueReply(reply) { [daemon] in
-            let result = try await daemon.performQueueOperation { engine in
-                await engine.hasActiveWork(for: WikiID(rawValue: wikiID))
-            }
-            return result.map { QueueBoolPayload(value: $0) }
-        }
-    }
-
-    func waitForCompletion(id: String, reply: @escaping (Data) -> Void) {
-        queueReply(reply) { [daemon] in
-            let result = try await daemon.performQueueOperation { engine in
-                await engine.waitForCompletion(of: QueueItemID(rawValue: id))
-            }
-            return result.map { completion in
-                switch completion {
-                case .success:
-                    QueueCompletionPayload(completed: true)
-                case .failure(let error):
-                    QueueCompletionPayload(completed: false, errorMessage: error.localizedDescription)
-                }
-            }
-        }
-    }
-
-    func loadTranscript(itemID: String, reply: @escaping (Data) -> Void) {
-        queueReply(reply) { [daemon] in
-            let result = try await daemon.performQueueOperation { engine in
-                let items = await engine.loadTranscript(for: QueueItemID(rawValue: itemID))
-                return try JSONEncoder().encode(items)
-            }
-            return result.map { QueueDataPayload(data: $0) }
-        }
-    }
-
-    func loadAllActivitySnapshots(reply: @escaping (Data) -> Void) {
-        queueReply(reply) { [daemon] in
-            let result = try await daemon.performQueueOperation { engine in
-                let snapshots = await engine.loadAllActivitySnapshots()
-                var payload: [String: QueueEngine.ActivitySnapshotData] = [:]
-                for (id, snapshot) in snapshots {
-                    payload[id.rawValue] = QueueEngine.ActivitySnapshotData(from: snapshot)
-                }
-                return try JSONEncoder().encode(payload)
-            }
-            return result.map { QueueDataPayload(data: $0) }
-        }
-    }
-
-    func loadQueueReport(itemID: String, reply: @escaping (Data) -> Void) {
-        queueReply(reply) { [daemon] in
-            let result = try await daemon.performQueueOperation { engine in
-                let loadResult = await engine.loadQueueReport(for: QueueItemID(rawValue: itemID))
-                return try JSONEncoder().encode(loadResult)
-            }
-            return result.map { QueueDataPayload(data: $0) }
-        }
-    }
-
-    func loadQueueReportSummaries(itemIDs: Data, reply: @escaping (Data) -> Void) {
-        queueReply(reply) { [daemon] in
-            let result = try await daemon.performQueueOperation { engine in
-                let rawIDs = try JSONDecoder().decode([String].self, from: itemIDs)
-                let summaries = await engine.loadQueueReportSummaries(
-                    for: rawIDs.map { QueueItemID(rawValue: $0) })
-                return try JSONEncoder().encode(summaries)
-            }
-            return result.map { QueueDataPayload(data: $0) }
-        }
-    }
-
-    func queueOwnershipStatus(reply: @escaping (Data) -> Void) {
-        let sendableReply = SendableDataReply(reply: reply)
-        Task { [daemon] in
-            let status = await daemon.queueHostStatus()
-            let payload = QueueOwnershipStatusPayload(
-                epoch: status.epoch,
-                hostState: status.hostState)
-            sendableReply.reply(Self.encodeQueueEnvelope(
-                .success(payload, epoch: status.epoch, hostState: status.hostState)))
-        }
-    }
-
-    func relinquishQueue(request: Data, reply: @escaping (Data) -> Void) {
-        let sendableReply = SendableDataReply(reply: reply)
-        Task { [daemon] in
-            do {
-                let envelope = try QueueRPCWire.decode(
-                    QueueRelinquishmentRequest.self,
-                    from: request)
-                let decoded = try envelope.requirePayload()
-                guard envelope.ownershipEpoch == decoded.expectedEpoch else {
-                    throw QueueRPCError(
-                        code: .invalidEnvelope,
-                        message: "Queue relinquishment request epoch mismatch")
-                }
-                let success = try await daemon.relinquishQueue(expectedEpoch: decoded.expectedEpoch)
-                sendableReply.reply(Self.encodeQueueEnvelope(
-                    .success(success, epoch: success.completedEpoch, hostState: .relinquished)))
-            } catch {
-                let status = await daemon.queueHostStatus()
-                let envelope = QueueRPCEnvelope<QueueRelinquishmentSuccess>.failure(
-                    Self.queueRPCError(from: error),
-                    epoch: status.epoch,
-                    hostState: status.hostState)
-                sendableReply.reply(Self.encodeQueueEnvelope(envelope))
-            }
-        }
-    }
-
-    private func queueControlReply(
-        queue: String,
-        reply: @escaping (Data) -> Void,
-        operation: @escaping @Sendable (QueueEngine, QueueKind) async throws -> Void
-    ) {
-        queueReply(reply) { [daemon] in
+    /// One lane-control verb (`pause`/`resume`/`halt`). The queue string
+    /// arrives in a `DaemonQueueControlRequest` payload; the operation
+    /// selects the verb (an unknown operation is a typed invalid request,
+    /// never a guessed verb).
+    static func laneControl(
+        daemon: WikiDaemon, operation: String, queue: String
+    ) async -> Data {
+        await reply(daemon: daemon) {
             guard let queueKind = QueueKind(rawValue: queue)?.canonical else {
                 throw QueueRPCError(code: .invalidRequest, message: "Unknown queue kind: \(queue)")
             }
             let result = try await daemon.performQueueOperation { engine in
-                try await operation(engine, queueKind)
+                switch operation {
+                case DaemonDomainOperation.Queue.pauseQueue:
+                    await engine.pause(queueKind)
+                case DaemonDomainOperation.Queue.resumeQueue:
+                    try await engine.resume(queueKind)
+                case DaemonDomainOperation.Queue.haltQueue:
+                    await engine.halt(queueKind)
+                default:
+                    throw QueueRPCError(
+                        code: .invalidRequest,
+                        message: "Unknown queue lane operation: \(operation)")
+                }
             }
             return result.map { QueueVoidPayload() }
         }
     }
 
-    private func queueReply<Payload: Codable & Sendable>(
-        _ reply: @escaping (Data) -> Void,
+    private static func reply<Payload: Codable & Sendable>(
+        daemon: WikiDaemon,
         operation: @escaping @Sendable () async throws -> DaemonQueueOperationResult<Payload>
-    ) {
-        let sendableReply = SendableDataReply(reply: reply)
-        Task { [daemon] in
-            do {
-                let result = try await operation()
-                sendableReply.reply(Self.encodeQueueEnvelope(
-                    .success(result.value, epoch: result.epoch, hostState: result.hostState)))
-            } catch {
-                // Record the underlying daemon error before converting it to a wire response.
-                DebugLog.store("wikid: queue operation failed: \(error)")
-                let status = await daemon.queueHostStatus()
-                let envelope = QueueRPCEnvelope<Payload>.failure(
-                    Self.queueRPCError(from: error),
-                    epoch: status.epoch,
-                    hostState: status.hostState)
-                sendableReply.reply(Self.encodeQueueEnvelope(envelope))
-            }
+    ) async -> Data {
+        do {
+            let result = try await operation()
+            return Self.encodeQueueEnvelope(
+                .success(result.value, epoch: result.epoch, hostState: result.hostState))
+        } catch {
+            // Record the underlying daemon error before converting it to a
+            // wire response.
+            DebugLog.store("wikid: queue operation failed: \(error)")
+            let status = await daemon.queueHostStatus()
+            let envelope = QueueRPCEnvelope<Payload>.failure(
+                Self.queueRPCError(from: error),
+                epoch: status.epoch,
+                hostState: status.hostState)
+            return Self.encodeQueueEnvelope(envelope)
         }
     }
 
@@ -553,91 +315,12 @@ final class WikiDaemonExporter: NSObject, WikiDaemonProtocol, @unchecked Sendabl
             return Data("{\"version\":1,\"ownershipEpoch\":{\"rawValue\":0},\"hostState\":\"shutdownBlocked\",\"error\":{\"code\":\"invalidEnvelope\",\"message\":\"Queue reply encoding failed\"}}".utf8)
         }
     }
-
-    // MARK: - Workload: chat (Phase C)
-
-    func startChat(request: Data, reply: @escaping (Data) -> Void) {
-        let sendableReply = SendableDataReply(reply: reply)
-        Task { [daemon] in
-            let data = await daemon.startChatData(request: request)
-            sendableReply.reply(data)
-        }
-    }
-
-    func submitChatTurn(request: Data, reply: @escaping (Data) -> Void) {
-        let sendableReply = SendableDataReply(reply: reply)
-        Task { [daemon] in
-            let data = await daemon.submitChatTurnData(request: request)
-            sendableReply.reply(data)
-        }
-    }
-
-    func continueChat(request: Data, reply: @escaping (Data) -> Void) {
-        let sendableReply = SendableDataReply(reply: reply)
-        Task { [daemon] in
-            let data = await daemon.continueChatData(request: request)
-            sendableReply.reply(data)
-        }
-    }
-
-    func sendChatMessage(request: Data, reply: @escaping (Data) -> Void) {
-        let sendableReply = SendableDataReply(reply: reply)
-        Task { [daemon] in
-            let data = await daemon.sendChatMessageData(request: request)
-            sendableReply.reply(data)
-        }
-    }
-
-    func stopChat(request: Data, reply: @escaping () -> Void) {
-        let sendableReply = SendableVoidReply(reply: reply)
-        Task { [daemon] in
-            await daemon.stopChatData(request: request)
-            sendableReply.reply()
-        }
-    }
-
-    func chatSessionState(request: Data, reply: @escaping (Data) -> Void) {
-        let sendableReply = SendableDataReply(reply: reply)
-        Task { [daemon] in
-            let data = await daemon.chatSessionStateData(request: request)
-            sendableReply.reply(data)
-        }
-    }
-
-    func chatDiagnosticSnapshot(request: Data, reply: @escaping (Data) -> Void) {
-        let sendableReply = SendableDataReply(reply: reply)
-        Task { [daemon] in
-            let data = await daemon.chatDiagnosticSnapshotData(request: request)
-            sendableReply.reply(data)
-        }
-    }
-
-    func resetChatDiagnostics(request: Data, reply: @escaping (Data) -> Void) {
-        let sendableReply = SendableDataReply(reply: reply)
-        Task { [daemon] in
-            let data = await daemon.resetChatDiagnosticsData(request: request)
-            sendableReply.reply(data)
-        }
-    }
-
-    func resolveChatPermission(request: Data, reply: @escaping () -> Void) {
-        let sendableReply = SendableVoidReply(reply: reply)
-        Task { [daemon] in
-            await daemon.resolveChatPermissionData(request: request)
-            sendableReply.reply()
-        }
-    }
-
-    func setChatConfigOption(request: Data, reply: @escaping (Data) -> Void) {
-        let sendableReply = SendableDataReply(reply: reply)
-        Task { [daemon] in
-            let data = await daemon.setChatConfigOptionData(request: request)
-            sendableReply.reply(data)
-        }
-    }
-    #else
-    // Engine-less macOS stubs. Every selector still returns a typed envelope.
-    private func unavailableQueueReply<Payload: Codable & Sendable>(
+}
+#else
+enum DaemonQueueWorkload {
+    /// Engine-less fallback envelope: every selector still answers with a
+    /// typed envelope, never silence.
+    static func unavailableEnvelope<Payload: Codable & Sendable>(
         _ payload: Payload.Type
     ) -> Data {
         let epoch = QueueOwnershipEpoch(rawValue: 0)
@@ -649,94 +332,8 @@ final class WikiDaemonExporter: NSObject, WikiDaemonProtocol, @unchecked Sendabl
             try QueueRPCWire.encode(envelope)
         })) ?? Data()
     }
-
-    func queueSnapshot(reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueDataPayload.self))
-    }
-    func enqueueItem(request: Data, reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueItemIDPayload.self))
-    }
-    func cancelItem(id: String, reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueVoidPayload.self))
-    }
-    func cancelAllInFlight(reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueCountPayload.self))
-    }
-    func retryItem(id: String, reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueVoidPayload.self))
-    }
-    func pauseQueue(queue: String, reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueVoidPayload.self))
-    }
-    func resumeQueue(queue: String, reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueVoidPayload.self))
-    }
-    func haltQueue(queue: String, reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueVoidPayload.self))
-    }
-    func reorderItem(id: String, beforeItemID: String?, reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueVoidPayload.self))
-    }
-    func hasActiveWork(wikiID: String, reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueBoolPayload.self))
-    }
-    func waitForCompletion(id: String, reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueCompletionPayload.self))
-    }
-    func loadTranscript(itemID: String, reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueDataPayload.self))
-    }
-    func loadAllActivitySnapshots(reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueDataPayload.self))
-    }
-    func queueOwnershipStatus(reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueOwnershipStatusPayload.self))
-    }
-    func relinquishQueue(request: Data, reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueRelinquishmentSuccess.self))
-    }
-    func loadQueueReport(itemID: String, reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueDataPayload.self))
-    }
-    func loadQueueReportSummaries(itemIDs: Data, reply: @escaping (Data) -> Void) {
-        reply(unavailableQueueReply(QueueDataPayload.self))
-    }
-
-    func search(request: Data, reply: @escaping (Data) -> Void) {
-        let replyData = DebugLog.trying("SearchRPCWire.encode", operation: {
-            try SearchRPCWire.encode(SearchRPCReply.failure(.unavailable, "Search is unavailable"))
-        })
-        reply(replyData ?? Data())
-    }
-
-    // Chat stubs (Phase C — chat is macOS-only via WikiFSEngine).
-    func startChat(request: Data, reply: @escaping (Data) -> Void) {
-        let envelope: [String: String?] = ["chatID": nil, "error": "chat unavailable on Linux"]
-        reply((DebugLog.trying("JSONEncoder.encode", operation: { try JSONEncoder().encode(envelope) })) ?? Data())
-    }
-    func submitChatTurn(request: Data, reply: @escaping (Data) -> Void) {
-        let envelope: [String: String?] = ["chatID": nil, "error": "chat unavailable on Linux"]
-        reply((DebugLog.trying("JSONEncoder.encode", operation: { try JSONEncoder().encode(envelope) })) ?? Data())
-    }
-    func continueChat(request: Data, reply: @escaping (Data) -> Void) {
-        let envelope: [String: String?] = ["error": "chat unavailable on Linux"]
-        reply((DebugLog.trying("JSONEncoder.encode", operation: { try JSONEncoder().encode(envelope) })) ?? Data())
-    }
-    func sendChatMessage(request: Data, reply: @escaping (Data) -> Void) {
-        let envelope: [String: String?] = ["error": "chat unavailable on Linux"]
-        reply((DebugLog.trying("JSONEncoder.encode", operation: { try JSONEncoder().encode(envelope) })) ?? Data())
-    }
-    func stopChat(request: Data, reply: @escaping () -> Void) { reply() }
-    func chatSessionState(request: Data, reply: @escaping (Data) -> Void) { reply(Data()) }
-    func chatDiagnosticSnapshot(request: Data, reply: @escaping (Data) -> Void) { reply(Data()) }
-    func resetChatDiagnostics(request: Data, reply: @escaping (Data) -> Void) { reply(Data()) }
-    func resolveChatPermission(request: Data, reply: @escaping () -> Void) { reply() }
-    func setChatConfigOption(request: Data, reply: @escaping (Data) -> Void) {
-        let envelope: [String: String?] = ["error": "chat unavailable on Linux"]
-        reply((DebugLog.trying("JSONEncoder.encode", operation: { try JSONEncoder().encode(envelope) })) ?? Data())
-    }
-    #endif
 }
+#endif
 
 /// Lock-backed one-shot wrapper for nullable XPC replies. Cancellation and
 /// normal completion may race, but the wire callback must run exactly once.
