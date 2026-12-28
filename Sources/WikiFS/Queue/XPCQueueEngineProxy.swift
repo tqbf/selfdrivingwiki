@@ -59,8 +59,9 @@ final class XPCQueueEngineProxy: QueueEngineClient {
     @discardableResult
     func cancelAllInFlight() async throws -> Int {
         do {
-            // The gRPC request is wiki-scoped; the app command spans wikis.
-            return try await workloadClient.cancelAllInFlight()
+            // The app-wide scope: the gRPC request carries no wiki id, which
+            // the wire defines as every running item in every lane and wiki.
+            return try await queueCommands.cancelAllInFlight()
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.cancelAllInFlight failed: \(error.localizedDescription)")
             throw error
@@ -78,9 +79,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
 
     func pause(_ queue: QueueKind) async throws {
         do {
-            // The gRPC queue-kind enum does not include extraction.
-            if queue == .extraction { try await workloadClient.pause(queue) }
-            else { try await queueCommands.pause(queue) }
+            try await queueCommands.pause(queue)
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.pause(\(queue)) failed: \(error.localizedDescription)")
             throw error
@@ -89,8 +88,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
 
     func resume(_ queue: QueueKind) async throws {
         do {
-            if queue == .extraction { try await workloadClient.resume(queue) }
-            else { try await queueCommands.resume(queue) }
+            try await queueCommands.resume(queue)
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.resume(\(queue)) failed: \(error.localizedDescription)")
             throw error
@@ -99,8 +97,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
 
     func halt(_ queue: QueueKind) async throws {
         do {
-            if queue == .extraction { try await workloadClient.halt(queue) }
-            else { try await queueCommands.halt(queue) }
+            try await queueCommands.halt(queue)
         } catch {
             DebugLog.ingest("XPCQueueEngineProxy.halt(\(queue)) failed: \(error.localizedDescription)")
             throw error
