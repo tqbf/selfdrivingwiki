@@ -47,11 +47,23 @@ public final class DaemonRegistryEventHub: @unchecked Sendable {
 
     private let lock = NSLock()
     private var subscribers: [UUID: Subscriber] = [:]
-    private var sequence: UInt64 = 0
+    /// Per-family delivery counters. Each family stream is stamped from its
+    /// own counter (queue and chat streams are consumed independently, and
+    /// the corpus pins per-family sequences from 1), so families do not
+    /// advance each other's cursors.
+    private var sequences: [Family: UInt64] = [:]
     /// Terminal reasons for subscriptions whose stream has ended. The
     /// provider consults it via ``terminalReason(subscriptionID:)`` when
     /// its forwarding loop completes. Bounded: entries live until read.
     private var endedReasons: [UUID: TerminalReason] = [:]
+
+    /// The hub's served families (everything but STORE, which has its own
+    /// replaying producer path).
+    enum Family: Hashable {
+        case registry
+        case queue
+        case chat
+    }
 
     /// Why a subscription's stream ended. `.none` is only possible for a
     /// client-initiated cancellation (the RPC framework cancels the
@@ -120,12 +132,31 @@ public final class DaemonRegistryEventHub: @unchecked Sendable {
                 }
             }
         }
+        publish(event, family: .registry)
+    }
 
+    /// Publish one daemon queue event to every gRPC subscriber (the same
+    /// call site that feeds the XPC firehose — one source of truth, two
+    /// transports). Stamped from the QUEUE family's own counter.
+    public func publish(queueEvent: AppDaemonQueueEvent) {
+        publish(AppDaemonDaemonEvent.with { $0.queue = queueEvent }, family: .queue)
+    }
+
+    /// Publish one chat sync update to every gRPC subscriber. Stamped from
+    /// the CHAT family's own counter.
+    public func publish(chatEvent: AppDaemonChatEvent) {
+        publish(AppDaemonDaemonEvent.with { $0.chat = chatEvent }, family: .chat)
+    }
+
+    /// Stamp + fan out one event. The stamp+yield pair runs under the hub
+    /// lock; buffer-full subscribers are detached under the lock and
+    /// finalized outside it (see ``publish(kind:wikiIDRawValue:displayName:)``).
+    private func publish(_ event: AppDaemonDaemonEvent, family: Family) {
         var overflowing: [Subscriber] = []
         lock.lock()
-        sequence += 1
+        sequences[family, default: 0] += 1
         var stamped = event
-        stamped.sequence = sequence
+        stamped.sequence = sequences[family] ?? 0
         let targets = Array(subscribers.values)
         for subscriber in targets {
             let result = subscriber.continuation.yield(stamped)

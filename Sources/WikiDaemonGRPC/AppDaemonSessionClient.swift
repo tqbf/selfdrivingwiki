@@ -457,12 +457,100 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
         subscribeEvents(families: [.registry])
     }
 
+    /// Subscribe to the daemon's queue family. Same lifecycle contract as
+    /// ``subscribeRegistryEvents``: ends on revocation (plain end), fails
+    /// typed on overflow (`resyncRequired`); the caller re-reads the
+    /// authoritative snapshot before resubscribing. Cancel by cancelling
+    /// the consumer task.
+    public func subscribeQueueEvents() -> AsyncThrowingStream<AppDaemonQueueEvent, Error> {
+        subscribeEvents(families: [.queue], extract: Self.queuePayload)
+    }
+
+    /// Subscribe to the daemon's chat family. Same lifecycle contract.
+    public func subscribeChatEvents() -> AsyncThrowingStream<AppDaemonChatEvent, Error> {
+        subscribeEvents(families: [.chat], extract: Self.chatPayload)
+    }
+
+    /// Exhaustive oneof dispatch for the queue family: an unknown future
+    /// variant is a typed failure, never a silent drop.
+    private static func queuePayload(
+        of event: AppDaemonDaemonEvent
+    ) throws -> AppDaemonQueueEvent? {
+        guard let payload = event.event else {
+            throw AppDaemonFailure(
+                code: .invalidRequest,
+                message: "Unknown event variant; resync from authoritative state")
+        }
+        switch payload {
+        case .queue(let queueEvent):
+            return queueEvent
+        case .registry, .store, .chat:
+            // A frame from another family cannot appear on a single-family
+            // subscription (the provider filters); treat one as a protocol
+            // violation the caller resyncs from.
+            return nil
+        }
+    }
+
+    /// Exhaustive oneof dispatch for the chat family.
+    private static func chatPayload(
+        of event: AppDaemonDaemonEvent
+    ) throws -> AppDaemonChatEvent? {
+        guard let payload = event.event else {
+            throw AppDaemonFailure(
+                code: .invalidRequest,
+                message: "Unknown event variant; resync from authoritative state")
+        }
+        switch payload {
+        case .chat(let chatEvent):
+            return chatEvent
+        case .registry, .store, .queue:
+            return nil
+        }
+    }
+
     /// The family-parameterized subscription (the typed registry adapter
     /// passes `[.registry]`; the contract's rejection of unserved families
     /// is exercised by passing others in tests).
     public func subscribeEvents(
         families: [AppDaemonEventFamily]
     ) -> AsyncThrowingStream<AppDaemonRegistryEvent, Error> {
+        subscribeEvents(families: families, extract: Self.registryPayload)
+    }
+
+    /// The registry-family exhaustive dispatch: unknown variant or unknown
+    /// numeric KIND is a typed failure (semantic rules 3/6), never a guess.
+    private static func registryPayload(
+        of event: AppDaemonDaemonEvent
+    ) throws -> AppDaemonRegistryEvent? {
+        guard let payload = event.event,
+              case .registry(let registryEvent) = payload
+        else {
+            throw AppDaemonFailure(
+                code: .invalidRequest,
+                message: "Unknown event variant; "
+                    + "resync from authoritative state")
+        }
+        switch registryEvent.kind {
+        case .created, .renamed, .deleted:
+            return registryEvent
+        // .unspecified or ANY unrecognized numeric value: never guess
+        // (semantic rules 3/6).
+        case .unspecified, .UNRECOGNIZED:
+            throw AppDaemonFailure(
+                code: .invalidRequest,
+                message: "Unknown registry event kind; "
+                    + "resync from authoritative state")
+        }
+    }
+
+    /// The family-parameterized subscription core. `extract` dispatches each
+    /// streamed frame to the typed payload (returning nil to skip a frame
+    /// the caller does not consume) and throws on protocol violations.
+    private func subscribeEvents<Payload: Sendable>(
+        families: [AppDaemonEventFamily],
+        extract: @escaping @Sendable (AppDaemonDaemonEvent) throws -> Payload?
+    ) -> AsyncThrowingStream<Payload, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -484,33 +572,9 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
                                     guard case .message(let event) = part else {
                                         continue
                                     }
-                                    // Exhaustive oneof dispatch (semantic
-                                    // rule 6): an unknown future variant is
-                                    // a typed failure, never a silent drop.
-                                    guard let payload = event.event,
-                                          case .registry(let registryEvent) = payload
-                                    else {
-                                        throw AppDaemonFailure(
-                                            code: .invalidRequest,
-                                            message: "Unknown event variant; "
-                                                + "resync from authoritative state")
+                                    if let payload = try extract(event) {
+                                        continuation.yield(payload)
                                     }
-                                    // Unknown numeric KIND (semantic rule 3):
-                                    // the receiver must not guess — the typed
-                                    // failure sends the caller back to
-                                    // authoritative state.
-                                    switch registryEvent.kind {
-                                    case .created, .renamed, .deleted:
-                                        break
-                                    // .unspecified or ANY unrecognized numeric
-                                    // value: never guess (semantic rules 3/6).
-                                    case .unspecified, .UNRECOGNIZED:
-                                        throw AppDaemonFailure(
-                                            code: .invalidRequest,
-                                            message: "Unknown registry event kind; "
-                                                + "resync from authoritative state")
-                                    }
-                                    continuation.yield(registryEvent)
                                 }
                             }
                     }

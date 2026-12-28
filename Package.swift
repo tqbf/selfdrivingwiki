@@ -510,6 +510,12 @@ let package = Package(
                 // The XPC contract — the app implements WikiDaemonEventSink
                 // (DaemonQueueEventSink). Empty on Linux; harmless there.
                 "WikiDaemonContract",
+                // The gRPC app–daemon session surface (the event feeds and
+                // the store router's registry consumer). macOS-only edge.
+                .target(name: "WikiDaemonGRPC",
+                        condition: .when(platforms: [.macOS])),
+                .target(name: "WikiDaemonGRPCContract",
+                        condition: .when(platforms: [.macOS])),
                 // WikiFS (the app) is macOS-only — links WebKit, MLX, etc.
                 .target(name: "WikiFSEngine", condition: .when(platforms: [.macOS])),
                 // WikiCtlCore provides DaemonWorkloadClient + WikiDaemonConnection
@@ -699,6 +705,10 @@ let package = Package(
             dependencies: [
                 "WikiFSCore",
                 .target(name: "WikiFSMLX",
+                        condition: .when(platforms: [.macOS])),
+                // The queue/chat event proto conversions (second-transport
+                // publish beside the XPC firehose). macOS-only edge.
+                .target(name: "WikiCtlCore",
                         condition: .when(platforms: [.macOS])),
                 // The XPC contract — the daemon IS the server: it implements
                 // WikiDaemonProtocol + holds WikiDaemonEventSink proxies. Empty

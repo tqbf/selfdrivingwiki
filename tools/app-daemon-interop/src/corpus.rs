@@ -72,9 +72,26 @@ pub struct WikiCase {
 #[serde(rename_all = "camelCase")]
 pub struct EventCase {
     pub kind: String,
+    #[serde(default)]
     #[serde(rename = "wikiID")]
     pub wiki_id: String,
     pub display_name: Option<String>,
+    /// The event family the case rides; REGISTRY when absent (the corpus's
+    /// original all-registry shape).
+    #[serde(default)]
+    pub family: Option<String>,
+    /// QUEUE cases: the queue item's id.
+    #[serde(default)]
+    #[serde(rename = "itemID")]
+    pub item_id: Option<String>,
+    /// CHAT cases: the chat's id.
+    #[serde(default)]
+    #[serde(rename = "chatID")]
+    pub chat_id: Option<String>,
+    /// CHAT cases: hex-encoded `ChatSyncUpdateEnvelope` payload bytes.
+    #[serde(default)]
+    #[serde(rename = "syncDataHex")]
+    pub sync_data_hex: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -134,6 +151,65 @@ impl Corpus {
         })
     }
 
+    /// The event family a corpus event entry rides. REGISTRY when the case
+    /// does not name one (backwards compatible with the original shape).
+    pub fn event_family(case_event: &EventCase) -> v1::EventFamily {
+        match case_event.family.as_deref() {
+            Some("QUEUE") => v1::EventFamily::Queue,
+            Some("CHAT") => v1::EventFamily::Chat,
+            _ => v1::EventFamily::Registry,
+        }
+    }
+
+    /// The wire queue event for one corpus event entry.
+    pub fn queue_event(case_event: &EventCase) -> Result<v1::QueueEvent, String> {
+        let kind = match case_event.kind.as_str() {
+            "ENQUEUED" => v1::queue_event::Kind::Enqueued,
+            "STARTED" => v1::queue_event::Kind::Started,
+            "COMPLETED" => v1::queue_event::Kind::Completed,
+            "FAILED" => v1::queue_event::Kind::Failed,
+            "CANCELLED" => v1::queue_event::Kind::Cancelled,
+            "REORDERED" => v1::queue_event::Kind::Reordered,
+            "PROGRESS" => v1::queue_event::Kind::Progress,
+            "TRANSCRIPT" => v1::queue_event::Kind::Transcript,
+            "USAGE" => v1::queue_event::Kind::Usage,
+            "LIVE_USAGE" => v1::queue_event::Kind::LiveUsage,
+            "RUN_PATHS" => v1::queue_event::Kind::RunPaths,
+            "RUN_STATE_CHANGED" => v1::queue_event::Kind::RunStateChanged,
+            "PENDING_PERMISSION" => v1::queue_event::Kind::PendingPermission,
+            "REPORT_UPDATED" => v1::queue_event::Kind::ReportUpdated,
+            "REPORT_UNAVAILABLE" => v1::queue_event::Kind::ReportUnavailable,
+            other => return Err(format!("unknown corpus queue kind '{other}'")),
+        };
+        Ok(v1::QueueEvent {
+            kind: kind as i32,
+            item_id: case_event.item_id.clone().unwrap_or_default(),
+            error: String::new(),
+            line: String::new(),
+            item_json: Vec::new(),
+            transcript_update_json: Vec::new(),
+            usage_json: Vec::new(),
+            report_json: Vec::new(),
+            log_url: String::new(),
+            debug_url: String::new(),
+            queue_kind: String::new(),
+            run_state: String::new(),
+            pending_permission_json: String::new(),
+        })
+    }
+
+    /// The wire chat event for one corpus event entry.
+    pub fn chat_event(case_event: &EventCase) -> Result<v1::ChatEvent, String> {
+        let sync_data = match &case_event.sync_data_hex {
+            Some(hex) => hex_decode(hex)?,
+            None => Vec::new(),
+        };
+        Ok(v1::ChatEvent {
+            chat_id: case_event.chat_id.clone().unwrap_or_default(),
+            sync_update_data: sync_data,
+        })
+    }
+
     /// The typed status for one corpus error entry: gRPC code + packed
     /// versioned details. tonic 0.14 carries rich details in a dedicated
     /// `details` field (`grpc-status-details-bin` on the wire); passing the
@@ -175,6 +251,16 @@ pub struct RpcStatus {
     pub message: String,
     #[prost(message, repeated, tag = "3")]
     pub details: Vec<prost_types::Any>,
+}
+
+/// Decode a hex string into bytes (corpus hex fields; no base64 dependency).
+pub(crate) fn hex_decode(hex: &str) -> Result<Vec<u8>, String> {
+    (0..hex.len() / 2)
+        .map(|i| {
+            u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)
+                .map_err(|e| format!("invalid hex at offset {}: {e}", i * 2))
+        })
+        .collect()
 }
 
 /// Pull the packed `ErrorDetails` out of a received status: tonic 0.14's

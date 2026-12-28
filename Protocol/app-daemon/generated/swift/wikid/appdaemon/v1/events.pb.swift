@@ -29,7 +29,18 @@
 /// absent or not yet prepared simply waits with no events — a mistyped wiki
 /// id is indistinguishable from an idle one, so clients should confirm the
 /// wiki exists (ListWikis) before subscribing.
+///
+/// QUEUE + CHAT: no replay, REGISTRY-style resync. The subscriber reads the
+/// authoritative state (queue snapshot, chat transcript) before subscribing
+/// and treats every event as an idempotent projection update; on
+/// RESYNC_REQUIRED (overflow, epoch change, daemon restart) it re-reads and
+/// re-subscribes from a fresh baseline.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
+import Foundation
+#endif
 import SwiftProtobuf
 
 // If the compiler emits an error on this type, it is because this file
@@ -49,6 +60,15 @@ public nonisolated enum AppDaemonEventFamily: SwiftProtobuf.Enum, Swift.CaseIter
 
   /// Registry mutations (wikis.json create/rename/delete).
   case registry // = 1
+
+  /// Workload families (queue lifecycle events, chat sync updates). Like
+  /// REGISTRY they have NO replay: a subscriber that needs a consistent view
+  /// reads the authoritative state (queue snapshot / chat transcript) BEFORE
+  /// subscribing, and treats every event as an idempotent projection update.
+  /// On RESYNC_REQUIRED (overflow, epoch change, daemon restart) the client
+  /// drops the stream, re-reads authoritative state, and re-subscribes.
+  case queue // = 18
+  case chat // = 19
   case store // = 17
   case UNRECOGNIZED(Int)
 
@@ -61,6 +81,8 @@ public nonisolated enum AppDaemonEventFamily: SwiftProtobuf.Enum, Swift.CaseIter
     case 0: self = .unspecified
     case 1: self = .registry
     case 17: self = .store
+    case 18: self = .queue
+    case 19: self = .chat
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -70,6 +92,8 @@ public nonisolated enum AppDaemonEventFamily: SwiftProtobuf.Enum, Swift.CaseIter
     case .unspecified: return 0
     case .registry: return 1
     case .store: return 17
+    case .queue: return 18
+    case .chat: return 19
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -78,6 +102,8 @@ public nonisolated enum AppDaemonEventFamily: SwiftProtobuf.Enum, Swift.CaseIter
   public static let allCases: [AppDaemonEventFamily] = [
     .unspecified,
     .registry,
+    .queue,
+    .chat,
     .store,
   ]
 
@@ -164,6 +190,27 @@ public nonisolated struct AppDaemonDaemonEvent: Sendable {
     set {event = .store(newValue)}
   }
 
+  /// Queue lifecycle events (daemon-wide QueueEngine). `sequence` is the
+  /// daemon-wide informational cursor, stamped per family stream like
+  /// REGISTRY; there is no replay.
+  public var queue: AppDaemonQueueEvent {
+    get {
+      if case .queue(let v)? = event {return v}
+      return AppDaemonQueueEvent()
+    }
+    set {event = .queue(newValue)}
+  }
+
+  /// Chat sync updates (versioned ChatSyncUpdate projections). Same
+  /// sequence semantics as QUEUE.
+  public var chat: AppDaemonChatEvent {
+    get {
+      if case .chat(let v)? = event {return v}
+      return AppDaemonChatEvent()
+    }
+    set {event = .chat(newValue)}
+  }
+
   public var epoch: UInt64 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -171,6 +218,13 @@ public nonisolated struct AppDaemonDaemonEvent: Sendable {
   public nonisolated enum OneOf_Event: Equatable, Sendable {
     case registry(AppDaemonRegistryEvent)
     case store(AppDaemonStoreEvent)
+    /// Queue lifecycle events (daemon-wide QueueEngine). `sequence` is the
+    /// daemon-wide informational cursor, stamped per family stream like
+    /// REGISTRY; there is no replay.
+    case queue(AppDaemonQueueEvent)
+    /// Chat sync updates (versioned ChatSyncUpdate projections). Same
+    /// sequence semantics as QUEUE.
+    case chat(AppDaemonChatEvent)
 
   }
 
@@ -256,12 +310,182 @@ public nonisolated struct AppDaemonRegistryEvent: Sendable {
   fileprivate var _displayName: String? = nil
 }
 
+/// One daemon queue event. This mirrors the XPC `QueueEventEnvelope`
+/// firehose grammar field-for-field: the scalar identity fields are proto
+/// fields, and the structured payloads the envelope already carries as
+/// JSON-encoded bytes (`QueueItem`, `QueueTranscriptUpdate`, `SessionUsage`,
+/// `QueueAttemptReport`) ride as `*_json` bytes with the SAME JSON encoding —
+/// the app decodes them with its existing types, unchanged. A receiver that
+/// cannot decode a payload bytes field drops the event after logging (the
+/// XPC path's decode-miss behavior).
+public nonisolated struct AppDaemonQueueEvent: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var kind: AppDaemonQueueEvent.Kind = .unspecified
+
+  /// The queue item's ULID text; empty when the kind carries no item id.
+  public var itemID: String = String()
+
+  /// FAILED: the worker error text. REPORT_UNAVAILABLE: the diagnostic reason.
+  public var error: String = String()
+
+  /// PROGRESS: one output line.
+  public var line: String = String()
+
+  /// JSON-encoded `QueueItem` (item kinds) / `QueueTranscriptUpdate`
+  /// (TRANSCRIPT) / `SessionUsage` (USAGE, LIVE_USAGE) / `QueueAttemptReport`
+  /// (REPORT_UPDATED).
+  public var itemJson: Data = Data()
+
+  public var transcriptUpdateJson: Data = Data()
+
+  public var usageJson: Data = Data()
+
+  public var reportJson: Data = Data()
+
+  /// RUN_PATHS: absolute file URL strings; empty when absent.
+  public var logURL: String = String()
+
+  public var debugURL: String = String()
+
+  /// RUN_STATE_CHANGED: the `QueueKind` and `QueueRunState` raw values.
+  /// Raw strings (not proto enums) on purpose: the queue-kind vocabulary
+  /// lives in queue.proto's ownership, and the app-kind set includes values
+  /// that enum does not carry.
+  public var queueKind: String = String()
+
+  public var runState: String = String()
+
+  /// PENDING_PERMISSION: the JSON permission payload (`{}` when none).
+  public var pendingPermissionJson: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum Kind: SwiftProtobuf.Enum, Swift.CaseIterable {
+    public typealias RawValue = Int
+
+    /// Receiver treats any unrecognized numeric kind as UNSPECIFIED and
+    /// drops the event after logging (enum evolution: forward-safe).
+    case unspecified // = 0
+    case enqueued // = 1
+    case started // = 2
+    case completed // = 3
+    case failed // = 4
+    case cancelled // = 5
+    case reordered // = 6
+    case progress // = 7
+    case transcript // = 8
+    case usage // = 9
+    case liveUsage // = 10
+    case runPaths // = 11
+    case runStateChanged // = 12
+    case pendingPermission // = 13
+    case reportUpdated // = 14
+    case reportUnavailable // = 15
+    case UNRECOGNIZED(Int)
+
+    public init() {
+      self = .unspecified
+    }
+
+    public init?(rawValue: Int) {
+      switch rawValue {
+      case 0: self = .unspecified
+      case 1: self = .enqueued
+      case 2: self = .started
+      case 3: self = .completed
+      case 4: self = .failed
+      case 5: self = .cancelled
+      case 6: self = .reordered
+      case 7: self = .progress
+      case 8: self = .transcript
+      case 9: self = .usage
+      case 10: self = .liveUsage
+      case 11: self = .runPaths
+      case 12: self = .runStateChanged
+      case 13: self = .pendingPermission
+      case 14: self = .reportUpdated
+      case 15: self = .reportUnavailable
+      default: self = .UNRECOGNIZED(rawValue)
+      }
+    }
+
+    public var rawValue: Int {
+      switch self {
+      case .unspecified: return 0
+      case .enqueued: return 1
+      case .started: return 2
+      case .completed: return 3
+      case .failed: return 4
+      case .cancelled: return 5
+      case .reordered: return 6
+      case .progress: return 7
+      case .transcript: return 8
+      case .usage: return 9
+      case .liveUsage: return 10
+      case .runPaths: return 11
+      case .runStateChanged: return 12
+      case .pendingPermission: return 13
+      case .reportUpdated: return 14
+      case .reportUnavailable: return 15
+      case .UNRECOGNIZED(let i): return i
+      }
+    }
+
+    // The compiler won't synthesize support with the UNRECOGNIZED case.
+    public static let allCases: [AppDaemonQueueEvent.Kind] = [
+      .unspecified,
+      .enqueued,
+      .started,
+      .completed,
+      .failed,
+      .cancelled,
+      .reordered,
+      .progress,
+      .transcript,
+      .usage,
+      .liveUsage,
+      .runPaths,
+      .runStateChanged,
+      .pendingPermission,
+      .reportUpdated,
+      .reportUnavailable,
+    ]
+
+  }
+
+  public init() {}
+}
+
+/// One chat sync update. The daemon serves only the versioned
+/// `chatSyncUpdate` kind today — the legacy chat envelope kinds are rejected
+/// at the app transport boundary and never leave the daemon. The payload
+/// bytes are the SAME versioned `ChatSyncUpdateEnvelope` encoding the XPC
+/// envelope carries; the app decodes them with its existing type.
+public nonisolated struct AppDaemonChatEvent: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The chat's ULID text.
+  public var chatID: String = String()
+
+  /// Versioned `ChatSyncUpdateEnvelope` bytes (the XPC `chatStateData`).
+  public var syncUpdateData: Data = Data()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
 
 fileprivate nonisolated let _protobuf_package = "wikid.appdaemon.v1"
 
 nonisolated extension AppDaemonEventFamily: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0EVENT_FAMILY_UNSPECIFIED\0\u{1}EVENT_FAMILY_REGISTRY\0\u{2}\u{10}EVENT_FAMILY_STORE\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0EVENT_FAMILY_UNSPECIFIED\0\u{1}EVENT_FAMILY_REGISTRY\0\u{2}\u{10}EVENT_FAMILY_STORE\0\u{1}EVENT_FAMILY_QUEUE\0\u{1}EVENT_FAMILY_CHAT\0")
 }
 
 nonisolated extension AppDaemonSubscribeEventsRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
@@ -345,7 +569,7 @@ nonisolated extension AppDaemonStoreEventCursor: SwiftProtobuf.Message, SwiftPro
 
 nonisolated extension AppDaemonDaemonEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".DaemonEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}sequence\0\u{1}registry\0\u{1}store\0\u{1}epoch\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}sequence\0\u{1}registry\0\u{1}store\0\u{1}epoch\0\u{1}queue\0\u{1}chat\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -381,6 +605,32 @@ nonisolated extension AppDaemonDaemonEvent: SwiftProtobuf.Message, SwiftProtobuf
         }
       }()
       case 4: try { try decoder.decodeSingularUInt64Field(value: &self.epoch) }()
+      case 5: try {
+        var v: AppDaemonQueueEvent?
+        var hadOneofValue = false
+        if let current = self.event {
+          hadOneofValue = true
+          if case .queue(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.event = .queue(v)
+        }
+      }()
+      case 6: try {
+        var v: AppDaemonChatEvent?
+        var hadOneofValue = false
+        if let current = self.event {
+          hadOneofValue = true
+          if case .chat(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.event = .chat(v)
+        }
+      }()
       default: break
       }
     }
@@ -403,10 +653,21 @@ nonisolated extension AppDaemonDaemonEvent: SwiftProtobuf.Message, SwiftProtobuf
       guard case .store(let v)? = self.event else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
     }()
-    case nil: break
+    default: break
     }
     if self.epoch != 0 {
       try visitor.visitSingularUInt64Field(value: self.epoch, fieldNumber: 4)
+    }
+    switch self.event {
+    case .queue?: try {
+      guard case .queue(let v)? = self.event else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    }()
+    case .chat?: try {
+      guard case .chat(let v)? = self.event else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+    }()
+    default: break
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -466,4 +727,133 @@ nonisolated extension AppDaemonRegistryEvent: SwiftProtobuf.Message, SwiftProtob
 
 nonisolated extension AppDaemonRegistryEvent.Kind: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0KIND_UNSPECIFIED\0\u{1}KIND_CREATED\0\u{1}KIND_RENAMED\0\u{1}KIND_DELETED\0")
+}
+
+nonisolated extension AppDaemonQueueEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".QueueEvent"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}kind\0\u{3}item_id\0\u{1}error\0\u{1}line\0\u{3}item_json\0\u{3}transcript_update_json\0\u{3}usage_json\0\u{3}report_json\0\u{3}log_url\0\u{3}debug_url\0\u{3}queue_kind\0\u{3}run_state\0\u{3}pending_permission_json\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.kind) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.itemID) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.error) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.line) }()
+      case 5: try { try decoder.decodeSingularBytesField(value: &self.itemJson) }()
+      case 6: try { try decoder.decodeSingularBytesField(value: &self.transcriptUpdateJson) }()
+      case 7: try { try decoder.decodeSingularBytesField(value: &self.usageJson) }()
+      case 8: try { try decoder.decodeSingularBytesField(value: &self.reportJson) }()
+      case 9: try { try decoder.decodeSingularStringField(value: &self.logURL) }()
+      case 10: try { try decoder.decodeSingularStringField(value: &self.debugURL) }()
+      case 11: try { try decoder.decodeSingularStringField(value: &self.queueKind) }()
+      case 12: try { try decoder.decodeSingularStringField(value: &self.runState) }()
+      case 13: try { try decoder.decodeSingularStringField(value: &self.pendingPermissionJson) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.kind != .unspecified {
+      try visitor.visitSingularEnumField(value: self.kind, fieldNumber: 1)
+    }
+    if !self.itemID.isEmpty {
+      try visitor.visitSingularStringField(value: self.itemID, fieldNumber: 2)
+    }
+    if !self.error.isEmpty {
+      try visitor.visitSingularStringField(value: self.error, fieldNumber: 3)
+    }
+    if !self.line.isEmpty {
+      try visitor.visitSingularStringField(value: self.line, fieldNumber: 4)
+    }
+    if !self.itemJson.isEmpty {
+      try visitor.visitSingularBytesField(value: self.itemJson, fieldNumber: 5)
+    }
+    if !self.transcriptUpdateJson.isEmpty {
+      try visitor.visitSingularBytesField(value: self.transcriptUpdateJson, fieldNumber: 6)
+    }
+    if !self.usageJson.isEmpty {
+      try visitor.visitSingularBytesField(value: self.usageJson, fieldNumber: 7)
+    }
+    if !self.reportJson.isEmpty {
+      try visitor.visitSingularBytesField(value: self.reportJson, fieldNumber: 8)
+    }
+    if !self.logURL.isEmpty {
+      try visitor.visitSingularStringField(value: self.logURL, fieldNumber: 9)
+    }
+    if !self.debugURL.isEmpty {
+      try visitor.visitSingularStringField(value: self.debugURL, fieldNumber: 10)
+    }
+    if !self.queueKind.isEmpty {
+      try visitor.visitSingularStringField(value: self.queueKind, fieldNumber: 11)
+    }
+    if !self.runState.isEmpty {
+      try visitor.visitSingularStringField(value: self.runState, fieldNumber: 12)
+    }
+    if !self.pendingPermissionJson.isEmpty {
+      try visitor.visitSingularStringField(value: self.pendingPermissionJson, fieldNumber: 13)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonQueueEvent, rhs: AppDaemonQueueEvent) -> Bool {
+    if lhs.kind != rhs.kind {return false}
+    if lhs.itemID != rhs.itemID {return false}
+    if lhs.error != rhs.error {return false}
+    if lhs.line != rhs.line {return false}
+    if lhs.itemJson != rhs.itemJson {return false}
+    if lhs.transcriptUpdateJson != rhs.transcriptUpdateJson {return false}
+    if lhs.usageJson != rhs.usageJson {return false}
+    if lhs.reportJson != rhs.reportJson {return false}
+    if lhs.logURL != rhs.logURL {return false}
+    if lhs.debugURL != rhs.debugURL {return false}
+    if lhs.queueKind != rhs.queueKind {return false}
+    if lhs.runState != rhs.runState {return false}
+    if lhs.pendingPermissionJson != rhs.pendingPermissionJson {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AppDaemonQueueEvent.Kind: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0KIND_UNSPECIFIED\0\u{1}KIND_ENQUEUED\0\u{1}KIND_STARTED\0\u{1}KIND_COMPLETED\0\u{1}KIND_FAILED\0\u{1}KIND_CANCELLED\0\u{1}KIND_REORDERED\0\u{1}KIND_PROGRESS\0\u{1}KIND_TRANSCRIPT\0\u{1}KIND_USAGE\0\u{1}KIND_LIVE_USAGE\0\u{1}KIND_RUN_PATHS\0\u{1}KIND_RUN_STATE_CHANGED\0\u{1}KIND_PENDING_PERMISSION\0\u{1}KIND_REPORT_UPDATED\0\u{1}KIND_REPORT_UNAVAILABLE\0")
+}
+
+nonisolated extension AppDaemonChatEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ChatEvent"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}sync_update_data\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.chatID) }()
+      case 2: try { try decoder.decodeSingularBytesField(value: &self.syncUpdateData) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.chatID.isEmpty {
+      try visitor.visitSingularStringField(value: self.chatID, fieldNumber: 1)
+    }
+    if !self.syncUpdateData.isEmpty {
+      try visitor.visitSingularBytesField(value: self.syncUpdateData, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonChatEvent, rhs: AppDaemonChatEvent) -> Bool {
+    if lhs.chatID != rhs.chatID {return false}
+    if lhs.syncUpdateData != rhs.syncUpdateData {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
 }

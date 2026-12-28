@@ -1,6 +1,7 @@
 #if os(macOS)
 import Foundation
 import Testing
+import WikiDaemonContract
 import WikiDaemonGRPC
 import WikiDaemonGRPCContract
 
@@ -104,7 +105,9 @@ struct AppDaemonRustInteropTests {
         #expect(reply.wikis[1].homePageID.value
             == "01HPAGE0123456789ABCDEFGHIJKLMNOP")
 
-        // Typed events: the corpus's registry events, in order.
+        // Typed events: the corpus's events, per family, in order. The
+        // fixture server serves each requested family's corpus cases (no
+        // replay; the frames are static per request).
         let stream = client.subscribeRegistryEvents()
         var iterator = stream.makeAsyncIterator()
         let created = try await iterator.next()
@@ -115,6 +118,21 @@ struct AppDaemonRustInteropTests {
         #expect(deleted?.kind == .deleted)
         #expect(deleted?.wikiID.value == "01JABCDEF0123456789ABCDEF0")
         #expect(deleted?.hasDisplayName == false)
+
+        // QUEUE family: the corpus's queue case, decoded by the production
+        // client adapter.
+        let queueStream = client.subscribeQueueEvents()
+        var queueIterator = queueStream.makeAsyncIterator()
+        let queueEvent = try await queueIterator.next()
+        #expect(queueEvent?.kind == .completed)
+        #expect(queueEvent?.itemID == "01HQUEUEITEM0123456789ABCD")
+
+        // CHAT family: the corpus's chat case, payload bytes echoed.
+        let chatStream = client.subscribeChatEvents()
+        var chatIterator = chatStream.makeAsyncIterator()
+        let chatEvent = try await chatIterator.next()
+        #expect(chatEvent?.chatID == "01HCHATSESSION0123456789AB")
+        #expect(chatEvent?.syncUpdateData == Data("fixture-sync".utf8))
     }
 
     @Test("role A: oversized reply fails at the declared bound")
@@ -373,6 +391,100 @@ struct AppDaemonRustInteropTests {
         return date
     }
 
+    // MARK: - Corpus event frames (role B publishing)
+
+    /// The corpus's event cases, decoded family-aware into publishable
+    /// frames — the SAME decode the Rust `corpus.rs` performs (`family`
+    /// lives INSIDE the event object; REGISTRY when absent). Grouped in the
+    /// probe's verification order: registry, queue, chat. A corpus kind the
+    /// decoders don't know is a corpus bug and fails loudly (never a silent
+    /// drop).
+    static func corpusEventFrames() throws -> [[InteropCorpusEventFrame]] {
+        struct Corpus: Decodable {
+            struct Case: Decodable {
+                struct Event: Decodable {
+                    let kind: String
+                    let family: String?
+                    let wikiID: String?
+                    let displayName: String?
+                    let itemID: String?
+                    let chatID: String?
+                    let syncDataHex: String?
+                }
+                let id: String
+                let operation: String
+                let event: Event?
+            }
+            let cases: [Case]
+        }
+        let data = try Data(contentsOf: URL(fileURLWithPath: corpusPath()))
+        let corpus = try JSONDecoder().decode(Corpus.self, from: data)
+
+        var registry: [InteropCorpusEventFrame] = []
+        var queue: [InteropCorpusEventFrame] = []
+        var chat: [InteropCorpusEventFrame] = []
+        for testCase in corpus.cases where testCase.operation == "event" {
+            guard let event = testCase.event else {
+                throw AppDaemonFailure(
+                    code: .invalidRequest,
+                    message: "corpus event case '\(testCase.id)' has no event")
+            }
+            switch event.family ?? "REGISTRY" {
+            case "REGISTRY":
+                let kind: DaemonRegistryEventKind
+                switch event.kind {
+                case "CREATED": kind = .created
+                case "RENAMED": kind = .renamed
+                case "DELETED": kind = .deleted
+                case let other:
+                    throw AppDaemonFailure(
+                        code: .invalidRequest,
+                        message: "unknown corpus registry kind '\(other)' in \(testCase.id)")
+                }
+                registry.append(.registry(
+                    kind: kind, wikiID: event.wikiID ?? "",
+                    displayName: event.displayName))
+            case "QUEUE":
+                let kind: AppDaemonQueueEvent.Kind
+                switch event.kind {
+                case "ENQUEUED": kind = .enqueued
+                case "STARTED": kind = .started
+                case "COMPLETED": kind = .completed
+                case "FAILED": kind = .failed
+                case "CANCELLED": kind = .cancelled
+                case "REORDERED": kind = .reordered
+                case "PROGRESS": kind = .progress
+                case "TRANSCRIPT": kind = .transcript
+                case "USAGE": kind = .usage
+                case "LIVE_USAGE": kind = .liveUsage
+                case "RUN_PATHS": kind = .runPaths
+                case "RUN_STATE_CHANGED": kind = .runStateChanged
+                case "PENDING_PERMISSION": kind = .pendingPermission
+                case "REPORT_UPDATED": kind = .reportUpdated
+                case "REPORT_UNAVAILABLE": kind = .reportUnavailable
+                case let other:
+                    throw AppDaemonFailure(
+                        code: .invalidRequest,
+                        message: "unknown corpus queue kind '\(other)' in \(testCase.id)")
+                }
+                queue.append(.queue(kind: kind, itemID: event.itemID ?? ""))
+            case "CHAT":
+                guard event.kind == "SYNC_UPDATE" else {
+                    throw AppDaemonFailure(
+                        code: .invalidRequest,
+                        message: "unknown corpus chat kind '\(event.kind)' in \(testCase.id)")
+                }
+                let syncData = Data(hexEncoded: event.syncDataHex ?? "") ?? Data()
+                chat.append(.chat(chatID: event.chatID ?? "", syncData: syncData))
+            case let other:
+                throw AppDaemonFailure(
+                    code: .invalidRequest,
+                    message: "unknown corpus event family '\(other)' in \(testCase.id)")
+            }
+        }
+        return [registry, queue, chat]
+    }
+
     static func smokeSocketPath(_ name: String) -> String {
         // The listener composes <container>/g/s; the peer is told the same
         // complete path, so both sides must agree on it. STABLE per name:
@@ -455,19 +567,33 @@ private struct InteropHarness {
         try await listener.waitUntilServing(timeout: .seconds(10))
 
         if publishEventsOnSubscribe {
-            // Publish the corpus's registry events once the probe's
-            // subscription is live (the stream carries no replay).
+            // The probe verifies the families SEQUENTIALLY — one live
+            // subscription at a time, in registry → queue → chat order —
+            // and the streams carry no replay. Each hub subscriber-count
+            // INCREASE is one fresh family subscription (registered inside
+            // the provider before the stream returns), so publish that
+            // family's corpus frames on each increase, in the probe's
+            // order. Frames published any earlier would land before the
+            // subscriber exists and be lost.
+            let frames = try AppDaemonRustInteropTests.corpusEventFrames()
             let publisher = Task {
                 let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-                while hub.subscriptionCount == 0 && ContinuousClock.now < deadline {
-                    // Test-teardown/cleanup: the failure path is the assertion below.
+                var lastCount = 0
+                var nextGroup = 0
+                while nextGroup < frames.count && ContinuousClock.now < deadline {
+                    let count = hub.subscriptionCount
+                    if count > lastCount {
+                        for frame in frames[nextGroup] {
+                            frame.publish(on: hub)
+                        }
+                        nextGroup += 1
+                    }
+                    lastCount = count
+                    // Test-teardown/cleanup: the failure path is the
+                    // assertion below.
                     // swiftlint:disable:next silent_try_optional
                     try? await Task.sleep(for: .milliseconds(50))
                 }
-                hub.publish(kind: .created, wikiIDRawValue: "01HZY4WXQ8PJ7RKP3GV9X8QW2T",
-                            displayName: "Fixture Wiki")
-                hub.publish(kind: .deleted, wikiIDRawValue: "01JABCDEF0123456789ABCDEF0",
-                            displayName: nil)
             }
             _ = publisher
         }
@@ -479,6 +605,52 @@ private struct InteropHarness {
         Task.detached(priority: .utility) {
             await listener.stop()
         }
+    }
+}
+
+/// The corpus's event frames for role B publishing: one family's frames per
+/// group, published to the hub when the probe's subscription for that
+/// family registers. `publish(on:)` routes each family through the hub's
+/// family publisher (the same seam `WikiDaemon` uses for the second
+/// transport).
+enum InteropCorpusEventFrame: Sendable {
+    case registry(kind: DaemonRegistryEventKind, wikiID: String, displayName: String?)
+    case queue(kind: AppDaemonQueueEvent.Kind, itemID: String)
+    case chat(chatID: String, syncData: Data)
+
+    func publish(on hub: DaemonRegistryEventHub) {
+        switch self {
+        case .registry(let kind, let wikiID, let displayName):
+            hub.publish(kind: kind, wikiIDRawValue: wikiID, displayName: displayName)
+        case .queue(let kind, let itemID):
+            hub.publish(queueEvent: AppDaemonQueueEvent.with {
+                $0.kind = kind
+                $0.itemID = itemID
+            })
+        case .chat(let chatID, let syncData):
+            hub.publish(chatEvent: AppDaemonChatEvent.with {
+                $0.chatID = chatID
+                $0.syncUpdateData = syncData
+            })
+        }
+    }
+}
+
+/// Hex decode for corpus `syncDataHex` fields (corpus.rs uses the same
+/// encoding); `nil` on malformed input.
+extension Data {
+    init?(hexEncoded hex: String) {
+        guard hex.count % 2 == 0 else { return nil }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(hex.count / 2)
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        self = Data(bytes)
     }
 }
 

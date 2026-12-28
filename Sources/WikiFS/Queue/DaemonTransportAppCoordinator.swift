@@ -150,7 +150,12 @@ final class DaemonTransportAppCoordinator {
                 chatCoordinator: ChatDaemonCoordinator
             ) = { epoch in
                 let eventSink = DaemonQueueEventSink()
-                workloadClient.registerEventSink(eventSink)
+                // Queue and chat live events ride the daemon's gRPC
+                // SubscribeEvents stream (families QUEUE + CHAT) through the
+                // session-scoped feed — the same re-admission seam as the
+                // queue commands. No XPC event-sink registration.
+                let feed = GRPCQueueEventFeed(session: commands)
+                eventSink.attach(feed)
                 let proxy = XPCQueueEngineProxy(
                     workloadClient: workloadClient,
                     eventSink: eventSink,
@@ -231,12 +236,15 @@ final class DaemonTransportAppCoordinator {
             let commands = GRPCQueueSession(client: session) {
                 try await DaemonGRPCSession.bootstrap(connection: connection)
             }
-            // The XPC workload client stays only for the event-sink
-            // registration and the three chat RPCs the schema cannot carry
-            // (see GRPCChatCommands.workload).
+            // The XPC workload client stays only for the three chat RPCs the
+            // schema cannot carry (see GRPCChatCommands.workload).
             let workloadClient = try DaemonWorkloadClient(connection: connection)
             let eventSink = DaemonQueueEventSink()
-            workloadClient.registerEventSink(eventSink)
+            // Same shape as the connect path: live events ride the gRPC
+            // families stream; session revocation re-bootstraps inside the
+            // feed's consume loop.
+            let feed = GRPCQueueEventFeed(session: commands)
+            eventSink.attach(feed)
             replaceChatCoordinator(ChatDaemonCoordinator(
                 client: GRPCChatCommands(session: commands, workload: workloadClient),
                 eventSink: eventSink))
