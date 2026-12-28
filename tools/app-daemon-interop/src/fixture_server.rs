@@ -512,10 +512,14 @@ impl AppDaemon for FixtureServer {
             return Err(unauthenticated("authorization metadata missing"));
         }
         let requested = request.into_inner().families;
-        // First slice: REGISTRY only — reject anything else BEFORE the
-        // stream exists so a client never believes a family is flowing.
-        for family in requested {
-            if family != v1::EventFamily::Registry as i32 {
+        // REGISTRY/QUEUE/CHAT stream corpus cases; anything else (STORE, a
+        // combination, a reserved number) is rejected BEFORE the stream
+        // exists so a client never believes a family is flowing.
+        for family in &requested {
+            if *family != v1::EventFamily::Registry as i32
+                && *family != v1::EventFamily::Queue as i32
+                && *family != v1::EventFamily::Chat as i32
+            {
                 return Err(corpus::Corpus::error_status(&corpus::ErrorCase {
                     grpc_code: "InvalidArgument".into(),
                     details_version: 2,
@@ -530,22 +534,41 @@ impl AppDaemon for FixtureServer {
             }
         }
 
-        // Stream the corpus's event cases in order, stamped with a
-        // monotonically increasing sequence.
+        // Stream the corpus's event cases for the REQUESTED families, each
+        // family stamped with its own monotonically increasing sequence
+        // (matching the production hub's per-family stamping).
         let mut events = Vec::new();
-        let mut sequence: u64 = 0;
+        let mut sequences: [u64; 3] = [0; 3]; // indexed by family slot
         for case in &self.corpus.cases {
             if case.operation != "event" {
                 continue;
             }
             let Some(event) = case.event.as_ref() else { continue };
-            sequence += 1;
-            events.push(DaemonEvent {
-                sequence,
-                epoch: 0,
-                event: Some(v1::daemon_event::Event::Registry(
+            let family = corpus::Corpus::event_family(event);
+            let slot = match family {
+                v1::EventFamily::Queue => 1,
+                v1::EventFamily::Chat => 2,
+                _ => 0,
+            };
+            if requested.first().copied() != Some(family as i32) {
+                continue;
+            }
+            sequences[slot] += 1;
+            let arm = match slot {
+                1 => v1::daemon_event::Event::Queue(
+                    corpus::Corpus::queue_event(event).map_err(Status::internal)?,
+                ),
+                2 => v1::daemon_event::Event::Chat(
+                    corpus::Corpus::chat_event(event).map_err(Status::internal)?,
+                ),
+                _ => v1::daemon_event::Event::Registry(
                     corpus::Corpus::registry_event(event).map_err(Status::internal)?,
-                )),
+                ),
+            };
+            events.push(DaemonEvent {
+                sequence: sequences[slot],
+                epoch: 0,
+                event: Some(arm),
             });
         }
         let stream: EventStream =

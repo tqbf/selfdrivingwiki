@@ -57,6 +57,25 @@
       }
     },
     {
+      "id": "event-queue-completed",
+      "operation": "event",
+      "family": "QUEUE",
+      "event": {
+        "kind": "COMPLETED",
+        "itemID": "01HQUEUEITEM0123456789ABCD"
+      }
+    },
+    {
+      "id": "event-chat-sync-update",
+      "operation": "event",
+      "family": "CHAT",
+      "event": {
+        "kind": "SYNC_UPDATE",
+        "chatID": "01HCHATSESSION0123456789AB",
+        "syncDataHex": "666978747572652d73796e63"
+      }
+    },
+    {
       "id": "error-wiki-not-found",
       "operation": "error",
       "error": {

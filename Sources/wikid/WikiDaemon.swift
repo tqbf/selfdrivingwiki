@@ -4,6 +4,10 @@ import WikiFSCore
 #if canImport(WikiFSEngine)
 import WikiFSEngine
 #endif
+#if canImport(WikiCtlCore)
+import WikiCtlCore
+import WikiDaemonGRPCContract
+#endif
 
 #if canImport(WikiFSEngine)
 private actor ChatHostCreationGate {
@@ -2866,6 +2870,16 @@ final class WikiDaemon: @unchecked Sendable {
         let sinks = queue.sync {
             eventSinks.map(\.sink)
         }
+        // Same event, second transport: the gRPC hub (plans/app-daemon-wire-
+        // contract.md). Publishes regardless of XPC sink presence — a gRPC
+        // subscriber (the app's queue stream) must not depend on whether an
+        // XPC sink happened to register.
+        #if canImport(WikiDaemonGRPC)
+        let hub = queue.sync { grpcCoordinator?.hub }
+        if let protoEvent = AppDaemonQueueEvent(envelope: envelope) {
+            hub?.publish(queueEvent: protoEvent)
+        }
+        #endif
         // The empty-sinks case is the diagnostic that matters (the #871 symptom:
         // events produced with nowhere to go) — keep it unconditional. The
         // normal success path is high-frequency (one log per event) so it goes
@@ -2896,6 +2910,15 @@ final class WikiDaemon: @unchecked Sendable {
         let sinks = queue.sync {
             eventSinks.map(\.sink)
         }
+        // Same event, second transport: the gRPC hub. Only the versioned
+        // `chatSyncUpdate` kind is servable; legacy kinds are dropped after
+        // logging (see ``makeChatProtoEvent``).
+        #if canImport(WikiDaemonGRPC)
+        let hub = queue.sync { grpcCoordinator?.hub }
+        if let protoEvent = AppDaemonChatEvent(envelope: envelope) {
+            hub?.publish(chatEvent: protoEvent)
+        }
+        #endif
         // Same split as `pushQueueEvent`: empty-sinks drop is unconditional
         // (signal-worthy — chat events lost), success is verbose-only (#872).
         // `chatID` is included because chat envelopes are per-conversation and

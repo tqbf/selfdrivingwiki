@@ -19,6 +19,12 @@
 /// absent or not yet prepared simply waits with no events — a mistyped wiki
 /// id is indistinguishable from an idle one, so clients should confirm the
 /// wiki exists (ListWikis) before subscribing.
+///
+/// QUEUE + CHAT: no replay, REGISTRY-style resync. The subscriber reads the
+/// authoritative state (queue snapshot, chat transcript) before subscribing
+/// and treats every event as an idempotent projection update; on
+/// RESYNC_REQUIRED (overflow, epoch change, daemon restart) it re-reads and
+/// re-subscribes from a fresh baseline.
 
 // DO NOT EDIT.
 // swift-format-ignore-file

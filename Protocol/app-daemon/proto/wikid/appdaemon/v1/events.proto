@@ -19,6 +19,12 @@
 // absent or not yet prepared simply waits with no events — a mistyped wiki
 // id is indistinguishable from an idle one, so clients should confirm the
 // wiki exists (ListWikis) before subscribing.
+//
+// QUEUE + CHAT: no replay, REGISTRY-style resync. The subscriber reads the
+// authoritative state (queue snapshot, chat transcript) before subscribing
+// and treats every event as an idempotent projection update; on
+// RESYNC_REQUIRED (overflow, epoch change, daemon restart) it re-reads and
+// re-subscribes from a fresh baseline.
 syntax = "proto3";
 
 package wikid.appdaemon.v1;
@@ -47,8 +53,19 @@ enum EventFamily {
   EVENT_FAMILY_UNSPECIFIED = 0;
   // Registry mutations (wikis.json create/rename/delete).
   EVENT_FAMILY_REGISTRY = 1;
+  // Workload families (queue lifecycle events, chat sync updates). Like
+  // REGISTRY they have NO replay: a subscriber that needs a consistent view
+  // reads the authoritative state (queue snapshot / chat transcript) BEFORE
+  // subscribing, and treats every event as an idempotent projection update.
+  // On RESYNC_REQUIRED (overflow, epoch change, daemon restart) the client
+  // drops the stream, re-reads authoritative state, and re-subscribes.
+  EVENT_FAMILY_QUEUE = 18;
+  EVENT_FAMILY_CHAT = 19;
   EVENT_FAMILY_STORE = 17;
   reserved 2 to 16;
+  // Beyond the four served families everything stays reserved and unserved:
+  // the provider rejects any other value with INVALID_REQUEST.
+  reserved 20 to 50;
 }
 
 // One streamed event. `sequence` semantics are per family: for REGISTRY it
@@ -63,6 +80,13 @@ message DaemonEvent {
   oneof event {
     RegistryEvent registry = 2;
     StoreEvent store = 3;
+    // Queue lifecycle events (daemon-wide QueueEngine). `sequence` is the
+    // daemon-wide informational cursor, stamped per family stream like
+    // REGISTRY; there is no replay.
+    QueueEvent queue = 5;
+    // Chat sync updates (versioned ChatSyncUpdate projections). Same
+    // sequence semantics as QUEUE.
+    ChatEvent chat = 6;
   }
   uint64 epoch = 4;
 }
@@ -81,4 +105,73 @@ message RegistryEvent {
   WikiId wiki_id = 2;
   // Present for CREATED/RENAMED; absent for DELETED. Explicit presence.
   optional string display_name = 3;
+}
+
+// One daemon queue event. This mirrors the XPC `QueueEventEnvelope`
+// firehose grammar field-for-field: the scalar identity fields are proto
+// fields, and the structured payloads the envelope already carries as
+// JSON-encoded bytes (`QueueItem`, `QueueTranscriptUpdate`, `SessionUsage`,
+// `QueueAttemptReport`) ride as `*_json` bytes with the SAME JSON encoding —
+// the app decodes them with its existing types, unchanged. A receiver that
+// cannot decode a payload bytes field drops the event after logging (the
+// XPC path's decode-miss behavior).
+message QueueEvent {
+  enum Kind {
+    // Receiver treats any unrecognized numeric kind as UNSPECIFIED and
+    // drops the event after logging (enum evolution: forward-safe).
+    KIND_UNSPECIFIED = 0;
+    KIND_ENQUEUED = 1;
+    KIND_STARTED = 2;
+    KIND_COMPLETED = 3;
+    KIND_FAILED = 4;
+    KIND_CANCELLED = 5;
+    KIND_REORDERED = 6;
+    KIND_PROGRESS = 7;
+    KIND_TRANSCRIPT = 8;
+    KIND_USAGE = 9;
+    KIND_LIVE_USAGE = 10;
+    KIND_RUN_PATHS = 11;
+    KIND_RUN_STATE_CHANGED = 12;
+    KIND_PENDING_PERMISSION = 13;
+    KIND_REPORT_UPDATED = 14;
+    KIND_REPORT_UNAVAILABLE = 15;
+  }
+
+  Kind kind = 1;
+  // The queue item's ULID text; empty when the kind carries no item id.
+  string item_id = 2;
+  // FAILED: the worker error text. REPORT_UNAVAILABLE: the diagnostic reason.
+  string error = 3;
+  // PROGRESS: one output line.
+  string line = 4;
+  // JSON-encoded `QueueItem` (item kinds) / `QueueTranscriptUpdate`
+  // (TRANSCRIPT) / `SessionUsage` (USAGE, LIVE_USAGE) / `QueueAttemptReport`
+  // (REPORT_UPDATED).
+  bytes item_json = 5;
+  bytes transcript_update_json = 6;
+  bytes usage_json = 7;
+  bytes report_json = 8;
+  // RUN_PATHS: absolute file URL strings; empty when absent.
+  string log_url = 9;
+  string debug_url = 10;
+  // RUN_STATE_CHANGED: the `QueueKind` and `QueueRunState` raw values.
+  // Raw strings (not proto enums) on purpose: the queue-kind vocabulary
+  // lives in queue.proto's ownership, and the app-kind set includes values
+  // that enum does not carry.
+  string queue_kind = 11;
+  string run_state = 12;
+  // PENDING_PERMISSION: the JSON permission payload (`{}` when none).
+  string pending_permission_json = 13;
+}
+
+// One chat sync update. The daemon serves only the versioned
+// `chatSyncUpdate` kind today — the legacy chat envelope kinds are rejected
+// at the app transport boundary and never leave the daemon. The payload
+// bytes are the SAME versioned `ChatSyncUpdateEnvelope` encoding the XPC
+// envelope carries; the app decodes them with its existing type.
+message ChatEvent {
+  // The chat's ULID text.
+  string chat_id = 1;
+  // Versioned `ChatSyncUpdateEnvelope` bytes (the XPC `chatStateData`).
+  bytes sync_update_data = 2;
 }

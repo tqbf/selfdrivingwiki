@@ -437,18 +437,23 @@ struct AppDaemonProtoCoverageTests {
         #expect(byName["SpacedDeclaration"]?.tag == "pending-public(#1528)", "legal spacing before the parenthesis still parses")
     }
 
-    @Test("first-slice event families beyond registry are reserved, not served")
+    @Test("event families: registry, store, queue, chat are served; the rest stay reserved")
     func unservedFamiliesStayReserved() throws {
         let events = try String(
             contentsOf: AppDaemonProtoCoverageTests.repoRoot()
                 .appendingPathComponent("Protocol/app-daemon/proto/wikid/appdaemon/v1/events.proto"),
             encoding: .utf8)
-        // STORE/QUEUE/CHAT are reserved for the workload migration: the
-        // numbers must be reserved now (enum evolution rule), and the
-        // provider must reject any family it does not serve.
+        // QUEUE and CHAT joined REGISTRY and STORE as served families
+        // (numbers outside the reserved range); everything beyond the four
+        // served families stays reserved and unserved: the numbers must be
+        // reserved now (enum evolution rule), and the provider must reject
+        // any family it does not serve.
+        #expect(events.contains("EVENT_FAMILY_QUEUE = 18"))
+        #expect(events.contains("EVENT_FAMILY_CHAT = 19"))
         #expect(events.contains("reserved 2 to 16"))
+        #expect(events.contains("reserved 20 to 50"))
         let provider = try AppDaemonProtoCoverageTests.providerSource()
-        #expect(provider.contains("guard family == .registry"))
+        #expect(provider.contains("hubServedFamilies"))
     }
 
     @Test("error details taxonomy is stable and versioned")

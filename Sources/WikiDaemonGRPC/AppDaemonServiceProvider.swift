@@ -24,6 +24,24 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
     /// check membership, not order.
     public static let capabilities = ["admission.v1", "registry.v1", "events.v1"]
 
+    /// The hub-streamed event families this contract serves. STORE is served
+    /// separately (the replaying producer path), QUEUE and CHAT ride the hub
+    /// alongside REGISTRY; every other value stays reserved and unserved.
+    static let hubServedFamilies: Set<AppDaemonEventFamily> = [.registry, .queue, .chat]
+
+    /// Which hub family one streamed frame belongs to. A frame with no
+    /// oneof payload cannot be routed; the caller drops it (a producer bug
+    /// must not kill the stream with an INTERNAL error).
+    static func hubFamily(of event: AppDaemonDaemonEvent) -> AppDaemonEventFamily? {
+        guard let payload = event.event else { return nil }
+        switch payload {
+        case .registry: return .registry
+        case .queue: return .queue
+        case .chat: return .chat
+        case .store: return nil
+        }
+    }
+
     /// The contract version this daemon serves (the proto package version).
     public static let contractVersion: UInt32 = 1
 
@@ -398,7 +416,7 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             // Reject unsupported combinations so a client
             // never believes a family is flowing when it is not.
             for family in request.message.families {
-                guard family == .registry else {
+                guard Self.hubServedFamilies.contains(family) else {
                     throw AppDaemonFailure(
                         code: .invalidRequest,
                         message: "Event family not served by this contract version: \(family.rawValue)")
@@ -438,6 +456,10 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
                 message: "Session was revoked before the subscription started")
         }
 
+        // The subscriber sees ONLY its requested families: a queue-only
+        // client never believes registry frames are flowing, and vice versa.
+        let requested = Set(request.message.families)
+
         return GRPCCore.StreamingServerResponse(metadata: [:]) { writer in
             try await self.wire {
                 defer {
@@ -454,6 +476,9 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
                 for await event in subscription.stream {
                     guard let event else {
                         return GRPCCore.Metadata()
+                    }
+                    guard let family = Self.hubFamily(of: event), requested.contains(family) else {
+                        continue
                     }
                     try await writer.write(event)
                 }

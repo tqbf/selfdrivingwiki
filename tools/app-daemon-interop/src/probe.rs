@@ -292,9 +292,25 @@ pub async fn run(args: ProbeArgs) -> Result<(), String> {
         }
     }
 
-    // 4. Typed events: subscribe and consume every corpus event case.
+    // 4. Typed events: subscribe and consume every corpus event case, per
+    // family (REGISTRY, QUEUE, CHAT).
+    verify_family_events(client, &bearer, v1::EventFamily::Registry, &corpus).await?;
+    verify_family_events(client, &bearer, v1::EventFamily::Queue, &corpus).await?;
+    verify_family_events(client, &bearer, v1::EventFamily::Chat, &corpus).await?;
+
+    Ok(())
+}
+
+/// Subscribe to one event family and verify every corpus case that rides it,
+/// in order, against the production server's stream (per-family sequences).
+async fn verify_family_events(
+    client: &mut AppDaemonClient<Channel>,
+    bearer: &str,
+    family: v1::EventFamily,
+    corpus: &corpus::Corpus,
+) -> Result<(), String> {
     let mut request = Request::new(SubscribeEventsRequest {
-        families: vec![crate::proto::EventFamily::Registry as i32],
+        families: vec![family as i32],
         wiki_id: None,
         resume_cursor: None,
     });
@@ -305,7 +321,17 @@ pub async fn run(args: ProbeArgs) -> Result<(), String> {
         .map_err(|e| format!("subscribe_events failed: {e}"))?
         .into_inner();
     let mut sequence: u64 = 0;
-    for case in corpus.cases.iter().filter(|c| c.operation == "event") {
+    for case in corpus
+        .cases
+        .iter()
+        .filter(|c| c.operation == "event")
+        .filter(|c| {
+            c.event
+                .as_ref()
+                .map(|e| corpus::Corpus::event_family(e) == family)
+                .unwrap_or(false)
+        })
+    {
         let want = case
             .event
             .as_ref()
@@ -323,29 +349,66 @@ pub async fn run(args: ProbeArgs) -> Result<(), String> {
                 next.sequence
             ),
         )?;
-        let registry = match next.event {
-            Some(crate::proto::daemon_event::Event::Registry(event)) => event,
-            other => return Err(format!("event case '{}' carried a non-registry event: {other:?}", case.id)),
-        };
-        let want_event = corpus::Corpus::registry_event(want).map_err(|e| e)?;
-        check(
-            registry.kind == want_event.kind,
-            format!(
-                "event kind mismatch for '{}': got {}, want {}",
-                case.id, registry.kind, want_event.kind
-            ),
-        )?;
-        check(
-            registry.wiki_id.as_ref().map(|w| &w.value)
-                == want_event.wiki_id.as_ref().map(|w| &w.value),
-            format!("event wikiID mismatch for '{}'", case.id),
-        )?;
-        check(
-            registry.display_name.is_some() == want_event.display_name.is_some(),
-            format!("event displayName presence mismatch for '{}'", case.id),
-        )?;
-        if registry.display_name != want_event.display_name {
-            return Err(format!("event displayName mismatch for '{}'", case.id));
+        match family {
+            v1::EventFamily::Queue => {
+                let queue = match next.event {
+                    Some(crate::proto::daemon_event::Event::Queue(event)) => event,
+                    other => return Err(format!("event case '{}' carried a non-queue event: {other:?}", case.id)),
+                };
+                let want_event = corpus::Corpus::queue_event(want).map_err(|e| e)?;
+                check(
+                    queue.kind == want_event.kind,
+                    format!(
+                        "queue kind mismatch for '{}': got {}, want {}",
+                        case.id, queue.kind, want_event.kind
+                    ),
+                )?;
+                check(
+                    queue.item_id == want_event.item_id,
+                    format!("queue itemID mismatch for '{}'", case.id),
+                )?;
+            }
+            v1::EventFamily::Chat => {
+                let chat = match next.event {
+                    Some(crate::proto::daemon_event::Event::Chat(event)) => event,
+                    other => return Err(format!("event case '{}' carried a non-chat event: {other:?}", case.id)),
+                };
+                let want_event = corpus::Corpus::chat_event(want).map_err(|e| e)?;
+                check(
+                    chat.chat_id == want_event.chat_id,
+                    format!("chat chatID mismatch for '{}'", case.id),
+                )?;
+                check(
+                    chat.sync_update_data == want_event.sync_update_data,
+                    format!("chat sync payload mismatch for '{}'", case.id),
+                )?;
+            }
+            _ => {
+                let registry = match next.event {
+                    Some(crate::proto::daemon_event::Event::Registry(event)) => event,
+                    other => return Err(format!("event case '{}' carried a non-registry event: {other:?}", case.id)),
+                };
+                let want_event = corpus::Corpus::registry_event(want).map_err(|e| e)?;
+                check(
+                    registry.kind == want_event.kind,
+                    format!(
+                        "event kind mismatch for '{}': got {}, want {}",
+                        case.id, registry.kind, want_event.kind
+                    ),
+                )?;
+                check(
+                    registry.wiki_id.as_ref().map(|w| &w.value)
+                        == want_event.wiki_id.as_ref().map(|w| &w.value),
+                    format!("event wikiID mismatch for '{}'", case.id),
+                )?;
+                check(
+                    registry.display_name.is_some() == want_event.display_name.is_some(),
+                    format!("event displayName presence mismatch for '{}'", case.id),
+                )?;
+                if registry.display_name != want_event.display_name {
+                    return Err(format!("event displayName mismatch for '{}'", case.id));
+                }
+            }
         }
     }
 
