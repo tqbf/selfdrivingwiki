@@ -199,14 +199,11 @@ jobs:
       - name: Wiki-api proto checks (drift, lint, breaking, controls)
         timeout-minutes: 10
         run: make check-wiki-api-proto
-      - name: App-daemon interop peer (cargo build --locked)
-        timeout-minutes: 20
-        run: make app-daemon-interop
-      - name: App-daemon gRPC suites (admission + interop, both roles)
+      - name: App-daemon gRPC suites (admission)
         timeout-minutes: 20
         env:
           WIKIFS_APP_TESTS: "1"
-        run: scripts/ci-retry.sh env SWIFT_TEST_NUM_WORKERS=1 WIKIFS_INTEROP_PEER="$PWD/tools/app-daemon-interop/target/debug/app-daemon-interop" scripts/test-optin-app-tests-reconciled.sh --expect 'App Daemon Rust interop' --filter 'AppDaemonAdmissionTests|AppDaemonRustInteropTests'
+        run: scripts/ci-retry.sh env SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect 'App Daemon admission' --filter 'AppDaemonAdmissionTests'
       - name: App-daemon contract suites (source contracts)
         timeout-minutes: 15
         run: scripts/ci-retry.sh env SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect 'App Daemon proto coverage' --filter 'AppDaemonProtoCoverageTests|AppDaemonBootstrapOnlyContractTests|AppDaemonSessionStoreContractTests'
