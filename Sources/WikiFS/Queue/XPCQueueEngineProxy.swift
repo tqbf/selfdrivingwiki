@@ -29,11 +29,15 @@ final class XPCQueueEngineProxy: QueueEngineClient {
     private let workloadClient: DaemonWorkloadClient
     private let eventSink: DaemonQueueEventSink
     private let queueCommands: GRPCQueueCommandClient
+    /// The observable bound of one completion wait (see ``waitForCompletion(of:)``).
+    let completionWaitBound: Duration
 
-    init(workloadClient: DaemonWorkloadClient, eventSink: DaemonQueueEventSink, queueCommands: GRPCQueueCommandClient) {
+    init(workloadClient: DaemonWorkloadClient, eventSink: DaemonQueueEventSink, queueCommands: GRPCQueueCommandClient,
+         completionWaitBound: Duration = .seconds(Int(DaemonWorkloadClient.defaultTimeout))) {
         self.queueCommands = queueCommands
         self.workloadClient = workloadClient
         self.eventSink = eventSink
+        self.completionWaitBound = completionWaitBound
     }
 
     var events: AsyncStream<QueueEvent> { eventSink.events }
@@ -130,23 +134,121 @@ final class XPCQueueEngineProxy: QueueEngineClient {
         }
     }
 
+    /// Completion payload for one item, decoded from the daemon's queue
+    /// lifecycle events. A completed item resolves `.success`; a failed or
+    /// cancelled item resolves `.failure` with the payload's error message
+    /// (the XPC payload translation: `QueueCompletionPayload(completed:
+    /// false, errorMessage:)` became exactly this). Transport failure still
+    /// throws.
+    ///
+    /// Ordering: the stream subscription is established BEFORE the
+    /// authoritative snapshot read, so an item that settles around the call
+    /// is observed exactly once — terminal-before-subscribe shows up in the
+    /// snapshot, terminal-after-subscribe shows up on the stream.
     func waitForCompletion(of id: QueueItem.ID) async throws -> Result<Void, Error> {
+        // The broadcaster buffers events yielded after this point.
+        let stream = eventSink.events
+
+        // Fast path: the engine checks current state first (its own
+        // `waitForCompletion` does the same) — an item that settled before
+        // this call resolves without registering a wait.
+        let snapshot = try await snapshot()
+        if let state = Self.terminalOutcome(of: id, in: snapshot) {
+            return state
+        }
+
+        // Wait on the gRPC queue event stream for the item's terminal
+        // event, bounded like the XPC transport it replaces (a wait that
+        // outlives the bound throws the same timeout shape; the item is
+        // left untouched — the WAIT is bounded, not the work).
         do {
-            // The gRPC schema has no completion-wait RPC.
-            let payload = try await workloadClient.waitForCompletion(of: id)
-            if payload.completed { return .success(()) }
-            return .failure(QueueItemCompletionError(
-                message: payload.errorMessage ?? "Queue item did not complete"))
-        } catch {
+            return try await withThrowingTaskGroup(of: Result<Void, Error>.self) { group in
+                group.addTask {
+                    for await event in stream {
+                        guard Self.isTerminal(event, for: id) else { continue }
+                        return Self.outcome(of: event)
+                    }
+                    // The stream ended without a terminal event (endpoint
+                    // teardown): keep waiting is impossible — the bounded
+                    // race below resolves the wait.
+                    return .failure(QueueItemCompletionError(
+                        message: "Queue event stream ended before \(id.rawValue) completed"))
+                }
+                group.addTask {
+                    try await Task.sleep(for: self.completionWaitBound)
+                    throw DaemonXPCError.timeout
+                }
+                let first = try await group.next()
+                group.cancelAll()
+                // A cancelled caller must see CancellationError, not a
+                // synthetic failure result: the stream-consumption child can
+                // win the race with a plain end when cancellation lands.
+                try Task.checkCancellation()
+                guard let outcome = first else {
+                    throw DaemonXPCError.unexpectedReply
+                }
+                return outcome
+            }
+        } catch let error as DaemonXPCError {
             DebugLog.ingest("XPCQueueEngineProxy.waitForCompletion transport failed for \(id.rawValue): \(error.localizedDescription)")
             throw error
         }
     }
 
-    /// The deadline-explicit wait. The daemon side bounds its own wait with
-    /// the caption-era bound; for the longer speech bound this proxy keeps
-    /// re-observing the item until the LOCAL deadline passes. The item is
-    /// left untouched on timeout — the wait is bounded, not the work.
+    /// The item's outcome if the snapshot already shows it terminal.
+    private static func terminalOutcome(
+        of id: QueueItem.ID, in snapshot: QueueSnapshot
+    ) -> Result<Void, Error>? {
+        let item = (snapshot.activeItems + snapshot.recentItems).first { $0.id == id }
+        switch item?.state {
+        case .completed:
+            return .success(())
+        case .failed:
+            return .failure(QueueItemCompletionError(
+                message: item?.error ?? "Queue item did not complete"))
+        case .cancelled:
+            return .failure(QueueItemCompletionError(
+                message: CancellationError().localizedDescription))
+        case .queued, .running, .none:
+            return nil
+        }
+    }
+
+    /// Whether one queue event is this item's terminal settlement.
+    private static func isTerminal(_ event: QueueEvent, for id: QueueItem.ID) -> Bool {
+        switch event {
+        case .completed(let item), .failed(let item, _), .cancelled(let item):
+            return item.id == id
+        case .enqueued, .started, .reordered, .progress, .transcript, .usage,
+             .liveUsage, .runPaths, .runStateChanged, .pendingPermission,
+             .reportUpdated, .reportUnavailable:
+            return false
+        }
+    }
+
+    /// The payload translation for a terminal event (matches the XPC
+    /// `QueueCompletionPayload` semantics).
+    private static func outcome(of event: QueueEvent) -> Result<Void, Error> {
+        switch event {
+        case .completed:
+            return .success(())
+        case .failed(_, let error):
+            return .failure(QueueItemCompletionError(message: error))
+        case .cancelled:
+            return .failure(QueueItemCompletionError(
+                message: CancellationError().localizedDescription))
+        case .enqueued, .started, .reordered, .progress, .transcript, .usage,
+             .liveUsage, .runPaths, .runStateChanged, .pendingPermission,
+             .reportUpdated, .reportUnavailable:
+            return .failure(QueueItemCompletionError(message: "Queue item did not complete"))
+        }
+    }
+
+    /// The deadline-explicit wait. The gRPC stream wait bounds each
+    /// observation with the old XPC transport bound; for the longer speech
+    /// bound this proxy keeps re-observing the item until the LOCAL deadline
+    /// passes. The item is left untouched on timeout — the wait is bounded,
+    /// not the work.
     func waitForCompletion(
         of id: QueueItem.ID,
         deadline: Duration
