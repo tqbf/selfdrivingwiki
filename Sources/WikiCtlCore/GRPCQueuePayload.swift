@@ -23,6 +23,19 @@ public enum GRPCQueuePayload {
         }
     }
 
+    /// The canonical queue lane a lane-control RPC (`PauseQueue` /
+    /// `ResumeQueue` / `HaltQueue`) targets. The full work kind names the
+    /// extraction lane directly; the legacy transcription value also targets
+    /// the extraction lane because the lanes merged (`QueueKind.canonical`).
+    public static func decodeLaneKind(_ kind: AppDaemonQueueWorkKind) throws -> QueueKind {
+        switch kind {
+        case .ingestion: .ingestion
+        case .transcription, .extraction: .extraction
+        case .unspecified, .UNRECOGNIZED:
+            throw AppDaemonFailure(code: .invalidRequest, message: "Missing or invalid queue lane kind")
+        }
+    }
+
     public static func encode(_ payload: QueueItemPayload) -> AppDaemonQueueItemPayload {
         .with { wire in
             wire.sourceIds = payload.sourceIDs.map { id in .with { $0.value = id.rawValue } }

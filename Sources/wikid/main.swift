@@ -1474,18 +1474,18 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     }
                 },
                 pauseQueue: { _, request in
-                    let kind = try GRPCStoreMapping.queueKind(request.kind, operation: "PauseQueue")
+                    let queue = try GRPCQueuePayload.decodeLaneKind(request.kind)
                     do {
-                        let result = try await daemon.performQueueOperation { await $0.pause(kind == .ingestion ? .ingestion : .extraction) }
+                        let result = try await daemon.performQueueOperation { await $0.pause(queue) }
                         return .with { $0.ownership = GRPCStoreMapping.queueOwnership(epoch: result.epoch, state: result.hostState) }
                     } catch {
                         throw GRPCStoreMapping.queueFailure(error, operation: "PauseQueue")
                     }
                 },
                 resumeQueue: { _, request in
-                    let kind = try GRPCStoreMapping.queueKind(request.kind, operation: "ResumeQueue")
+                    let queue = try GRPCQueuePayload.decodeLaneKind(request.kind)
                     do {
-                        let result = try await daemon.performQueueOperation { try await $0.resume(kind == .ingestion ? .ingestion : .extraction) }
+                        let result = try await daemon.performQueueOperation { try await $0.resume(queue) }
                         return .with { $0.ownership = GRPCStoreMapping.queueOwnership(epoch: result.epoch, state: result.hostState) }
                     } catch {
                         throw GRPCStoreMapping.queueFailure(error, operation: "ResumeQueue")
@@ -1607,11 +1607,17 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     }
                 },
                 cancelAllInFlight: { _, request in
-                    let wiki = try GRPCStoreMapping.queueWikiID(request.wikiID, present: request.hasWikiID, operation: "CancelAllInFlight")
                     let result = try await daemon.performQueueOperation { engine in
-                        let items = await engine.snapshot().activeItems.filter { $0.wikiID == wiki && $0.state == .running }
-                        for item in items { await engine.cancelItem(item.id) }
-                        return items.count
+                        // Present wiki: wiki-scoped. Absent wiki: app-wide —
+                        // every running item in every lane and wiki, the scope
+                        // the app's cancel command and quit path rely on.
+                        if request.hasWikiID {
+                            let wiki = try GRPCStoreMapping.queueWikiID(request.wikiID, present: true, operation: "CancelAllInFlight")
+                            let items = await engine.snapshot().activeItems.filter { $0.wikiID == wiki && $0.state == .running }
+                            for item in items { await engine.cancelItem(item.id) }
+                            return items.count
+                        }
+                        return await engine.cancelAllInFlight()
                     }
                     let count = try GRPCStoreMapping.queueCount(result.value, operation: "CancelAllInFlight")
                     return .with {
@@ -1620,8 +1626,7 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     }
                 },
                 haltQueue: { _, request in
-                    let kind = try GRPCStoreMapping.queueKind(request.kind, operation: "HaltQueue")
-                    let queue: QueueKind = kind == .ingestion ? .ingestion : .extraction
+                    let queue = try GRPCQueuePayload.decodeLaneKind(request.kind)
                     let result = try await daemon.performQueueOperation { engine in
                         // The legacy operation returns no count; count the running items it targets.
                         let count = await engine.snapshot().activeItems.filter { $0.queue == queue && $0.state == .running }.count

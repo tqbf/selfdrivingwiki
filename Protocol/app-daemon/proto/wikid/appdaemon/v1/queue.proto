@@ -210,6 +210,9 @@ message CancelItemReply {
 }
 
 message CancelAllInFlightRequest {
+  // Present: cancel running items in this wiki only. Absent: app-wide —
+  // cancel every running item across all wikis and lanes (the scope the
+  // app's queue command and quit path rely on).
   WikiId wiki_id = 1;
 }
 
@@ -228,7 +231,9 @@ message RetryItemReply {
 }
 
 message PauseQueueRequest {
-  QueueKind kind = 1;
+  // Full work kind: names the extraction lane too. The legacy
+  // transcription value targets the extraction lane (the lanes merged).
+  QueueWorkKind kind = 1;
 }
 
 message PauseQueueReply {
@@ -236,7 +241,9 @@ message PauseQueueReply {
 }
 
 message ResumeQueueRequest {
-  QueueKind kind = 1;
+  // Full work kind: names the extraction lane too. The legacy
+  // transcription value targets the extraction lane (the lanes merged).
+  QueueWorkKind kind = 1;
 }
 
 message ResumeQueueReply {
@@ -244,7 +251,9 @@ message ResumeQueueReply {
 }
 
 message HaltQueueRequest {
-  QueueKind kind = 1;
+  // Full work kind: names the extraction lane too. The legacy
+  // transcription value targets the extraction lane (the lanes merged).
+  QueueWorkKind kind = 1;
 }
 
 message HaltQueueReply {

@@ -414,9 +414,10 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
         }
     }
 
-    public func haltQueue(_ request: AppDaemonHaltQueueRequest) async throws {
+    @discardableResult
+    public func haltQueue(_ request: AppDaemonHaltQueueRequest) async throws -> AppDaemonHaltQueueReply {
         let bearer = try requireBearerSync()
-        _ = try await withDeadline(Deadlines.unary) { options in
+        return try await withDeadline(Deadlines.unary) { options in
             try await stub.haltQueue(request: ClientRequest(message: request, metadata: Self.authorization(bearer)), options: options)
         }
     }

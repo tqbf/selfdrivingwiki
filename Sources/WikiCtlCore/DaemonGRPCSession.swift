@@ -283,28 +283,37 @@ public struct GRPCQueueCommandClient: Sendable {
         return snapshot
     }
 
-    private func wireKind(_ queue: QueueKind) throws -> AppDaemonQueueKind {
-        switch queue {
-        case .ingestion: .ingestion
-        case .transcription: .transcription
-        case .extraction:
-            throw AppDaemonFailure(code: .invalidRequest, message: "Extraction is not represented in the queue RPC schema")
-        }
+    private func workKind(_ queue: QueueKind) -> AppDaemonQueueWorkKind {
+        GRPCQueuePayload.encodeKind(queue)
     }
 
     public func pause(_ queue: QueueKind) async throws {
-        let kind = try wireKind(queue)
-        try await session.call { client in try await client.pauseQueue(.with { $0.kind = kind }) }
+        try await session.call { client in try await client.pauseQueue(.with { $0.kind = workKind(queue) }) }
     }
 
     public func resume(_ queue: QueueKind) async throws {
-        let kind = try wireKind(queue)
-        try await session.call { client in try await client.resumeQueue(.with { $0.kind = kind }) }
+        try await session.call { client in try await client.resumeQueue(.with { $0.kind = workKind(queue) }) }
     }
 
-    public func halt(_ queue: QueueKind) async throws {
-        let kind = try wireKind(queue)
-        try await session.call { client in try await client.haltQueue(.with { $0.kind = kind }) }
+    @discardableResult
+    public func halt(_ queue: QueueKind) async throws -> Int {
+        let reply = try await session.call { client in
+            try await client.haltQueue(.with { $0.kind = workKind(queue) })
+        }
+        guard let count = Int(exactly: reply.halted) else {
+            throw AppDaemonFailure(code: .unavailable, message: "HaltQueue reply count is out of range")
+        }
+        return count
+    }
+
+    /// App-wide cancel: every running item in every lane and wiki. The
+    /// request carries no wiki id, which the wire defines as app-wide scope.
+    public func cancelAllInFlight() async throws -> Int {
+        let reply = try await session.call { client in try await client.cancelAllInFlight(.init()) }
+        guard let count = Int(exactly: reply.cancelled) else {
+            throw AppDaemonFailure(code: .unavailable, message: "CancelAllInFlight reply count is out of range")
+        }
+        return count
     }
 
     public func hasActiveWork(for wikiID: WikiID) async throws -> Bool {

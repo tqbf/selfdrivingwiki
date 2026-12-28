@@ -1213,6 +1213,9 @@ public nonisolated struct AppDaemonCancelAllInFlightRequest: Sendable {
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
+  /// Present: cancel running items in this wiki only. Absent: app-wide —
+  /// cancel every running item across all wikis and lanes (the scope the
+  /// app's queue command and quit path rely on).
   public var wikiID: AppDaemonWikiId {
     get {_wikiID ?? AppDaemonWikiId()}
     set {_wikiID = newValue}
@@ -1300,7 +1303,9 @@ public nonisolated struct AppDaemonPauseQueueRequest: Sendable {
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var kind: AppDaemonQueueKind = .unspecified
+  /// Full work kind: names the extraction lane too. The legacy
+  /// transcription value targets the extraction lane (the lanes merged).
+  public var kind: AppDaemonQueueWorkKind = .unspecified
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1333,7 +1338,9 @@ public nonisolated struct AppDaemonResumeQueueRequest: Sendable {
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var kind: AppDaemonQueueKind = .unspecified
+  /// Full work kind: names the extraction lane too. The legacy
+  /// transcription value targets the extraction lane (the lanes merged).
+  public var kind: AppDaemonQueueWorkKind = .unspecified
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1366,7 +1373,9 @@ public nonisolated struct AppDaemonHaltQueueRequest: Sendable {
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var kind: AppDaemonQueueKind = .unspecified
+  /// Full work kind: names the extraction lane too. The legacy
+  /// transcription value targets the extraction lane (the lanes merged).
+  public var kind: AppDaemonQueueWorkKind = .unspecified
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
