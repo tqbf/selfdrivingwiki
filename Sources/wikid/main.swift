@@ -1887,10 +1887,6 @@ while let line = readLine() {
         // Phase 0 scaffold: returns an empty JSON snapshot (no WikiFSEngine
         // on Linux — workload host is compiled out).
         result = "{}"
-    case "registerEventSink":
-        // No-op on Linux (no XPC event-sink transport). Logged for visibility.
-        DebugLog.store("wikid: registerEventSink is a no-op on Linux")
-        result = nil
     default:
         error = "unknown method: \(method)"
     }

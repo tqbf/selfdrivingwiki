@@ -60,7 +60,8 @@ struct AppDaemonBootstrapOnlyContractTests {
             let detail = "the XPC surface must be exactly \(Self.allowedSelectors.sorted()); "
                 + "found \(selectors.sorted()) — a removed workload selector "
                 + "returned, or a new XPC workload was added (belongs on gRPC)"
-            Issue.record(detail)
+            struct SelectorSetViolation: Error { let detail: String }
+            Issue.record(SelectorSetViolation(detail: detail))
         }
     }
 
