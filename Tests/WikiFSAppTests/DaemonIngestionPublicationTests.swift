@@ -31,7 +31,7 @@ struct DaemonIngestionPublicationTests {
         if outcome == .conflict { try store.updateWikiIndex(body: "human") }
         enum Failed: Error { case agent }
         do {
-            try DaemonQueueIngestionProvider.publishIngestion(in: store, workspaceID: workspace) {
+            _ = try DaemonQueueIngestionProvider.publishIngestion(in: store, workspaceID: workspace) {
                 if outcome == .failure { throw Failed.agent }
                 if outcome == .cancelled { throw CancellationError() }
             }
