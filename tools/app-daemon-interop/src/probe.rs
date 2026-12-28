@@ -7,11 +7,12 @@ use std::path::PathBuf;
 
 use hyper_util::rt::TokioIo;
 use tower::service_fn;
-use tonic::transport::{Endpoint, Uri};
+use tonic::transport::{Channel, Endpoint, Uri};
 use tonic::metadata::MetadataValue;
 use tonic::Request;
 
 use crate::corpus;
+use crate::proto as v1;
 use crate::proto::app_daemon_client::AppDaemonClient;
 use crate::proto::{
     AdmitSessionRequest, GetCapabilitiesRequest, ListWikisRequest, SubscribeEventsRequest,
@@ -294,9 +295,9 @@ pub async fn run(args: ProbeArgs) -> Result<(), String> {
 
     // 4. Typed events: subscribe and consume every corpus event case, per
     // family (REGISTRY, QUEUE, CHAT).
-    verify_family_events(client, &bearer, v1::EventFamily::Registry, &corpus).await?;
-    verify_family_events(client, &bearer, v1::EventFamily::Queue, &corpus).await?;
-    verify_family_events(client, &bearer, v1::EventFamily::Chat, &corpus).await?;
+    verify_family_events(&mut client, &bearer, v1::EventFamily::Registry, &corpus).await?;
+    verify_family_events(&mut client, &bearer, v1::EventFamily::Queue, &corpus).await?;
+    verify_family_events(&mut client, &bearer, v1::EventFamily::Chat, &corpus).await?;
 
     Ok(())
 }
@@ -305,7 +306,7 @@ pub async fn run(args: ProbeArgs) -> Result<(), String> {
 /// in order, against the production server's stream (per-family sequences).
 async fn verify_family_events(
     client: &mut AppDaemonClient<Channel>,
-    bearer: &str,
+    bearer: &MetadataValue<tonic::metadata::Ascii>,
     family: v1::EventFamily,
     corpus: &corpus::Corpus,
 ) -> Result<(), String> {
@@ -314,7 +315,7 @@ async fn verify_family_events(
         wiki_id: None,
         resume_cursor: None,
     });
-    request.metadata_mut().insert("authorization", bearer);
+    request.metadata_mut().insert("authorization", bearer.clone());
     let mut stream = client
         .subscribe_events(request)
         .await
