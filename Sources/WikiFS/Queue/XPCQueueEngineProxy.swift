@@ -26,16 +26,14 @@ import WikiFSEngine
 /// so a daemon-side error (timeout, connection drop, decode failure) is always
 /// visible in Console.app instead of looking like an empty queue (#867).
 final class XPCQueueEngineProxy: QueueEngineClient {
-    private let workloadClient: DaemonWorkloadClient
     private let eventSink: DaemonQueueEventSink
     private let queueCommands: GRPCQueueCommandClient
     /// The observable bound of one completion wait (see ``waitForCompletion(of:)``).
     let completionWaitBound: Duration
 
-    init(workloadClient: DaemonWorkloadClient, eventSink: DaemonQueueEventSink, queueCommands: GRPCQueueCommandClient,
+    init(eventSink: DaemonQueueEventSink, queueCommands: GRPCQueueCommandClient,
          completionWaitBound: Duration = .seconds(Int(DaemonWorkloadClient.defaultTimeout))) {
         self.queueCommands = queueCommands
-        self.workloadClient = workloadClient
         self.eventSink = eventSink
         self.completionWaitBound = completionWaitBound
     }

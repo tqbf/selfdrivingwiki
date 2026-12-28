@@ -545,7 +545,6 @@ private struct Fixture {
         let sink = DaemonQueueEventSink()
         sink.attach(feed)
         let proxy = XPCQueueEngineProxy(
-            workloadClient: try DaemonWorkloadClient(socketContainerDirectory: harness.container),
             eventSink: sink,
             queueCommands: GRPCQueueCommandClient(session: commands),
             completionWaitBound: completionWaitBound)

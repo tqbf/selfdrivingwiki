@@ -141,7 +141,6 @@ final class DaemonTransportAppCoordinator {
             guard let epoch = try await ownershipClient.servingEpoch(),
                   isAdmitted(expectedGeneration) else { return .retry }
 
-            let workloadClient = try DaemonWorkloadClient(connection: connection)
             let commands = GRPCQueueSession(client: session) {
                 try await DaemonGRPCSession.bootstrap(connection: connection)
             }
@@ -157,7 +156,6 @@ final class DaemonTransportAppCoordinator {
                 let feed = GRPCQueueEventFeed(session: commands)
                 eventSink.attach(feed)
                 let proxy = XPCQueueEngineProxy(
-                    workloadClient: workloadClient,
                     eventSink: eventSink,
                     queueCommands: GRPCQueueCommandClient(session: commands))
                 return (
