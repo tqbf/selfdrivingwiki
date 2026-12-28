@@ -137,14 +137,17 @@ public enum WikiApiJobOperations {
     /// Submissions): the command kind, the intent, and the input identity —
     /// the SHA-256 of the content bytes for inline and upload arms (the same
     /// identity inline and by upload), the source id + content version for a
-    /// stored source. Stored on the acceptance receipt; a replay under the
-    /// same key with a DIFFERENT digest fails `REASON_SUBMISSION_CONFLICT`
+    /// stored source, the lint selection for a lint submission. Additive
+    /// import options that change what the job executes (extra sources, the
+    /// lint selection) fold into the identity, so a replay under the same
+    /// key with a DIFFERENT command fails `REASON_SUBMISSION_CONFLICT`
     /// instead of silently returning the original job.
     static func submissionCommandDigest(
         kind: String, intent: WikiApiServiceProvider.Jobs.Intent,
-        input: WikiApiServiceProvider.Jobs.Input
+        input: WikiApiServiceProvider.Jobs.Input?,
+        options: WikiApiServiceProvider.Jobs.ImportOptions?
     ) throws -> String {
-        let identity: String
+        var identity: String
         switch input {
         case .inline(let data, _, _):
             identity = "sha256:" + Self.hexString(SHA256.hash(data: data))
@@ -152,6 +155,16 @@ public enum WikiApiJobOperations {
             identity = "sha256:" + sha256.map { String(format: "%02x", $0) }.joined()
         case .source(let sourceID, let contentVersionID):
             identity = "source:\(sourceID)@\(contentVersionID ?? "head")"
+        case nil:
+            // A lint selection submission: the selection IS the input.
+            let pages = (options?.lint?.pageIDs ?? []).sorted().joined(separator: ",")
+            identity = "lint:\(pages.isEmpty ? "wiki" : pages)"
+        }
+        if let extra = options?.extraSources, !extra.isEmpty {
+            let refs = extra.map { ref in
+                "\(ref.sourceID)@\(ref.contentVersionID ?? "head")"
+            }.sorted().joined(separator: ",")
+            identity += "+sources:\(refs)"
         }
         let intentName = intent == .convert ? "convert" : "ingest"
         let command = "\(kind)|\(intentName)|\(identity)"
@@ -268,7 +281,8 @@ public enum WikiApiJobOperations {
         // REASON_SUBMISSION_CONFLICT naming it (contract § Submissions), and
         // a legacy (Phase 1) receipt keeps its original behavior.
         let digest = try Self.submissionCommandDigest(
-            kind: "submit", intent: command.intent, input: command.input)
+            kind: "submit", intent: command.intent, input: command.input,
+            options: command.options)
         if let receipt = try queueStore.submissionReceipt(
             callerID: caller, wikiID: wiki, submissionID: submission) {
             if let recorded = receipt.commandDigest, recorded != digest {
@@ -320,11 +334,39 @@ public enum WikiApiJobOperations {
                 wikiID: command.wikiID, bytes: staged.bytes,
                 displayName: "", mediaType: ""))
             sourceIDs = [source]
+        case nil:
+            // A lint selection submission: no input arm; the lint selection
+            // in the options names the targets (the provider validated the
+            // ingest intent and the arm's absence).
+            sourceIDs = []
         }
 
         let queue: QueueKind = command.intent == .convert ? .extraction : .ingestion
         var payload = QueueItemPayload(sourceIDs: sourceIDs)
         if let displayName { payload.recordedNames = [sourceIDs[0].rawValue: displayName] }
+        // Fold the additive import options (D8) into the queue payload —
+        // the same fields the app–daemon enqueue wire carried, so a
+        // submission through SubmitJob executes identically.
+        if let options = command.options {
+            let extraIDs = options.extraSources.map { SourceID(rawValue: $0.sourceID) }
+            if !extraIDs.isEmpty { payload.sourceIDs += extraIDs }
+            if let lint = options.lint {
+                payload.lintPageIDs = lint.pageIDs.map { PageID(rawValue: $0) }
+            }
+            if !options.stageRouting.isEmpty { payload.stageRouting = options.stageRouting }
+            if let transcription = options.transcriptionIntent {
+                payload.transcriptionIntent = QueueItemPayload.TranscriptionIntent(
+                    rawValue: transcription.rawValue)
+            }
+            if let workload = options.workloadIntent {
+                payload.workloadIntent = QueueItemPayload.WorkloadIntent(
+                    rawValue: workload.rawValue)
+            }
+            if !options.recordedNames.isEmpty {
+                payload.recordedNames = (payload.recordedNames ?? [:])
+                    .merging(options.recordedNames) { recorded, _ in recorded }
+            }
+        }
         let itemID = try await engine.enqueue(
             session, QueueItemRequest(queue: queue, wikiID: wiki, payload: payload),
             dedupeKey)
@@ -502,7 +544,8 @@ public enum WikiApiJobOperations {
             intent: original.intent == JobIntent.convert.rawValue
                 ? .convert : .ingest,
             input: .source(
-                sourceID: command.jobID, contentVersionID: command.submissionID))
+                sourceID: command.jobID, contentVersionID: command.submissionID),
+            options: nil)
         if let receipt = try queueStore.submissionReceipt(
             callerID: retryCaller, wikiID: retryWiki, submissionID: retrySubmission) {
             if let recorded = receipt.commandDigest, recorded != digest {
@@ -1048,27 +1091,26 @@ public enum WikiApiJobOperations {
 #if os(macOS)
 extension WikiApiJobOperations {
 
-    /// The production engine: the same app–daemon handler closures the
-    /// EnqueueItem/CancelItem/RetryItem RPCs run, plus the staged-payload
-    /// + addSource path for byte inputs. `storeResolver` wires the conflict
-    /// operations to the daemon's OWN per-wiki store — the SAME
-    /// `GRDBWikiStore` workspace paths `wikictl workspace resolve` drives
+    /// The production engine: the app–daemon handler FUNCTIONS for
+    /// cancel/retry, and `enqueueRequest` — the daemon's OWN queue engine —
+    /// for enqueues. The enqueue seam runs the full `QueueItemRequest`
+    /// (including the ledger-only `retryOfJobID`, which the wire-shaped
+    /// `enqueueItem` handler cannot carry) through `performQueueOperation`,
+    /// so a `RetryJob` creates its new job with `retry_of` and a SubmitJob's
+    /// dedupe key converges on one item. Plus the staged-payload + addSource
+    /// path for byte inputs. `storeResolver` wires the conflict operations
+    /// to the daemon's OWN per-wiki store — the SAME `GRDBWikiStore`
+    /// workspace paths `wikictl workspace resolve` drives
     /// (`workspaceResolveConflict`, `workspaceRetryMerge`, `getWikiIndex`).
     public static func productionEngine(
         handlers: AppDaemonServiceProvider.Handlers,
-        storeResolver: (@Sendable (WikiID) -> GRDBWikiStore?)? = nil
+        storeResolver: (@Sendable (WikiID) -> GRDBWikiStore?)? = nil,
+        enqueueRequest: @escaping @Sendable (
+            DaemonSessionStore.SessionContext, QueueItemRequest, QueueItemDedupeKey
+        ) async throws -> QueueItemID
     ) -> WikiApiJobEngine {
         WikiApiJobEngine(
-            enqueue: { session, request, dedupeKey in
-                let wire = AppDaemonEnqueueItemRequest.with {
-                    $0.wikiID = .with { $0.value = request.wikiID.rawValue }
-                    $0.workKind = GRPCQueuePayload.encodeKind(request.queue)
-                    $0.itemPayload = GRPCQueuePayload.encode(request.payload)
-                    $0.dedupeKey = dedupeKey.rawValue
-                }
-                let reply = try await handlers.enqueueItem(session, wire)
-                return QueueItemID(rawValue: reply.itemID.value)
-            },
+            enqueue: enqueueRequest,
             cancel: { session, itemID in
                 _ = try await handlers.cancelItem(session, .with {
                     $0.itemID.value = itemID.rawValue

@@ -437,6 +437,22 @@ public nonisolated struct AppDaemonQueueItemId: Sendable {
   public init() {}
 }
 
+/// The ledger job one queue item is execution detail under (decision D7 of
+/// plans/single-application-api.md). Values mirror `wiki.api.v1` `JobId`:
+/// the same ULID strings, a separate message (D6 — the packages do not
+/// share types).
+public nonisolated struct AppDaemonJobId: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var value: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 /// Ownership epoch over uint64: daemon-assigned, monotonic within one
 /// daemon process lifetime.
 public nonisolated struct AppDaemonQueueOwnershipEpoch: Sendable {
@@ -619,6 +635,19 @@ public nonisolated struct AppDaemonQueueSnapshotRow: @unchecked Sendable {
     get {_storage._workKind}
     set {_uniqueStorage()._workKind = newValue}
   }
+
+  /// The ledger job this item is execution detail under (decision D7).
+  /// Present for every import item since the Phase 1 ledger migration;
+  /// absent for rows persisted before it. The app maps an item to its job
+  /// through this field.
+  public var jobID: AppDaemonJobId {
+    get {_storage._jobID ?? AppDaemonJobId()}
+    set {_uniqueStorage()._jobID = newValue}
+  }
+  /// Returns true if `jobID` has been explicitly set.
+  public var hasJobID: Bool {_storage._jobID != nil}
+  /// Clears the value of `jobID`. Subsequent reads from it will return its default value.
+  public mutating func clearJobID() {_uniqueStorage()._jobID = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -2582,6 +2611,36 @@ nonisolated extension AppDaemonQueueItemId: SwiftProtobuf.Message, SwiftProtobuf
   }
 }
 
+nonisolated extension AppDaemonJobId: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".JobId"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}value\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.value) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.value.isEmpty {
+      try visitor.visitSingularStringField(value: self.value, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AppDaemonJobId, rhs: AppDaemonJobId) -> Bool {
+    if lhs.value != rhs.value {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension AppDaemonQueueOwnershipEpoch: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".QueueOwnershipEpoch"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}value\0")
@@ -2672,7 +2731,7 @@ nonisolated extension AppDaemonGetQueueSnapshotRequest: SwiftProtobuf.Message, S
 
 nonisolated extension AppDaemonQueueSnapshotRow: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".QueueSnapshotRow"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}item_id\0\u{1}kind\0\u{1}state\0\u{1}order\0\u{1}attempt\0\u{3}wiki_id\0\u{3}enqueued_at\0\u{3}started_at\0\u{3}finished_at\0\u{3}failure_summary\0\u{3}item_payload\0\u{3}ordering_key\0\u{3}provider_id\0\u{3}admission_reason\0\u{3}admission_checked_at\0\u{3}work_kind\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}item_id\0\u{1}kind\0\u{1}state\0\u{1}order\0\u{1}attempt\0\u{3}wiki_id\0\u{3}enqueued_at\0\u{3}started_at\0\u{3}finished_at\0\u{3}failure_summary\0\u{3}item_payload\0\u{3}ordering_key\0\u{3}provider_id\0\u{3}admission_reason\0\u{3}admission_checked_at\0\u{3}work_kind\0\u{3}job_id\0")
 
   fileprivate class _StorageClass {
     var _itemID: AppDaemonQueueItemId? = nil
@@ -2691,6 +2750,7 @@ nonisolated extension AppDaemonQueueSnapshotRow: SwiftProtobuf.Message, SwiftPro
     var _admissionReason: String? = nil
     var _admissionCheckedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
     var _workKind: AppDaemonQueueWorkKind = .unspecified
+    var _jobID: AppDaemonJobId? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -2717,6 +2777,7 @@ nonisolated extension AppDaemonQueueSnapshotRow: SwiftProtobuf.Message, SwiftPro
       _admissionReason = source._admissionReason
       _admissionCheckedAt = source._admissionCheckedAt
       _workKind = source._workKind
+      _jobID = source._jobID
     }
   }
 
@@ -2751,6 +2812,7 @@ nonisolated extension AppDaemonQueueSnapshotRow: SwiftProtobuf.Message, SwiftPro
         case 14: try { try decoder.decodeSingularStringField(value: &_storage._admissionReason) }()
         case 15: try { try decoder.decodeSingularMessageField(value: &_storage._admissionCheckedAt) }()
         case 16: try { try decoder.decodeSingularEnumField(value: &_storage._workKind) }()
+        case 17: try { try decoder.decodeSingularMessageField(value: &_storage._jobID) }()
         default: break
         }
       }
@@ -2811,6 +2873,9 @@ nonisolated extension AppDaemonQueueSnapshotRow: SwiftProtobuf.Message, SwiftPro
       if _storage._workKind != .unspecified {
         try visitor.visitSingularEnumField(value: _storage._workKind, fieldNumber: 16)
       }
+      try { if let v = _storage._jobID {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -2836,6 +2901,7 @@ nonisolated extension AppDaemonQueueSnapshotRow: SwiftProtobuf.Message, SwiftPro
         if _storage._admissionReason != rhs_storage._admissionReason {return false}
         if _storage._admissionCheckedAt != rhs_storage._admissionCheckedAt {return false}
         if _storage._workKind != rhs_storage._workKind {return false}
+        if _storage._jobID != rhs_storage._jobID {return false}
         return true
       }
       if !storagesAreEqual {return false}

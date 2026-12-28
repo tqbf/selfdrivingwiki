@@ -71,7 +71,10 @@ struct AppDaemonProtoCoverageTests {
     /// the runtime-derived pending-permission request ID for resolution).
     /// `GetPage`, `ListPages`, and `ListWikis` left this set on
     /// 2026-12-28: their production call sites adopted the `wiki.api.v1`
-    /// copies (recorded in ``adoptedRPCs``).
+    /// copies (recorded in ``adoptedRPCs``). `EnqueueItem`, `CancelItem`,
+    /// and `RetryItem` left on the same day when the app's import enqueue,
+    /// cancel, and retry adopted the `wiki.api.v1` job operations
+    /// (decision D7); the queue administration and observation RPCs stay.
     static let productionRPCs: Set<String> = [
         "AdmitSession", "GetCapabilities", "SubscribeEvents",
         "CreateWiki", "DeleteWiki", "RenameWiki",
@@ -80,8 +83,8 @@ struct AppDaemonProtoCoverageTests {
         "BeginPayloadUpload", "AppendPayloadChunk", "CommitPayloadUpload", "ReadPayloadChunk",
         "ResolveStoreOutcome", "GetStoreSessionBootstrap", "GetStoreSinkHandshake",
         "Search", "Autocomplete", "UpgradeSearchIndex",
-        "GetQueueSnapshot", "EnqueueItem", "CancelItem", "CancelAllInFlight",
-        "RetryItem", "PauseQueue", "ResumeQueue", "HaltQueue", "ReorderItem",
+        "GetQueueSnapshot", "CancelAllInFlight",
+        "PauseQueue", "ResumeQueue", "HaltQueue", "ReorderItem",
         "HasActiveWork", "LoadQueueTranscript", "LoadQueueActivitySnapshots",
         "LoadQueueReport", "LoadQueueReportSummaries", "GetQueueOwnershipStatus",
         "SubmitChatTurn", "StopChat", "GetChatSessionState", "SetChatConfigOption",
@@ -121,11 +124,24 @@ struct AppDaemonProtoCoverageTests {
     ///   `created_at`, sorted by `sort_by`.
     /// - `ListWikis` (DaemonGRPCSession.swift): descriptors with
     ///   timestamps and the home page, MRU order served by the daemon.
+    /// The three queue-item operations adopted the same day (decision D7,
+    /// the job ledger is the one record for import work):
+    /// - `EnqueueItem` (DaemonGRPCSession.swift `GRPCQueueCommandClient`
+    ///   `enqueue`): `SubmitJob` accepts the submission (the caller's
+    ///   dedupe key rides `SubmissionId`, or a fresh id) and the accepted
+    ///   job resolves to its queue item through the snapshot's job id.
+    ///   The payload's execution fields ride the additive
+    ///   `SubmitJobRequest.import_options` (D8).
+    /// - `CancelItem` and `RetryItem` (same file): the item's job id comes
+    ///   from the snapshot row, and `CancelJob` / `RetryJob` address the
+    ///   job. `RetryJob` creates a NEW job with `retry_of`, so a retried
+    ///   import appears as a new queue item.
     /// `ReadPayloadChunk` never adopts: its tag moved to `internal` —
     /// session-scoped staged-payload handles are store plumbing the
     /// public content-reference model does not address.
     static let adoptedRPCs: Set<String> = [
         "GetPage", "ListPages", "ListWikis",
+        "EnqueueItem", "CancelItem", "RetryItem",
     ]
 
 
@@ -366,6 +382,27 @@ struct AppDaemonProtoCoverageTests {
                         "Sources/WikiCtlCore/DaemonGRPCSession.swift", "client.listWikis("
                     )],
                     routingFile: "Sources/WikiCtlCore/DaemonGRPCSession.swift")
+            case "EnqueueItem":
+                try assertAdopted(
+                    rpc,
+                    forbidden: [(
+                        "Sources/WikiCtlCore/DaemonGRPCSession.swift", "client.enqueue("
+                    )],
+                    routingFile: "Sources/WikiCtlCore/DaemonGRPCSession.swift")
+            case "CancelItem":
+                try assertAdopted(
+                    rpc,
+                    forbidden: [(
+                        "Sources/WikiCtlCore/DaemonGRPCSession.swift", "client.cancelItem("
+                    )],
+                    routingFile: "Sources/WikiCtlCore/DaemonGRPCSession.swift")
+            case "RetryItem":
+                try assertAdopted(
+                    rpc,
+                    forbidden: [(
+                        "Sources/WikiCtlCore/DaemonGRPCSession.swift", "client.retryItem("
+                    )],
+                    routingFile: "Sources/WikiCtlCore/DaemonGRPCSession.swift")
             case "ReadPayloadChunk":
                 for file in [
                     "Sources/WikiCtlCore/GRPCStoreTransport.swift",
@@ -382,6 +419,52 @@ struct AppDaemonProtoCoverageTests {
                     routingFile: "Sources/WikiCtlCore/GRPCStoreTransport+Blob.swift")
             default:
                 Issue.record("adopted rpc \(rpc) has no source-contract probe")
+            }
+        }
+    }
+
+    /// Source contract for the import-work adoption (decision D7 of
+    /// `plans/single-application-api.md` — the job ledger is the one record
+    /// for import work, and D4's one-way rule means the app submits,
+    /// cancels, and retries through `wiki.api.v1`): no code under the app's
+    /// source trees calls the app–daemon queue-item client wrappers. The
+    /// wrappers are reachable only through their request types
+    /// (`AppDaemonEnqueueItemRequest`, `AppDaemonCancelItemRequest`,
+    /// `AppDaemonRetryItemRequest`) — the `.with {}` stub-call syntax names
+    /// no type — and the per-RPC probes above pin the session-call syntax in
+    /// the file that used to route them. `wikictl`'s domain-socket backend
+    /// (`DaemonDomainSocketClient`) is out of scope by construction: its
+    /// `enqueue`/`cancelItem`/`retryItem` methods speak the daemon's own
+    /// domain-socket commands, never the gRPC wrappers.
+    @Test("no app caller of the app-daemon queue-item client wrappers")
+    func appDaemonQueueItemWrappersHaveNoAppCallers() throws {
+        let trees = ["Sources/WikiFS", "Sources/WikiFSEngine", "Sources/WikiCtlCore"]
+        let forbidden = [
+            "AppDaemonEnqueueItemRequest", "AppDaemonCancelItemRequest",
+            "AppDaemonRetryItemRequest",
+        ]
+        let root = AppDaemonProtoCoverageTests.repoRoot()
+        for tree in trees {
+            let directory = root.appendingPathComponent(tree)
+            guard FileManager.default.fileExists(atPath: directory.path) else {
+                Issue.record("app source tree \(tree) is missing")
+                continue
+            }
+            let enumerator = FileManager.default.enumerator(
+                at: directory, includingPropertiesForKeys: nil)
+            while let element = enumerator?.nextObject() as? URL {
+                guard element.pathExtension == "swift" else { continue }
+                let raw = try String(contentsOf: element, encoding: .utf8)
+                // Drop whole-line comments so prose cannot satisfy a probe.
+                let body = raw
+                    .split(separator: "\n", omittingEmptySubsequences: false)
+                    .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+                    .joined(separator: "\n")
+                for marker in forbidden {
+                    #expect(
+                        !body.contains(marker),
+                        "\(tree)/\(element.lastPathComponent) references the app–daemon queue-item wrapper type `\(marker)` — the app's import enqueue, cancel, and retry route through wiki.api.v1 (B1)")
+                }
             }
         }
     }

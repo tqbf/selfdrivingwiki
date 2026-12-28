@@ -3,9 +3,10 @@
 Status: **Phases 0, 1, 3, and 4 are implemented. Phase 2 is in progress.**
 Every operation of `wiki.api.v1` is served on the socket. The application
 server serves the reads behind the trusted proxy. The app reads pages,
-page lists, and wikis through `wiki.api.v1`. The app–daemon workload
+page lists, and wikis through `wiki.api.v1`, and submits, cancels, and
+retries jobs through it (2026-12-28). The app–daemon workload
 contract is gRPC only, and XPC carries admission and the service
-lifecycle. App adoption of uploads and jobs and the retirement of the
+lifecycle. Adoption of uploads and the retirement of the
 adopted app–daemon copies remain in Phase 2. Phase 5 remains gated by its
 conditions. Decisions D1–D10 were settled in planning on 2026-12-26.
 
@@ -138,6 +139,15 @@ run the same authorization code and the same tests.
   session bearer with the app–daemon client. The reads needed additive
   fields on `wiki.api.v1` first (D8). `GetCapabilities` stays on the
   app–daemon contract until the instance binding moves.
+- **The app submits, cancels, and retries jobs through `wiki.api.v1`
+  (2026-12-28).** The import enqueue maps onto `SubmitJob` (the dedupe key
+  rides `SubmissionId`, the payload's execution fields ride the additive
+  `import_options`), cancel and retry address the item's job through the
+  snapshot's job id, and `RetryJob` creates a new job with `retry_of` — a
+  retried import appears as a new queue item. The production job engine's
+  enqueue seam runs the full request through the daemon's own queue engine,
+  so a retry records `retry_of` (the wire-shaped `enqueueItem` handler
+  cannot carry it).
 - **Two status sentences were stale.** The status line of
   `plans/app-daemon-wire-contract.md` and the app–daemon row of `PLAN.md`
   said that no family had migrated. This plan's documentation pull request
@@ -158,14 +168,23 @@ RPCs carry it.
 | `GetPage`, `ListPages` | `GetPage`, `ListPages` |
 | `EnqueueItem`, `CancelItem`, `RetryItem` | `SubmitJob`, `CancelJob`, `RetryJob` |
 
-Three are adopted. The app calls `GetPage`, `ListPages`, and `ListWikis`
-through `wiki.api.v1` and no longer calls the app–daemon copies. The
+The three reads were adopted 2026-12-28, and the job operations joined
+them the same day. The app calls `GetPage`, `ListPages`, and `ListWikis`
+through `wiki.api.v1` and no longer calls the app–daemon copies, and it
+submits, cancels, and retries jobs through `wiki.api.v1` (`SubmitJob`,
+`CancelJob`, `RetryJob`), so `EnqueueItem`, `CancelItem`, and `RetryItem`
+no longer serve the app. The
 copies stay in the schema with their tags until they retire under D4.
-`AppDaemonProtoCoverageTests` keeps them in `adoptedRPCs`. The adoption
-needed additive fields on `wiki.api.v1` first (D8): authorship and a
-resolved version id on `GetPage`, `created_at` on `PageSummary`, a sort
+`AppDaemonProtoCoverageTests` keeps them in `adoptedRPCs`. The read
+adoption needed additive fields on `wiki.api.v1` first (D8): authorship and
+a resolved version id on `GetPage`, `created_at` on `PageSummary`, a sort
 order on `ListPages`, and `created_at`, `last_used_at`, and
-`home_page_id` on `Wiki`.
+`home_page_id` on `Wiki`. The job adoption needed `SubmitJobRequest
+.import_options` (D8): the payload's execution fields — multi-source
+ingest, the lint selection, stage routing, the transcription and workload
+intents, and recorded display names — ride it; the caller's dedupe key
+maps onto `SubmissionId`, and the queue snapshot row gained the linked
+job id so the app maps an item to its job.
 
 **Internal for the app, public for remote clients (5).** `wiki.api.v1`
 serves the counterparts to remote clients. The app keeps the app–daemon

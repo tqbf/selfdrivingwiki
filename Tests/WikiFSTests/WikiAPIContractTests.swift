@@ -180,6 +180,17 @@ struct WikiAPIContractTests {
             ("INTENT_KIND_CONVERT", 1),
             ("INTENT_KIND_INGEST", 2),
         ]),
+        // Additive (D8): the queue execution options' intents.
+        ("wiki.api.v1.TranscriptionIntent", [
+            ("TRANSCRIPTION_INTENT_UNSPECIFIED", 0),
+            ("TRANSCRIPTION_INTENT_CAPTIONS", 1),
+            ("TRANSCRIPTION_INTENT_ON_DEVICE_SPEECH", 2),
+        ]),
+        ("wiki.api.v1.WorkloadIntent", [
+            ("WORKLOAD_INTENT_UNSPECIFIED", 0),
+            ("WORKLOAD_INTENT_IMPORT_CONVERSION", 1),
+            ("WORKLOAD_INTENT_REFRESH_SOURCE", 2),
+        ]),
         ("wiki.api.v1.ConflictTextRole", [
             ("CONFLICT_TEXT_ROLE_UNSPECIFIED", 0),
             ("CONFLICT_TEXT_ROLE_BASE", 1),
@@ -387,6 +398,36 @@ struct WikiAPIContractTests {
             field("source", 5, api("SourceInput"), oneof: "input"),
             field("convert", 6, api("ConvertIntent"), oneof: "intent"),
             field("ingest", 7, api("IngestIntent"), oneof: "intent"),
+            // Additive (D8): the queue execution options the local app's
+            // import surface sets. Absent means the server defaults.
+            field("import_options", 8, api("ImportOptions"), optional: true),
+        ]),
+        ("wiki.api.v1.ImportOptions", [
+            field("extra_sources", 1, api("SourceInput"), repeated: true),
+            field("lint", 2, api("LintSelection"), optional: true),
+            // Map fields: repeated synthesized <Name>Entry messages, pinned
+            // below.
+            field("stage_routing", 3,
+                  .message("wiki.api.v1.ImportOptions.StageRoutingEntry"),
+                  repeated: true),
+            field("transcription_intent", 4,
+                  .enumeration("wiki.api.v1.TranscriptionIntent"), optional: true),
+            field("workload_intent", 5,
+                  .enumeration("wiki.api.v1.WorkloadIntent"), optional: true),
+            field("recorded_names", 6,
+                  .message("wiki.api.v1.ImportOptions.RecordedNamesEntry"),
+                  repeated: true),
+        ]),
+        ("wiki.api.v1.ImportOptions.StageRoutingEntry", [
+            field("key", 1, .string),
+            field("value", 2, .string),
+        ]),
+        ("wiki.api.v1.ImportOptions.RecordedNamesEntry", [
+            field("key", 1, .string),
+            field("value", 2, .string),
+        ]),
+        ("wiki.api.v1.LintSelection", [
+            field("page_ids", 1, api("PageId"), repeated: true),
         ]),
         ("wiki.api.v1.ResolveJobConflictRequest", [
             field("wiki_id", 1, api("WikiId")),

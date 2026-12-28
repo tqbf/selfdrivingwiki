@@ -166,18 +166,108 @@ public struct GRPCQueueCommandClient: Sendable {
     }
 
     public func enqueue(_ request: QueueItemRequest) async throws -> QueueItem.ID {
+        // The app's import enqueue adopted the `wiki.api.v1` job surface
+        // (D4/D7): the submission id is the caller's dedupe key when
+        // present — the same key replays to the same job, the ledger's
+        // crash-safety — and a fresh id for a plain enqueue.
+        let submission = SubmissionID(
+            rawValue: request.dedupeKey?.rawValue ?? ULID.generate())
         let reply = try await session.call { client in
-            try await client.enqueue(.with {
-                $0.wikiID.value = request.wikiID.rawValue
-                $0.workKind = GRPCQueuePayload.encodeKind(request.queue)
-                $0.itemPayload = GRPCQueuePayload.encode(request.payload)
-                if let dedupe = request.dedupeKey { $0.dedupeKey = dedupe.rawValue }
-            })
+            try await WikiApiSessionClient(session: client).submitJob(Self.submitRequest(
+                request, submission: submission))
         }
-        guard reply.hasItemID, !reply.itemID.value.isEmpty else {
-            throw AppDaemonFailure(code: .unavailable, message: "EnqueueItem reply is missing the item ID")
+        let jobID = reply.job.jobID.value
+        guard !jobID.isEmpty else {
+            throw AppDaemonFailure(code: .unavailable, message: "SubmitJob reply is missing the job id")
         }
-        return QueueItemID(rawValue: reply.itemID.value)
+        // Resolve the accepted job to the queue item the app's UI tracks
+        // through the snapshot's job id (D7: the queue item is execution
+        // detail under the job). The submit handler enqueued the item
+        // before it acknowledged, so the item is in the store now.
+        return try await Self.queueItemID(forJobID: JobID(rawValue: jobID), in: snapshot())
+    }
+
+    /// The `wiki.api.v1` `SubmitJobRequest` for one app enqueue. The queue
+    /// maps onto the intent arm (extraction converts a source, ingestion
+    /// publishes it), the first source rides the `source` input arm at its
+    /// current head version, and the remaining payload fields ride the
+    /// additive `import_options` (D8). A lint payload (`lintPageIDs`, empty
+    /// `sourceIDs`) carries no input arm — a lint job processes pages.
+    static func submitRequest(
+        _ request: QueueItemRequest, submission: SubmissionID
+    ) -> WikiAPISubmitJobRequest {
+        WikiAPISubmitJobRequest.with {
+            $0.wikiID = .with { $0.value = request.wikiID.rawValue }
+            $0.submissionID = .with { $0.value = submission.rawValue }
+            if let first = request.payload.sourceIDs.first {
+                $0.input = .source(.with {
+                    $0.sourceID = .with { $0.value = first.rawValue }
+                })
+            }
+            $0.intent = request.queue.canonical == .extraction
+                ? .convert(WikiAPIConvertIntent()) : .ingest(WikiAPIIngestIntent())
+            if let options = Self.importOptions(request.payload) {
+                $0.importOptions = options
+            }
+        }
+    }
+
+    /// The additive `import_options` for one payload (D8): every
+    /// enqueue-affecting field the input/intent arms cannot carry. nil when
+    /// the payload sets none of them (the request then means exactly what
+    /// its arms say). `chainedItemID` and `acpSessionId` are deliberately
+    /// not carried: no enqueue caller sets them (the follow-on chain and
+    /// the crash-resume session id are daemon-execution record fields the
+    /// worker writes onto the stored payload), and D7 keeps queue-execution
+    /// plumbing out of the public contract. `retryOfJobID` is ledger-only
+    /// by design and never rides any wire payload.
+    static func importOptions(_ payload: QueueItemPayload) -> WikiAPIImportOptions? {
+        let hasLint = payload.lintPageIDs != nil
+        let hasRouting = !(payload.stageRouting ?? [:]).isEmpty
+        let hasTranscription = payload.transcriptionIntent != nil
+        let hasWorkload = payload.workloadIntent != nil
+        let hasNames = !(payload.recordedNames ?? [:]).isEmpty
+        let extraSources = payload.sourceIDs.dropFirst()
+        guard hasLint || hasRouting || hasTranscription || hasWorkload || hasNames
+            || !extraSources.isEmpty else { return nil }
+        return WikiAPIImportOptions.with {
+            $0.extraSources = extraSources.map { sourceID in
+                .with { $0.sourceID = .with { $0.value = sourceID.rawValue } }
+            }
+            if let lint = payload.lintPageIDs {
+                $0.lint = .with {
+                    $0.pageIds = lint.map { page in .with { $0.value = page.rawValue } }
+                }
+            }
+            if let routing = payload.stageRouting {
+                for (key, value) in routing { $0.stageRouting[key] = value }
+            }
+            if let transcription = payload.transcriptionIntent {
+                $0.transcriptionIntent = transcription == .onDeviceSpeech
+                    ? .onDeviceSpeech : .captions
+            }
+            if let workload = payload.workloadIntent {
+                $0.workloadIntent = workload == .importConversion
+                    ? .importConversion : .refreshSource
+            }
+            if let names = payload.recordedNames {
+                for (key, value) in names { $0.recordedNames[key] = value }
+            }
+        }
+    }
+
+    /// The queue item whose snapshot row carries `jobID`. The snapshot's
+    /// rows are the authoritative item↔job map (the app–daemon observation
+    /// surface of D7); the item id returned is the one the app's UI tracks.
+    private static func queueItemID(forJobID jobID: JobID, in snapshot: QueueSnapshot) throws -> QueueItem.ID {
+        let item = (snapshot.activeItems + snapshot.recentItems)
+            .first { $0.jobID == jobID }
+        guard let item else {
+            throw AppDaemonFailure(
+                code: .unavailable,
+                message: "The submitted job \(jobID.rawValue) has no queue item in the snapshot")
+        }
+        return item.id
     }
 
     public func loadAllActivitySnapshots() async throws -> [QueueItem.ID: QueueEngine.ActivitySnapshot] {
@@ -276,7 +366,8 @@ public struct GRPCQueueCommandClient: Sendable {
                 startedAt: row.hasStartedAt ? milliseconds(row.startedAt.seconds, row.startedAt.nanos) : nil,
                 finishedAt: row.hasFinishedAt ? milliseconds(row.finishedAt.seconds, row.finishedAt.nanos) : nil,
                 admissionReason: row.hasAdmissionReason ? row.admissionReason : nil,
-                admissionCheckedAt: row.hasAdmissionCheckedAt ? milliseconds(row.admissionCheckedAt.seconds, row.admissionCheckedAt.nanos) : nil)
+                admissionCheckedAt: row.hasAdmissionCheckedAt ? milliseconds(row.admissionCheckedAt.seconds, row.admissionCheckedAt.nanos) : nil,
+                jobID: row.hasJobID ? JobID(rawValue: row.jobID.value) : nil)
             if state == .queued || state == .running { snapshot.activeItems.append(item) }
             else { snapshot.recentItems.append(item) }
         }
@@ -329,12 +420,54 @@ public struct GRPCQueueCommandClient: Sendable {
         }
     }
 
+    /// Cancel the job behind one queue item (D4/D7 adoption): the item's
+    /// job id comes from the snapshot's row, and `wiki.api.v1` `CancelJob`
+    /// does the work. Always safe per the contract — a cancel on a finished
+    /// job returns that finished state and is not an error.
     public func cancelItem(_ id: QueueItem.ID) async throws {
-        try await session.call { client in try await client.cancelItem(.with { $0.itemID.value = id.rawValue }) }
+        let target = try await itemTarget(id)
+        _ = try await session.call { client in
+            try await WikiApiSessionClient(session: client).cancelJob(
+                wikiID: target.wikiID, jobID: target.jobID)
+        }
     }
 
+    /// Retry the job behind one queue item (D4/D7 adoption): the item's
+    /// job id comes from the snapshot's row, and `wiki.api.v1` `RetryJob`
+    /// does the work. The contract's Retry rule — a NEW job with
+    /// `retry_of` — means the retried import appears as a NEW queue item;
+    /// the original item keeps its failed state. Only a FAILED job is
+    /// retriable (a cancelled item's retry affordance is refused with
+    /// `REASON_ACTION_NOT_PERMITTED`).
     public func retryItem(_ id: QueueItem.ID) async throws {
-        try await session.call { client in try await client.retryItem(.with { $0.itemID.value = id.rawValue }) }
+        let target = try await itemTarget(id)
+        _ = try await session.call { client in
+            try await WikiApiSessionClient(session: client).retryJob(
+                wikiID: target.wikiID, jobID: target.jobID,
+                submissionID: SubmissionID(rawValue: ULID.generate()))
+        }
+    }
+
+    /// The wiki and job of one queue item, resolved through the snapshot's
+    /// job id. The snapshot rows are the authoritative item↔job map; an
+    /// item outside the snapshot (or a row persisted before the Phase 1
+    /// ledger migration, which carries no job id) fails typed instead of
+    /// falling back to the retired app–daemon queue-item RPCs.
+    private func itemTarget(_ id: QueueItem.ID) async throws
+        -> (wikiID: WikiID, jobID: JobID) {
+        let snapshot = try await snapshot()
+        let item = (snapshot.activeItems + snapshot.recentItems).first { $0.id == id }
+        guard let item else {
+            throw AppDaemonFailure(
+                code: .unavailable,
+                message: "Queue item \(id.rawValue) is not in the queue snapshot")
+        }
+        guard let jobID = item.jobID else {
+            throw AppDaemonFailure(
+                code: .unavailable,
+                message: "Queue item \(id.rawValue) has no linked job to address")
+        }
+        return (item.wikiID, jobID)
     }
 }
 

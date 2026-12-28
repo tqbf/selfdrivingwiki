@@ -433,6 +433,30 @@ caller or wiki is `REASON_UPLOAD_NOT_FOUND`.
   packages, providers, and the next step from its registrations; the
   request names none of them.
 
+Additive (D8, before the first remote release): the request may carry
+`import_options`, the queue execution options the local Mac app sets on an
+import submission. Absent `import_options` means the server defaults, and
+a remote client omits the field. The server folds the options it serves
+into the accepted job's recorded work and rejects an option it does not
+serve — an unknown stage-routing key, an option that names another intent's
+stage, or `extra_sources` with a non-`source` input arm is
+`REASON_INVALID_REQUEST`, never a silently dropped field.
+
+- `extra_sources` names additional stored sources one ingestion processes,
+  after the source the `source` input arm names.
+- `lint` is a lint selection: present with an empty `page_ids` list means
+  whole-wiki lint, present with page ids means page-level lint. A lint
+  selection requires the `ingest` intent and no input arm — a lint job
+  processes pages, not sources. The recorded command of a lint submission
+  is the lint selection itself.
+- `stage_routing` carries stage-specific provider routing overrides; the
+  server serves `backend` and `htmlBackend`.
+- `transcription_intent` (CAPTIONS is the default; ON_DEVICE_SPEECH is
+  explicit user action only) and `workload_intent` (IMPORT_CONVERSION,
+  REFRESH_SOURCE) require the `convert` intent when not UNSPECIFIED.
+- `recorded_names` are enqueue-time display names keyed by target id raw
+  value. They are recorded facts, not input identity.
+
 ### Acceptance rules
 
 - Upload complete is not job accepted. A client promises nothing until it
