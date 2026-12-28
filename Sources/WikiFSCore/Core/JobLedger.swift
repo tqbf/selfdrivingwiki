@@ -92,6 +92,187 @@ extension JobState {
     }
 }
 
+extension JobState {
+    /// The legal transitions of `wiki.api.v1` (contract § Transitions,
+    /// job.proto header): the FROM state names the TO states it permits.
+    /// Terminal states permit none.
+    private static let legalTransitions: [JobState: Set<JobState>] = [
+        .queued: [.running, .cancelled],
+        .running: [.succeeded, .failed, .awaitingInput, .needsReview, .cancelling],
+        .cancelling: [.cancelled, .succeeded, .needsReview],
+        .awaitingInput: [.queued, .cancelled],
+        .needsReview: [.cancelled],
+        .succeeded: [],
+        .failed: [],
+        .cancelled: [],
+    ]
+
+    /// Whether moving from this state to `target` is a legal transition.
+    /// The queue mirror (and every job-side write) consults this before it
+    /// updates a job row, so a queue lifecycle that cannot represent the
+    /// job-owned states (`awaitingInput`, `needsReview`, `cancelling`)
+    /// cannot overwrite them with a downgrade the contract forbids.
+    public func canTransition(to target: JobState) -> Bool {
+        Self.legalTransitions[self]?.contains(target) ?? false
+    }
+
+    /// Terminal states never reopen (contract § Transitions).
+    public var isTerminal: Bool {
+        self == .succeeded || self == .failed || self == .cancelled
+    }
+}
+
+/// One appended row of the per-job change log (the `job_changes` table,
+/// single-application-api Phase 2): every job state write appends one row in
+/// the SAME store transaction as the state update, so the log cannot
+/// disagree with the job. `detail` is present only on a publication commit
+/// row, where it carries the committed targets as JSON (see
+/// ``JobPublicationDetail``).
+public struct JobChangeRecord: Hashable, Codable, Sendable {
+    public let jobID: JobID
+    public let sequence: Int
+    public let state: JobState
+    /// Epoch milliseconds of the transition.
+    public let changedAt: Int64
+    public let detail: String?
+
+    public init(
+        jobID: JobID, sequence: Int, state: JobState, changedAt: Int64, detail: String?
+    ) {
+        self.jobID = jobID
+        self.sequence = sequence
+        self.state = state
+        self.changedAt = changedAt
+        self.detail = detail
+    }
+}
+
+/// One committed target of a publication, as recorded in a change row's
+/// `detail` JSON and served by `ListJobChanges`. A `KeepCurrent`-resolved
+/// target commits no version and is never recorded. `versionID` is nil when
+/// this build cannot resolve the new head version id (absence is the
+/// documented "not resolvable yet" signal, never a synthesized id).
+public enum JobPublicationTarget: Hashable, Codable, Sendable {
+    /// A page's committed version.
+    case page(pageID: PageID, versionID: PageID?)
+    /// The wiki index version the publication committed (a numbered
+    /// `WikiIndexVersion`, read through ReadContent).
+    case index(version: Int64)
+}
+
+/// The decoded `detail` JSON of a publication-commit change row.
+public struct JobPublicationDetail: Hashable, Codable, Sendable {
+    public let changes: [JobPublicationTarget]
+
+    public init(changes: [JobPublicationTarget]) {
+        self.changes = changes
+    }
+}
+
+/// A notification of one committed job state write, delivered to an optional
+/// observer AFTER the store transaction commits. The daemon's job event hub
+/// consumes it to feed `WatchJobs` streams; the ledger itself never blocks
+/// on a consumer.
+public struct JobChangeNotification: Sendable {
+    public let jobID: JobID
+    public let wikiID: WikiID
+    public let state: JobState
+    /// Epoch milliseconds — the same stamp the wire `Job.revision` derives
+    /// from, so a watch hint's revision matches the record it names.
+    public let changedAt: Int64
+
+    public init(jobID: JobID, wikiID: WikiID, state: JobState, changedAt: Int64) {
+        self.jobID = jobID
+        self.wikiID = wikiID
+        self.state = state
+        self.changedAt = changedAt
+    }
+}
+
+/// One recorded merge conflict of one job (the `job_conflicts` table). The
+/// conflict texts are copied into the row at recording time — the ledger
+/// stays self-contained while the job is retained, even after the ingestion
+/// workspace behind it is cleaned up — and the review token is recomputed
+/// from them at every read and resolution, per the contract's recompute rule.
+public struct JobConflictRecord: Hashable, Codable, Sendable {
+    public enum Status: String, Codable, Sendable {
+        /// Blocking publication; the job is `AWAITING_INPUT` for it.
+        case unresolved
+        /// A resolution committed for this instance.
+        case resolved
+        /// A newer conflict instance for the same target replaced it; the
+        /// instance stays readable but no longer blocks.
+        case superseded
+    }
+
+    public let jobID: JobID
+    /// The page id, or the empty string for the wiki-index target.
+    public let targetPageID: PageID?
+    /// Per-target conflict generation: starts at 1, increases each time the
+    /// target re-enters conflict after a republish. The token covers it, so
+    /// a recurring conflict with identical text still gets a new token.
+    public let generation: Int
+    public let title: String?
+    public let baseText: String?
+    public let currentText: String?
+    public let proposedText: String
+    /// The opaque review token: SHA-256 over the canonical identity of the
+    /// conflict (job, target, generation, and the three texts).
+    public let revision: String
+    public let status: Status
+    /// The ingestion workspace whose publication raised this conflict — the
+    /// resolve path applies its decision there.
+    public let workspaceID: WorkspaceID?
+    /// Epoch milliseconds of the last status change.
+    public let updatedAt: Int64
+
+    /// The wiki-index target's canonical form (the `target_page_id` NULL).
+    public static let indexTargetPageID: PageID? = nil
+}
+
+/// The review token of one conflict instance (contract § Reading a
+/// conflict): SHA-256 over the canonical identity covering everything the
+/// user reviewed — job, target, the per-target conflict generation, and the
+/// base/current/proposed texts. Recomputing it from the stored fields is the
+/// resolve-time and read-time check; a mismatch is `REASON_CONFLICT_CHANGED`.
+public enum JobConflictToken {
+    /// The canonical token for the given conflict identity.
+    public static func compute(
+        jobID: JobID, targetPageID: PageID?, generation: Int,
+        base: String?, current: String?, proposed: String
+    ) -> String {
+        let identity: [String?] = [
+            jobID.rawValue,
+            targetPageID?.rawValue,
+            String(generation),
+            base,
+            current,
+            proposed,
+        ]
+        let data: Data
+        do {
+            data = try JSONEncoder().encode(identity)
+        } catch {
+            // JSONEncoder over [String?] cannot fail in practice; a failure
+            // would make every token collide with this fixed value, which is
+            // detectable rather than silent.
+            DebugLog.store("job conflict token encoding failed: \(error)")
+            return "job-conflict-token-encoding-failed"
+        }
+        return portableSHA256(data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Recompute the token of a recorded conflict from its stored fields —
+    /// the resolve-time check the contract requires before a decision
+    /// commits.
+    public static func recompute(for record: JobConflictRecord) -> String {
+        compute(
+            jobID: record.jobID, targetPageID: record.targetPageID,
+            generation: record.generation, base: record.baseText,
+            current: record.currentText, proposed: record.proposedText)
+    }
+}
+
 /// The submission intent a job was accepted under — the `SubmitJobRequest`
 /// intent arm names of `wiki.api.v1`. Both queue kinds are import work: an
 /// extraction item converts a source, an ingestion item publishes the
@@ -117,6 +298,10 @@ public struct JobRecord: Hashable, Codable, Sendable {
     public let wikiID: WikiID
     public var state: JobState
     public let intent: JobIntent?
+    /// The failed job this retry was created from (contract § Retry: a
+    /// retry is a NEW job whose `retry_of.original_job_id` names it). nil
+    /// for a direct submission.
+    public let retryOf: JobID?
     /// Epoch milliseconds of acceptance.
     public let createdAt: Int64
     /// Epoch milliseconds of the last state mirror.
@@ -127,6 +312,7 @@ public struct JobRecord: Hashable, Codable, Sendable {
         wikiID: WikiID,
         state: JobState,
         intent: JobIntent?,
+        retryOf: JobID? = nil,
         createdAt: Int64,
         updatedAt: Int64
     ) {
@@ -134,6 +320,7 @@ public struct JobRecord: Hashable, Codable, Sendable {
         self.wikiID = wikiID
         self.state = state
         self.intent = intent
+        self.retryOf = retryOf
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -149,6 +336,12 @@ public struct SubmissionReceipt: Hashable, Codable, Sendable {
     public let wikiID: WikiID
     public let submissionID: SubmissionID
     public let jobID: JobID
+    /// Digest of the recorded command at acceptance (contract § Submissions:
+    /// the command kind, the intent, the input identity, the options). A
+    /// replay under the same key with a DIFFERENT digest fails
+    /// `REASON_SUBMISSION_CONFLICT`; nil is a legacy Phase 1 receipt, whose
+    /// replay still returns its job.
+    public let commandDigest: String?
     /// Epoch milliseconds of acceptance.
     public let createdAt: Int64
 
@@ -157,12 +350,14 @@ public struct SubmissionReceipt: Hashable, Codable, Sendable {
         wikiID: WikiID,
         submissionID: SubmissionID,
         jobID: JobID,
+        commandDigest: String? = nil,
         createdAt: Int64
     ) {
         self.callerID = callerID
         self.wikiID = wikiID
         self.submissionID = submissionID
         self.jobID = jobID
+        self.commandDigest = commandDigest
         self.createdAt = createdAt
     }
 }

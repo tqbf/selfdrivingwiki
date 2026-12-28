@@ -87,6 +87,7 @@ struct WikiApiJobSocketTests {
         let listener: DaemonGRPCListener
         let store: DaemonSessionStore
         let queueStore: QueueStore
+        let jobEventHub: WikiApiJobEventHub
         let sources: SourceBox
         let caller: CallerBox
 
@@ -107,7 +108,8 @@ struct WikiApiJobSocketTests {
                     // job row and links queue_items.job_id in one call.
                     try queueStore.enqueue(QueueItemRequest(
                         queue: request.queue, wikiID: request.wikiID,
-                        payload: request.payload, dedupeKey: dedupeKey)).id
+                        payload: request.payload, dedupeKey: dedupeKey,
+                        retryOfJobID: request.retryOfJobID)).id
                 },
                 cancel: { _, itemID in
                     try queueStore.markCancelled(id: itemID)
@@ -121,7 +123,21 @@ struct WikiApiJobSocketTests {
                     let id = sources.create()
                     sources.setBytes(command.bytes, for: id)
                     return id
-                })
+                },
+                resolveWorkspaceConflict: { _, _, _, _, _ in
+                    // The fixture's resolve: the decision commits in the
+                    // ledger; no real workspace stands behind this harness.
+                },
+                retryMerge: { _, _, _ in
+                    // The fixture's republish: no pages merge; the job still
+                    // leaves AWAITING_INPUT and settles SUCCEEDED.
+                    []
+                },
+                mainIndexVersion: { _ in 7 })
+
+            // The watch hub: the same in-memory log the production mount
+            // serves, fed by the store's post-commit job-change observer.
+            let jobEventHub = WikiApiJobEventHub()
 
             let provider = AppDaemonServiceProvider(
                 store: store, hub: hub,
@@ -143,7 +159,7 @@ struct WikiApiJobSocketTests {
                 uploads: .sessions(uploadSessions),
                 jobs: WikiApiJobOperations.jobs(
                     queueStore: queueStore, uploadSessions: uploadSessions,
-                    engine: engine))
+                    engine: engine, eventHub: jobEventHub))
             let listener = try DaemonGRPCListener(
                 containerDirectory: base,
                 provider: provider,
@@ -153,7 +169,19 @@ struct WikiApiJobSocketTests {
             try await listener.waitUntilServing(timeout: .seconds(10))
             return Harness(
                 container: base, listener: listener, store: store,
-                queueStore: queueStore, sources: sources, caller: callerBox)
+                queueStore: queueStore, jobEventHub: jobEventHub,
+                sources: sources, caller: callerBox)
+        }
+
+        /// Bounded wait until `count` watch streams have registered on the
+        /// hub — so a test's state writes cannot race its subscriptions
+        /// (registration happens server-side, after the client call lands).
+        func awaitRegistrations(count: Int, wikiID: String) async throws {
+            for _ in 0 ..< 200 {
+                if jobEventHub.streamCount(wikiID: wikiID) >= count { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("\(count) watch streams did not register in time")
         }
 
         func validBearer(connectionID: String) throws -> String {
@@ -298,6 +326,103 @@ struct WikiApiJobSocketTests {
                     },
                     metadata: Self.authorization(bearer)),
                 options: Self.callOptions())
+        }
+
+        func listJobChanges(
+            _ jobID: String, pageSize: UInt32 = 0, cursor: String? = nil, bearer: String
+        ) async throws -> WikiAPIListJobChangesReply {
+            try await stub.listJobChanges(
+                request: ClientRequest(
+                    message: WikiAPIListJobChangesRequest.with {
+                        $0.wikiID = .with { $0.value = WikiApiJobSocketTests.fixtureWikiID }
+                        $0.jobID = .with { $0.value = jobID }
+                        $0.pageSize = pageSize
+                        if let cursor { $0.pageCursor = cursor }
+                    },
+                    metadata: Self.authorization(bearer)),
+                options: Self.callOptions())
+        }
+
+        func listJobConflicts(
+            _ jobID: String, bearer: String
+        ) async throws -> WikiAPIListJobConflictsReply {
+            try await stub.listJobConflicts(
+                request: ClientRequest(
+                    message: WikiAPIListJobConflictsRequest.with {
+                        $0.wikiID = .with { $0.value = WikiApiJobSocketTests.fixtureWikiID }
+                        $0.jobID = .with { $0.value = jobID }
+                    },
+                    metadata: Self.authorization(bearer)),
+                options: Self.callOptions())
+        }
+
+        func resolveJobConflict(
+            jobID: String, pageID: String, revision: Data, keepCurrent: Bool, bearer: String
+        ) async throws -> WikiAPIResolveJobConflictReply {
+            try await stub.resolveJobConflict(
+                request: ClientRequest(
+                    message: WikiAPIResolveJobConflictRequest.with {
+                        $0.wikiID = .with { $0.value = WikiApiJobSocketTests.fixtureWikiID }
+                        $0.jobID = .with { $0.value = jobID }
+                        $0.target = .with { $0.page = .with { $0.value = pageID } }
+                        $0.revision = revision
+                        if keepCurrent {
+                            $0.keepCurrent = .init()
+                        } else {
+                            $0.acceptProposed = .init()
+                        }
+                    },
+                    metadata: Self.authorization(bearer)),
+                options: Self.callOptions())
+        }
+
+        func readConflictText(
+            jobID: String, pageID: String, revision: Data, bearer: String
+        ) async throws -> WikiAPIReadContentReply {
+            try await stub.readContent(
+                request: ClientRequest(
+                    message: WikiAPIReadContentRequest.with {
+                        $0.wikiID = .with { $0.value = WikiApiJobSocketTests.fixtureWikiID }
+                        $0.reference = .with {
+                            $0.conflictText = .with {
+                                $0.jobID = .with { $0.value = jobID }
+                                $0.target = .with { $0.page = .with { $0.value = pageID } }
+                                $0.role = .proposed
+                                $0.revision = revision
+                            }
+                        }
+                        $0.offset = 0
+                        $0.limit = 1024 * 1024
+                    },
+                    metadata: Self.authorization(bearer)),
+                options: Self.callOptions())
+        }
+
+        /// Collect `count` JobEvents from a watch stream. The stream stays
+        /// open until `count` events arrive or it fails; run the state
+        /// changes on another task while this is awaiting (bounded by the
+        /// suite's `.timeLimit`, never a pool block). The events are built
+        /// INSIDE the stream closure, so nothing mutable crosses the
+        /// `@Sendable` boundary.
+        func watchEvents(
+            resumeCursor: WikiAPIJobEventCursor?, count: Int, bearer: String
+        ) async throws -> [WikiAPIJobEvent] {
+            try await stub.watchJobs(
+                request: ClientRequest(
+                    message: WikiAPIWatchJobsRequest.with {
+                        $0.wikiID = .with { $0.value = WikiApiJobSocketTests.fixtureWikiID }
+                        if let resumeCursor { $0.resumeCursor = resumeCursor }
+                    },
+                    metadata: Self.authorization(bearer)),
+                options: Self.callOptions()
+            ) { response in
+                var collected: [WikiAPIJobEvent] = []
+                for try await event in response.messages {
+                    collected.append(event)
+                    if collected.count >= count { break }
+                }
+                return collected
+            }
         }
 
         func cancelJob(_ jobID: String, bearer: String) async throws -> WikiAPICancelJobReply {
@@ -506,6 +631,7 @@ struct WikiApiJobSocketTests {
             submissionID: SubmissionID(rawValue: submissionID)))
         #expect(receipt.jobID == JobID(rawValue: first.job.jobID.value))
         let dedupeKey = try WikiApiJobOperations.submissionDedupeKey(
+            kind: "submission",
             caller: .init(login: WikiApiJobSocketTests.fixtureCaller, connectionID: "job-dupe"),
             wikiID: WikiApiJobSocketTests.fixtureWikiID, submissionID: submissionID)
         #expect(try harness.queueStore.item(forDedupeKey: dedupeKey) != nil)
@@ -627,8 +753,8 @@ struct WikiApiJobSocketTests {
         #expect(again.job.state == .cancelled)
     }
 
-    @Test("RetryJob returns a FAILED job to QUEUED; queued and cancelled refuse retry")
-    func retryTransitionsAndRefuses() async throws {
+    @Test("RetryJob creates a NEW retry_of job from FAILED; other states refuse")
+    func retryCreatesNewJobAndRefusesOtherStates() async throws {
         let harness = try await Harness.make()
         defer { Task { await harness.stop() } }
         let client = try JobClient(socketPath: harness.listener.socketPath)
@@ -658,8 +784,8 @@ struct WikiApiJobSocketTests {
         }
 
         // A FAILED job is retriable: the engine runs then fails the item
-        // (the mirror writes FAILED); retry returns the job to QUEUED and
-        // is idempotent under its own submission id.
+        // (the mirror writes FAILED). The retry creates a NEW job whose
+        // retry_of names the failed one; the failed job stays FAILED.
         let item = try #require(try harness.queueStore.item(forJobID: JobID(rawValue: jobID)))
         try harness.queueStore.markRunning(
             id: item.id, providerID: ProviderID(rawValue: "fixture-engine"))
@@ -670,33 +796,29 @@ struct WikiApiJobSocketTests {
 
         let retried = try await client.retryJob(
             jobID, submissionID: "01JSUBMISSION00000000000010", bearer: bearer)
+        #expect(retried.job.jobID.value != jobID)
         #expect(retried.job.state == .queued)
         #expect(retried.job.permittedActions == [.cancel])
-        #expect(!retried.job.hasFinishedAt)
+        #expect(retried.job.retryOf.originalJobID.value == jobID)
+        let original = try await client.getJob(jobID, bearer: bearer)
+        #expect(original.job.state == .failed)
+        let originalItem = try #require(
+            try harness.queueStore.item(forJobID: JobID(rawValue: jobID)))
+        #expect(originalItem.state == .failed)
+        let retryJob = try #require(
+            try harness.queueStore.job(for: JobID(rawValue: retried.job.jobID.value)))
+        #expect(retryJob.retryOf == JobID(rawValue: jobID))
 
+        // A replay under the SAME retry submission id returns the SAME new
+        // job (the retry's own idempotency key), still without touching the
+        // failed original.
         let replay = try await client.retryJob(
             jobID, submissionID: "01JSUBMISSION00000000000010", bearer: bearer)
-        #expect(replay.job.jobID.value == jobID)
+        #expect(replay.job.jobID.value == retried.job.jobID.value)
         #expect(replay.job.state == .queued)
-
-        // Cancel, then retry: CANCELLED has no permitted actions, so the
-        // same typed failure refuses it (the contract permits a retry only
-        // from FAILED) — permitted_actions and the retry gate agree.
-        _ = try await client.cancelJob(jobID, bearer: bearer)
-        do {
-            _ = try await client.retryJob(
-                jobID, submissionID: "01JSUBMISSION00000000000011", bearer: bearer)
-            Issue.record("retrying a cancelled job must fail")
-        } catch {
-            let detail = try Self.requireDetail(
-                error, code: .failedPrecondition, reason: .actionNotPermitted)
-            guard case .notPermitted(let context) = detail.context else {
-                Issue.record("the detail must carry not_permitted, got \(detail.context)")
-                return
-            }
-            #expect(context.state == .cancelled)
-            #expect(context.permitted.isEmpty)
-        }
+        let jobs = try harness.queueStore.jobs(
+            wikiID: WikiID(rawValue: WikiApiJobSocketTests.fixtureWikiID))
+        #expect(jobs.count == 2)
     }
 
     // MARK: - Caller isolation
@@ -863,6 +985,476 @@ struct WikiApiJobSocketTests {
         } catch {
             _ = try Self.requireDetail(error, code: .notFound, reason: .jobNotFound)
         }
+    }
+
+    // MARK: - WatchJobs (gap-free hints)
+
+    @Test("WatchJobs delivers ordered live hints and a resume cursor replays")
+    func watchDeliversOrderedEventsAndResumes() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-watch")
+
+        // One job exists BEFORE the subscribe; an absent cursor starts at
+        // the end of the log, so the subscribe then sees only LIVE writes.
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000020",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = JobID(rawValue: submitted.job.jobID.value)
+        let item = try #require(try harness.queueStore.item(forJobID: jobID))
+
+        let collector = Task {
+            try await client.watchEvents(resumeCursor: nil, count: 2, bearer: bearer)
+        }
+        // The state writes must not race the server-side registration.
+        try await harness.awaitRegistrations(count: 1, wikiID: WikiApiJobSocketTests.fixtureWikiID)
+
+        // Two committed transitions → two ordered hints (RUNNING then
+        // FAILED; the revision rides the write's millisecond stamp).
+        try harness.queueStore.markRunning(
+            id: item.id, providerID: ProviderID(rawValue: "fixture-engine"))
+        try harness.queueStore.markFailed(id: item.id, error: "engine failure")
+
+        let events = try await collector.value
+        #expect(events.count == 2)
+        #expect(events[0].cursor.sequence < events[1].cursor.sequence)
+        #expect(events[0].jobID.value == jobID.rawValue)
+        #expect(events[1].jobID.value == jobID.rawValue)
+        #expect(events[0].revision <= events[1].revision)
+
+        // Resume from the FIRST event's cursor: the replay delivers the
+        // events after it, once, in order (no live event needed).
+        let replayed = try await client.watchEvents(
+            resumeCursor: events[0].cursor, count: 1, bearer: bearer)
+        #expect(replayed.first?.cursor.sequence == events[1].cursor.sequence)
+    }
+
+    @Test("A stale watch cursor beyond retention fails REASON_RESYNC_REQUIRED")
+    func staleWatchCursorFailsResync() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-watch-stale")
+
+        // Nothing was ever appended on this wiki, so ANY sequence is beyond
+        // retention; an unknown EPOCH fails the same typed check first.
+        do {
+            _ = try await client.watchEvents(
+                resumeCursor: .with { $0.epoch = 1; $0.sequence = 99 },
+                count: 1, bearer: bearer)
+            Issue.record("a stale cursor must fail")
+        } catch {
+            _ = try Self.requireDetail(
+                error, code: .failedPrecondition, reason: .resyncRequired)
+        }
+    }
+
+    @Test("Two callers' watch streams both receive the same event")
+    func watchStreamsDoNotCrossCallers() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let firstBearer = try harness.validBearer(connectionID: "watch-caller-a")
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000021",
+            data: Self.inlineBytes, bearer: firstBearer)
+        let jobID = JobID(rawValue: submitted.job.jobID.value)
+        let item = try #require(try harness.queueStore.item(forJobID: jobID))
+
+        // Caller A subscribes, then caller B subscribes. The registrations
+        // are keyed by unique per-stream ids scoped to each caller — never
+        // by the session credential — so B's stream must not replace A's.
+        let collectorA = Task {
+            try await client.watchEvents(resumeCursor: nil, count: 1, bearer: firstBearer)
+        }
+        harness.caller.switchTo(WikiApiJobSocketTests.secondCaller)
+        let secondBearer = try harness.validBearer(connectionID: "watch-caller-b")
+        let collectorB = Task {
+            try await client.watchEvents(resumeCursor: nil, count: 1, bearer: secondBearer)
+        }
+        try await harness.awaitRegistrations(count: 2, wikiID: WikiApiJobSocketTests.fixtureWikiID)
+
+        try harness.queueStore.markRunning(
+            id: item.id, providerID: ProviderID(rawValue: "fixture-engine"))
+
+        let eventsA = try await collectorA.value
+        let eventsB = try await collectorB.value
+        #expect(eventsA.first?.jobID.value == jobID.rawValue)
+        #expect(eventsB.first?.jobID.value == jobID.rawValue)
+        #expect(eventsA.first?.cursor.sequence == eventsB.first?.cursor.sequence)
+    }
+
+    // MARK: - Submission replay digest
+
+    @Test("A replay with the same key but a different command fails REASON_SUBMISSION_CONFLICT")
+    func changedCommandReplayFailsSubmissionConflict() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-replay")
+        let submissionID = "01JSUBMISSION00000000000022"
+
+        let first = try await client.submitInline(
+            submissionID: submissionID, data: Self.inlineBytes, bearer: bearer)
+        // An IDENTICAL replay returns the original job.
+        let identical = try await client.submitInline(
+            submissionID: submissionID, data: Self.inlineBytes, bearer: bearer)
+        #expect(identical.job.jobID.value == first.job.jobID.value)
+
+        // A DIFFERENT command under the same key (different input bytes →
+        // different input identity) fails typed, naming the existing job.
+        do {
+            _ = try await client.submitInline(
+                submissionID: submissionID,
+                data: Data("Different content, same submission id.".utf8),
+                bearer: bearer)
+            Issue.record("a changed-command replay must fail")
+        } catch {
+            let detail = try Self.requireDetail(
+                error, code: .failedPrecondition, reason: .submissionConflict)
+            guard case .submissionConflict(let context) = detail.context else {
+                Issue.record("the detail must carry submission_conflict")
+                return
+            }
+            #expect(context.existingJobID.value == first.job.jobID.value)
+        }
+        let jobs = try harness.queueStore.jobs(
+            wikiID: WikiID(rawValue: WikiApiJobSocketTests.fixtureWikiID))
+        #expect(jobs.count == 1)
+    }
+
+    // MARK: - Conflicts: AWAITING_INPUT, list, resolve
+
+    /// Drive a submitted job into the conflict state the ingestion hook
+    /// produces: conflicts recorded on the ledger, the job AWAITING_INPUT,
+    /// the queue item failed (the mirror must NOT downgrade the job).
+    private static func driveToAwaitingInput(
+        _ harness: Harness, jobID: String, pageID: PageID
+    ) throws -> JobConflictRecord {
+        let typedJobID = JobID(rawValue: jobID)
+        let item = try #require(try harness.queueStore.item(forJobID: typedJobID))
+        try harness.queueStore.markRunning(
+            id: item.id, providerID: ProviderID(rawValue: "fixture-engine"))
+        let conflict = try harness.queueStore.recordJobConflicts(
+            jobID: typedJobID, workspaceID: WorkspaceID(rawValue: "01HWORKSPACE0000000000"),
+            conflicts: [.init(
+                targetPageID: pageID, title: "Fixture Page",
+                baseText: "base text", currentText: "current text",
+                proposedText: "proposed text")])
+        _ = try harness.queueStore.setJobState(typedJobID, to: .awaitingInput)
+        // The queue item keeps today's failure state (the queue UI's
+        // behavior is unchanged); the mirror cannot downgrade the job.
+        try harness.queueStore.markFailed(id: item.id, error: "conflicts")
+        return try #require(conflict.first)
+    }
+
+    @Test("An AWAITING_INPUT job lists conflicts; the wrong token fails; the right token resolves")
+    func conflictsListAndResolve() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-conflicts")
+
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000030",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = submitted.job.jobID.value
+        let pageID = PageID(rawValue: ULID.generate())
+        let conflict = try Self.driveToAwaitingInput(
+            harness, jobID: jobID, pageID: pageID)
+
+        // The job is AWAITING_INPUT despite the failed ITEM (the transition
+        // table guard), with RESOLVE_CONFLICT + CANCEL permitted.
+        let job = try await client.getJob(jobID, bearer: bearer)
+        #expect(job.job.state == .awaitingInput)
+        #expect(job.job.permittedActions == [.resolveConflict, .cancel])
+        let item = try #require(
+            try harness.queueStore.item(forJobID: JobID(rawValue: jobID)))
+        #expect(item.state == .failed)
+
+        // ListJobConflicts carries the target, the token, and the sizes.
+        let listed = try await client.listJobConflicts(jobID, bearer: bearer)
+        #expect(listed.conflicts.count == 1)
+        let listedConflict = listed.conflicts[0]
+        #expect(listedConflict.target.page.value == pageID.rawValue)
+        #expect(listedConflict.proposedBytes == UInt64(Data("proposed text".utf8).count))
+        #expect(listedConflict.hasCurrent)
+        let revision = listedConflict.revision
+        // The wire token is the ledger token's hex decoded to bytes; the
+        // resolve path re-hexes the echo, so the round trip agrees.
+        #expect(WikiApiJobOperations.hexStringDigest(revision) == conflict.revision)
+
+        // Reading the proposed text through ReadContent with the token works.
+        let text = try await client.readConflictText(
+            jobID: jobID, pageID: pageID.rawValue, revision: revision, bearer: bearer)
+        #expect(String(decoding: text.data, as: UTF8.self) == "proposed text")
+
+        // The WRONG token fails REASON_CONFLICT_CHANGED and changes nothing.
+        do {
+            _ = try await client.resolveJobConflict(
+                jobID: jobID, pageID: pageID.rawValue, revision: Data("stale".utf8),
+                keepCurrent: true, bearer: bearer)
+            Issue.record("a stale token must fail")
+        } catch {
+            _ = try Self.requireDetail(
+                error, code: .failedPrecondition, reason: .conflictChanged)
+        }
+        let unchanged = try await client.getJob(jobID, bearer: bearer)
+        #expect(unchanged.job.state == .awaitingInput)
+
+        // The RIGHT token resolves: the job leaves AWAITING_INPUT, the
+        // receipt is durable, and an identical replay returns the current
+        // job (SUCCEEDED) without an error.
+        let resolved = try await client.resolveJobConflict(
+            jobID: jobID, pageID: pageID.rawValue, revision: revision,
+            keepCurrent: true, bearer: bearer)
+        #expect(resolved.job.state == .succeeded)
+        #expect(resolved.job.permittedActions.isEmpty)
+        let receipts = try harness.queueStore.resolutionReceipts(
+            jobID: JobID(rawValue: jobID))
+        #expect(receipts.count == 1)
+        let replay = try await client.resolveJobConflict(
+            jobID: jobID, pageID: pageID.rawValue, revision: revision,
+            keepCurrent: true, bearer: bearer)
+        #expect(replay.job.state == .succeeded)
+
+        // The same revision with a DIFFERENT choice is REASON_INVALID_REQUEST.
+        do {
+            _ = try await client.resolveJobConflict(
+                jobID: jobID, pageID: pageID.rawValue, revision: revision,
+                keepCurrent: false, bearer: bearer)
+            Issue.record("a different choice under the same revision must fail")
+        } catch {
+            _ = try Self.requireDetail(error, code: .invalidArgument, reason: .invalidRequest)
+        }
+    }
+
+    @Test("ResolveJobConflict outside AWAITING_INPUT is REASON_ACTION_NOT_PERMITTED")
+    func resolveOutsideAwaitingInputRefused() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-resolve-state")
+
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000031",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = submitted.job.jobID.value
+
+        do {
+            _ = try await client.resolveJobConflict(
+                jobID: jobID, pageID: ULID.generate(), revision: Data("any".utf8),
+                keepCurrent: true, bearer: bearer)
+            Issue.record("resolving a queued job must fail")
+        } catch {
+            let detail = try Self.requireDetail(
+                error, code: .failedPrecondition, reason: .actionNotPermitted)
+            guard case .notPermitted(let context) = detail.context else {
+                Issue.record("the detail must carry not_permitted")
+                return
+            }
+            #expect(context.state == .queued)
+        }
+    }
+
+    // MARK: - ListJobChanges
+
+    @Test("ListJobChanges serves the recorded publication commits")
+    func listJobChangesServesPublication() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-changes")
+
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000032",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = JobID(rawValue: submitted.job.jobID.value)
+        let pageA = PageID(rawValue: ULID.generate())
+        let pageB = PageID(rawValue: ULID.generate())
+
+        // A job with NO publication row: an empty list, no cursor.
+        let empty = try await client.listJobChanges(jobID.rawValue, bearer: bearer)
+        #expect(empty.changes.isEmpty)
+        #expect(!empty.hasNextPageCursor)
+
+        // Record a publication: pages by PageId ascending, then the index.
+        try harness.queueStore.recordJobPublication(
+            jobID: jobID, changes: [
+                .index(version: 7),
+                .page(pageID: pageB, versionID: nil),
+                .page(pageID: pageA, versionID: nil),
+            ])
+        let page = try await client.listJobChanges(jobID.rawValue, bearer: bearer)
+        #expect(page.changes.count == 3)
+        for (row, expected) in [(0, pageA), (1, pageB)] {
+            guard case .page(let committed) = page.changes[row].target else {
+                Issue.record("row \(row) must name a page target")
+                continue
+            }
+            #expect(committed.value == expected.rawValue)
+        }
+        #expect(page.changes[2].indexContent.wikiIndexVersion.version == 7)
+
+        // Paging: one publication ROW per page (a row is one publication's
+        // whole committed set), then the final short page.
+        try harness.queueStore.recordJobPublication(
+            jobID: jobID, changes: [.page(pageID: pageB, versionID: nil)])
+        let firstPage = try await client.listJobChanges(
+            jobID.rawValue, pageSize: 1, bearer: bearer)
+        #expect(firstPage.changes.count == 3)
+        #expect(firstPage.hasNextPageCursor)
+        let secondPage = try await client.listJobChanges(
+            jobID.rawValue, pageSize: 1, cursor: firstPage.nextPageCursor, bearer: bearer)
+        #expect(secondPage.changes.count == 1)
+        #expect(!secondPage.hasNextPageCursor)
+
+        // A garbage cursor fails REASON_INVALID_REQUEST (same rule as
+        // ListJobs).
+        do {
+            _ = try await client.listJobChanges(
+                jobID.rawValue, cursor: "garbage", bearer: bearer)
+            Issue.record("a garbage changes cursor must fail")
+        } catch {
+            _ = try Self.requireDetail(error, code: .invalidArgument, reason: .invalidRequest)
+        }
+    }
+
+    // MARK: - Review fixes: post-open window, concurrent resolve, retry intent
+
+    @Test("An event published inside the provider's post-open window reaches a no-cursor subscriber")
+    func eventInPostOpenWindowIsDelivered() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-watch-window")
+
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000023",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = JobID(rawValue: submitted.job.jobID.value)
+
+        // Publish INSIDE the provider's post-open window: the hook fires
+        // after the stream registered but before the reader seeded its
+        // cursor — the exact interleaving a second position read would drop
+        // (the gap-free violation the review called out).
+        harness.jobEventHub.setPostRegistrationHook { [hub = harness.jobEventHub] in
+            hub.append(
+                wikiID: WikiApiJobSocketTests.fixtureWikiID,
+                jobID: jobID.rawValue, revision: 42)
+        }
+        defer { harness.jobEventHub.setPostRegistrationHook(nil) }
+
+        let events = try await client.watchEvents(
+            resumeCursor: nil, count: 1, bearer: bearer)
+        #expect(events.first?.jobID.value == jobID.rawValue)
+        #expect(events.first?.revision == 42)
+    }
+
+    @Test("Two concurrent resolutions of one conflict: one commits, one is refused")
+    func concurrentResolutionsSerializeThroughDecisionGate() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-resolve-race")
+
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000033",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = submitted.job.jobID.value
+        let pageID = PageID(rawValue: ULID.generate())
+        let conflict = try Self.driveToAwaitingInput(
+            harness, jobID: jobID, pageID: pageID)
+        // The wire token: the ledger token's hex decoded to bytes, exactly
+        // what ListJobConflicts serves.
+        let revision = WikiApiServiceProvider.revisionBytes(conflict.revision)
+
+        // Two DIFFERENT arms under the SAME revision, racing: the decision
+        // gate serializes them, so exactly one commits; the loser finds the
+        // winner's receipt with a different choice digest and is refused
+        // (REASON_INVALID_REQUEST) without committing anything.
+        let outcomes = await withTaskGroup(of: String.self) { group -> [String] in
+            group.addTask {
+                do {
+                    _ = try await client.resolveJobConflict(
+                        jobID: jobID, pageID: pageID.rawValue, revision: revision,
+                        keepCurrent: true, bearer: bearer)
+                    return "committed"
+                } catch {
+                    return "refused(\(error))"
+                }
+            }
+            group.addTask {
+                do {
+                    _ = try await client.resolveJobConflict(
+                        jobID: jobID, pageID: pageID.rawValue, revision: revision,
+                        keepCurrent: false, bearer: bearer)
+                    return "committed"
+                } catch {
+                    return "refused(\(error))"
+                }
+            }
+            var collected: [String] = []
+            for await outcome in group { collected.append(outcome) }
+            return collected
+        }
+        #expect(outcomes.filter { $0 == "committed" }.count == 1,
+                "outcomes: \(outcomes)")
+        #expect(outcomes.filter { $0.hasPrefix("refused") }.count == 1,
+                "outcomes: \(outcomes)")
+
+        // Exactly ONE receipt, the conflict resolved once, and the job
+        // settled past AWAITING_INPUT.
+        let receipts = try harness.queueStore.resolutionReceipts(
+            jobID: JobID(rawValue: jobID))
+        #expect(receipts.count == 1)
+        #expect(try harness.queueStore.unresolvedJobConflict(
+            jobID: JobID(rawValue: jobID), targetPageID: pageID) == nil)
+        let job = try await client.getJob(jobID, bearer: bearer)
+        #expect(job.job.state == .succeeded)
+    }
+
+    @Test("RetryJob preserves a convert intent and replays idempotently")
+    func retryConvertIntentJob() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-retry-convert")
+
+        // submitInline is a CONVERT submission; drive it to FAILED and
+        // retry. The retry receipt's digest derives from the ORIGINAL
+        // job's recorded intent (convert), not a hardcoded ingest.
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000034",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = submitted.job.jobID.value
+        #expect(submitted.job.state == .queued)
+        let item = try #require(try harness.queueStore.item(forJobID: JobID(rawValue: jobID)))
+        try harness.queueStore.markRunning(
+            id: item.id, providerID: ProviderID(rawValue: "fixture-engine"))
+        try harness.queueStore.markFailed(id: item.id, error: "engine failure")
+
+        let retried = try await client.retryJob(
+            jobID, submissionID: "01JSUBMISSION00000000000035", bearer: bearer)
+        #expect(retried.job.jobID.value != jobID)
+        #expect(retried.job.retryOf.originalJobID.value == jobID)
+        let retryJob = try #require(
+            try harness.queueStore.job(for: JobID(rawValue: retried.job.jobID.value)))
+        #expect(retryJob.intent == .convert)
+        let replay = try await client.retryJob(
+            jobID, submissionID: "01JSUBMISSION00000000000035", bearer: bearer)
+        #expect(replay.job.jobID.value == retried.job.jobID.value)
     }
 }
 #endif

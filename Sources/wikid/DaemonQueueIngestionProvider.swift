@@ -214,9 +214,26 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         // Validate FIRST: an unsuccessful agent end leaves the report at its
         // running phase with the job lifecycle carrying the failure — the
         // report never claims a completion that validate rejected.
-        try Self.publishIngestion(in: store, workspaceID: workspaceID) {
-            try validateLauncherResults(results)
+        let mergedPageIDs: [String]
+        do {
+            mergedPageIDs = try Self.publishIngestion(in: store, workspaceID: workspaceID) {
+                try validateLauncherResults(results)
+            }
+        } catch {
+            // A publication conflict is not a failure for the JOB: record
+            // the conflicts and move the job to AWAITING_INPUT before the
+            // queue failure lands (the item keeps today's failed state for
+            // the queue UI; the mirror cannot downgrade the job).
+            if try store.workspaceSummary(id: workspaceID)?.status == .conflicted {
+                Self.recordIngestionConflicts(
+                    store: store, queueStore: queueStore, workspaceID: workspaceID,
+                    queueItemID: queueItemID)
+            }
+            throw error
         }
+        Self.recordIngestionPublication(
+            store: store, queueStore: queueStore, queueItemID: queueItemID,
+            mergedPageIDs: mergedPageIDs)
         DarwinNotifier.postChange()
         try finishIngestion(store: store, staged: stagedSources, sourceIDs: sourceIDs, usage: results.usage, onReport: onReport)
     }
@@ -406,11 +423,12 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
 
     static func publishIngestion(
         in store: GRDBWikiStore, workspaceID: WorkspaceID, validate: () throws -> Void
-    ) throws {
+    ) throws -> [String] {
+        var mergedPageIDs: [String] = []
         do {
             try validate()
             try Task.checkCancellation()
-            _ = try store.workspaceMerge(workspaceID: workspaceID)
+            mergedPageIDs = try store.workspaceMerge(workspaceID: workspaceID)
         } catch {
             do {
                 if Task.isCancelled {
@@ -426,6 +444,61 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         // A clean no-op and a conflict both return an empty list. Keep conflicts for resolution.
         guard try store.workspaceSummary(id: workspaceID)?.status == .merged else {
             throw WikiStoreError.unexpected("Ingestion workspace \(workspaceID.rawValue) did not merge. Check for conflicts.")
+        }
+        return mergedPageIDs
+    }
+
+    /// The publication hit merge conflicts: a conflict is not (yet) a
+    /// failure for the JOB (contract § Conflict resolution). Record the
+    /// job's conflicts (texts copied in, review tokens computed) and move
+    /// the job to `AWAITING_INPUT` — the job is the record of truth (D7) —
+    /// BEFORE the run rethrows and the engine marks the item failed. The
+    /// queue item keeps today's failure state for the queue UI; the engine's
+    /// mirror cannot downgrade the job (AWAITING_INPUT → FAILED is not a
+    /// legal transition), so the ledger stays coherent. Best-effort: a
+    /// ledger failure is logged and must not mask the workspace state.
+    static func recordIngestionConflicts(
+        store: GRDBWikiStore, queueStore: QueueStore, workspaceID: WorkspaceID,
+        queueItemID: QueueItem.ID
+    ) {
+        do {
+            guard let job = try queueStore.job(forQueueItemID: queueItemID) else { return }
+            let reviews = try store.workspaceConflictReviews(workspaceID: workspaceID)
+            let inputs = reviews.map { review in
+                QueueStore.JobConflictInput(
+                    targetPageID: review.pageID, title: nil, baseText: review.base,
+                    currentText: review.main, proposedText: review.proposed)
+            }
+            guard !inputs.isEmpty else { return }
+            _ = try queueStore.recordJobConflicts(
+                jobID: job.id, workspaceID: workspaceID, conflicts: inputs)
+            _ = try queueStore.setJobState(job.id, to: .awaitingInput)
+        } catch {
+            DebugLog.ingest(
+                "Could not record ingestion conflicts on the job ledger: \(error)")
+        }
+    }
+
+    /// A clean publication: record what committed on the job's change log
+    /// (contract § Publication — the whole page set; KeepCurrent targets
+    /// never appear because they resolve before this path). Best-effort, the
+    /// same as the conflict hook.
+    static func recordIngestionPublication(
+        store: GRDBWikiStore, queueStore: QueueStore, queueItemID: QueueItem.ID,
+        mergedPageIDs: [String]
+    ) {
+        do {
+            guard let job = try queueStore.job(forQueueItemID: queueItemID),
+                  !mergedPageIDs.isEmpty else { return }
+            var targets: [JobPublicationTarget] = mergedPageIDs.sorted().map {
+                JobPublicationTarget.page(pageID: PageID(rawValue: $0), versionID: nil)
+            }
+            let index = try store.getWikiIndex()
+            targets.append(.index(version: Int64(index.version)))
+            try queueStore.recordJobPublication(jobID: job.id, changes: targets)
+        } catch {
+            DebugLog.ingest(
+                "Could not record the ingestion publication on the job ledger: \(error)")
         }
     }
 

@@ -38,7 +38,8 @@ struct JobLedgerTests {
             jobID: jobID, attempt: attempt.attempt, queueItemID: attempt.queueItemID,
             startedAt: attempt.startedAt, finishedAt: attempt.finishedAt, outcome: attempt.outcome)
         let resolution = try first.recordResolutionReceipt(
-            jobID: jobID, target: "01JLEDGERPAGE000000000000", reviewedRevision: "rev-1")
+            jobID: jobID, target: "01JLEDGERPAGE000000000000", reviewedRevision: "rev-1",
+            choiceDigest: "digest-1")
         first.close()
 
         let reopened = try QueueStore(databaseURL: url)
@@ -54,6 +55,252 @@ struct JobLedgerTests {
             try reopened.submissionReceipt(callerID: caller, wikiID: wiki, submissionID: submission)) == receipt)
         #expect(try reopened.jobAttempts(jobID: jobID) == [attempt])
         #expect(try reopened.resolutionReceipts(jobID: jobID) == [resolution])
+    }
+
+    // MARK: - Change log (Phase 2, v13)
+
+    @Test func everyJobStateWriteAppendsChangeRowInSameTransaction() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JCHANGELOGWIKI00000000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+
+        // The enqueue's creation write already opened the log at QUEUED.
+        try store.markRunning(id: item.id, providerID: ProviderID(rawValue: "p"))
+        try store.markFailed(id: item.id, error: "boom")
+
+        let changes = try store.jobChanges(jobID: jobID)
+        #expect(changes.map(\.state) == [.queued, .running, .failed])
+        #expect(changes.map(\.sequence) == [1, 2, 3])
+        #expect(changes.allSatisfy { $0.changedAt > 0 })
+        // The log agrees with the job row.
+        #expect(try store.job(for: jobID)?.state == .failed)
+    }
+
+    @Test func changeRowsSurviveStoreReopen() throws {
+        let url = tempDatabaseURL()
+        let first = try QueueStore(databaseURL: url)
+        let wiki = WikiID(rawValue: "01JCHANGELOGREOPEN000000")
+        let item = try first.enqueue(QueueItemRequest(
+            queue: .extraction, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        try first.markRunning(id: item.id, providerID: ProviderID(rawValue: "p"))
+        try first.markCompleted(id: item.id)
+        let before = try first.jobChanges(jobID: jobID)
+        first.close()
+
+        let reopened = try QueueStore(databaseURL: url)
+        defer { reopened.close() }
+        #expect(try reopened.jobChanges(jobID: jobID) == before)
+        #expect(try reopened.jobChanges(jobID: jobID).map(\.state) ==
+            [.queued, .running, .succeeded])
+    }
+
+    @Test func publicationDetailRowRecordsCommittedTargets() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JPUBROWWIKI000000000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        let pageID = PageID(rawValue: "01JPUBPAGE000000000000000")
+        try store.recordJobPublication(jobID: jobID, changes: [
+            .page(pageID: pageID, versionID: nil), .index(version: 4),
+        ])
+        let changes = try store.jobChanges(jobID: jobID)
+        let detailRow = try #require(changes.last)
+        let detail = try JSONDecoder().decode(
+            JobPublicationDetail.self, from: Data(detailRow.detail!.utf8))
+        #expect(detail.changes == [.page(pageID: pageID, versionID: nil), .index(version: 4)])
+    }
+
+    // MARK: - Transition table (Phase 2)
+
+    @Test func mirrorCannotDowngradeAwaitingInputJob() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JMIRRORGUARDWIKI00000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        try store.markRunning(id: item.id, providerID: ProviderID(rawValue: "p"))
+
+        // The conflict hook's write: RUNNING → AWAITING_INPUT.
+        _ = try store.setJobState(jobID, to: .awaitingInput)
+        // The engine's item-failure mirror must not downgrade the job.
+        try store.markFailed(id: item.id, error: "conflicts")
+        #expect(try store.job(for: jobID)?.state == .awaitingInput)
+        #expect(item.state == .queued)
+        #expect(try store.getItem(item.id)?.state == .failed)
+
+        // AWAITING_INPUT → QUEUED is legal (the requeue), and the failed
+        // item's retry also requeues the item.
+        _ = try store.setJobState(jobID, to: .queued)
+        #expect(try store.job(for: jobID)?.state == .queued)
+    }
+
+    @Test func setJobStateRejectsIllegalTransition() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JILLEGALWIKI000000000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .extraction, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        // QUEUED → SUCCEEDED skips RUNNING: illegal.
+        #expect(throws: QueueStoreError.self) {
+            try store.setJobState(jobID, to: .succeeded)
+        }
+        // Terminal states never reopen.
+        try store.markRunning(id: item.id, providerID: ProviderID(rawValue: "p"))
+        try store.markCompleted(id: item.id)
+        #expect(throws: QueueStoreError.self) {
+            try store.setJobState(jobID, to: .queued)
+        }
+    }
+
+    // MARK: - Job conflicts (Phase 2, v14)
+
+    @Test func conflictTokenRecomputeAndGenerations() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JCONFLICTWIKI00000000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        let workspace = WorkspaceID(rawValue: "01JCONFLICTWS00000000000")
+        let pageID = PageID(rawValue: "01JCONFLICTPAGE00000000000")
+
+        let first = try store.recordJobConflicts(jobID: jobID, workspaceID: workspace, conflicts: [
+            .init(targetPageID: pageID, title: nil, baseText: "b", currentText: "c",
+                  proposedText: "p")
+        ])
+        let firstConflict = try #require(first.first)
+        #expect(firstConflict.generation == 1)
+        #expect(firstConflict.status == .unresolved)
+        // Recomputing from the stored fields reproduces the token.
+        #expect(JobConflictToken.recompute(for: firstConflict) == firstConflict.revision)
+        // Any change to what the user reviewed breaks the token.
+        var altered = firstConflict
+        altered = JobConflictRecord(
+            jobID: firstConflict.jobID, targetPageID: firstConflict.targetPageID,
+            generation: firstConflict.generation, title: firstConflict.title,
+            baseText: firstConflict.baseText, currentText: firstConflict.currentText,
+            proposedText: "DIFFERENT", revision: firstConflict.revision,
+            status: firstConflict.status, workspaceID: firstConflict.workspaceID,
+            updatedAt: firstConflict.updatedAt)
+        #expect(JobConflictToken.recompute(for: altered) != firstConflict.revision)
+
+        // A recurring conflict with IDENTICAL text still gets a NEW token:
+        // the generation rides the token.
+        let second = try store.recordJobConflicts(jobID: jobID, workspaceID: workspace, conflicts: [
+            .init(targetPageID: pageID, title: nil, baseText: "b", currentText: "c",
+                  proposedText: "p")
+        ])
+        let secondConflict = try #require(second.first)
+        #expect(secondConflict.generation == 2)
+        #expect(secondConflict.revision != firstConflict.revision)
+        // The earlier unresolved instance is superseded.
+        let all = try store.jobConflicts(jobID: jobID)
+        #expect(all.count == 2)
+        #expect(all.first?.status == .superseded)
+        #expect(all.last?.status == .unresolved)
+        // Only the current instance answers the unresolved read.
+        let unresolved = try #require(
+            try store.unresolvedJobConflict(jobID: jobID, targetPageID: pageID))
+        #expect(unresolved.generation == 2)
+        // Index target: NULL page id, its own generation sequence.
+        let index = try store.recordJobConflicts(jobID: jobID, workspaceID: workspace, conflicts: [
+            .init(targetPageID: nil, title: nil, baseText: nil, currentText: "i",
+                  proposedText: "pi")
+        ])
+        #expect(try #require(index.first).generation == 1)
+    }
+
+    @Test func resolutionReceiptRecordsChoiceAndResolvesConflict() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JRESOLVEWIKI000000000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        let pageID = PageID(rawValue: "01JRESOLVEPAGE00000000000")
+        let workspace = WorkspaceID(rawValue: "01JRESOLVEWS00000000000")
+        let conflict = try #require(try store.recordJobConflicts(
+            jobID: jobID, workspaceID: workspace,
+            conflicts: [.init(targetPageID: pageID, title: nil, baseText: nil,
+                              currentText: "c", proposedText: "p")]).first)
+
+        // The decision: receipt + resolved status (one write each; the
+        // adapter serializes them behind its decision gate).
+        _ = try store.recordResolutionReceipt(
+            jobID: jobID, target: pageID.rawValue, reviewedRevision: conflict.revision,
+            choiceDigest: "choice-a")
+        _ = try store.resolveJobConflicts(jobID: jobID, targetPageID: pageID)
+
+        // The receipt is keyed by (job, target, revision) and carries the
+        // choice digest a replay compares against.
+        let recorded = try #require(try store.resolutionReceipt(
+            jobID: jobID, target: pageID.rawValue, reviewedRevision: conflict.revision))
+        #expect(recorded.choiceDigest == "choice-a")
+        // A different revision has no receipt.
+        #expect(try store.resolutionReceipt(
+            jobID: jobID, target: pageID.rawValue, reviewedRevision: "other") == nil)
+        // The conflict no longer blocks.
+        #expect(try store.unresolvedJobConflict(jobID: jobID, targetPageID: pageID) == nil)
+        #expect(try store.jobConflicts(jobID: jobID).first?.status == .resolved)
+    }
+
+    @Test func supersedeJobConflictsDiscardsProposals() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JCANCELWIKI000000000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        let workspace = WorkspaceID(rawValue: "01JCANCELWS00000000000")
+        _ = try store.recordJobConflicts(jobID: jobID, workspaceID: workspace, conflicts: [
+            .init(targetPageID: PageID(rawValue: "01JCANCELPAGE000000000"),
+                  title: nil, baseText: nil, currentText: "c", proposedText: "p")
+        ])
+        // The cancel from AWAITING_INPUT discards the proposals.
+        let superseded = try store.supersedeJobConflicts(jobID: jobID)
+        #expect(superseded == 1)
+        #expect(try store.unresolvedJobConflict(
+            jobID: jobID, targetPageID: PageID(rawValue: "01JCANCELPAGE000000000")) == nil)
+    }
+
+    @Test func submissionReceiptCarriesCommandDigest() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JDIGESTWIKI000000000")
+        let caller = CallerID(rawValue: "app")
+        let submission = SubmissionID(rawValue: "01JDIGESTSUBMISSION000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .extraction, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        _ = try store.recordSubmissionReceipt(
+            callerID: caller, wikiID: wiki, submissionID: submission, jobID: jobID,
+            commandDigest: "digest-x")
+        let receipt = try #require(try store.submissionReceipt(
+            callerID: caller, wikiID: wiki, submissionID: submission))
+        #expect(receipt.commandDigest == "digest-x")
+        // A repeat records nothing new: the FIRST digest stays.
+        _ = try store.recordSubmissionReceipt(
+            callerID: caller, wikiID: wiki, submissionID: submission, jobID: jobID,
+            commandDigest: "digest-different")
+        let replayReceipt = try #require(try store.submissionReceipt(
+            callerID: caller, wikiID: wiki, submissionID: submission))
+        #expect(replayReceipt.commandDigest == "digest-x")
     }
 
     // MARK: - Schema: fresh database and v11 upgrade
@@ -82,18 +329,22 @@ struct JobLedgerTests {
             payload: QueueItemPayload(sourceIDs: [])))
         preUpgrade.close()
 
-        // Surgical v11 shape: drop every v12 artifact and its migration
-        // record, so a reopen re-runs v12 against a populated database
-        // (same technique as QueueStoreTests.preMigrationRowDecodes...).
+        // Surgical v11 shape: drop every ledger artifact and its migration
+        // records, so a reopen re-runs the whole ledger ladder (v12 … v15)
+        // against a populated database (same technique as
+        // QueueStoreTests.preMigrationRowDecodes...).
         try openRawQueueDatabase(at: url, statements: [
+            "DROP TABLE IF EXISTS job_changes;",
+            "DROP TABLE IF EXISTS job_conflicts;",
             "DROP TABLE IF EXISTS resolution_receipts;",
             "DROP TABLE IF EXISTS job_attempts;",
             "DROP TABLE IF EXISTS submission_receipts;",
             "DROP TABLE IF EXISTS jobs;",
+            "DROP INDEX IF EXISTS idx_job_conflicts_job_status;",
             "DROP INDEX IF EXISTS idx_queue_items_job_id;",
             "DROP INDEX IF EXISTS idx_jobs_wiki_id;",
             "ALTER TABLE queue_items DROP COLUMN job_id;",
-            "DELETE FROM grdb_migrations WHERE identifier = 'v12_job_ledger';",
+            "DELETE FROM grdb_migrations WHERE identifier IN ('v12_job_ledger', 'v13_job_changes', 'v14_job_conflicts', 'v15_job_retry_and_receipt_digest');",
         ])
 
         let upgraded = try QueueStore(databaseURL: url)
@@ -162,7 +413,9 @@ struct JobLedgerTests {
         #expect(try store.job(for: jobID)?.state == .succeeded)
 
         // Ingestion maps to the ingest intent; failure mirrors, and a
-        // queue-level retry mirrors back to QUEUED.
+        // queue-level retry requeues the ITEM while the JOB stays FAILED
+        // (contract § Transitions: FAILED is terminal; the queue UI's retry
+        // is execution detail — the job-side RetryJob creates a NEW job).
         let ingest = try store.enqueue(QueueItemRequest(
             queue: .ingestion, wikiID: wiki, payload: payload))
         let ingestJobID = try #require(ingest.jobID, "ingestion enqueue must carry a JobID")
@@ -171,7 +424,8 @@ struct JobLedgerTests {
         try store.markFailed(id: ingest.id, error: "boom")
         #expect(try store.job(for: ingestJobID)?.state == .failed)
         try store.retryItem(id: ingest.id)
-        #expect(try store.job(for: ingestJobID)?.state == .queued)
+        #expect(try store.job(for: ingestJobID)?.state == .failed)
+        #expect(try store.getItem(ingest.id)?.state == .queued)
 
         // Cancel from queued mirrors CANCELLED.
         let cancelled = try store.enqueue(QueueItemRequest(
@@ -180,15 +434,20 @@ struct JobLedgerTests {
         try store.markCancelled(id: cancelled.id)
         #expect(try store.job(for: cancelledJobID)?.state == .cancelled)
 
-        // The halt path's requeue mirrors back to QUEUED.
+        // The halt path's requeue requeues the ITEM; the job stays RUNNING
+        // (RUNNING → QUEUED is not a contract transition — a fresh attempt
+        // is execution detail under the same job).
         let halted = try store.enqueue(QueueItemRequest(
             queue: .extraction, wikiID: wiki, payload: payload))
         let haltedJobID = try #require(halted.jobID)
         try store.markRunning(id: halted.id, providerID: ProviderID(rawValue: "worker"))
         try store.requeue(id: halted.id)
-        #expect(try store.job(for: haltedJobID)?.state == .queued)
+        #expect(try store.job(for: haltedJobID)?.state == .running)
+        #expect(try store.getItem(halted.id)?.state == .queued)
 
-        // Crash recovery resets running items and mirrors their jobs.
+        // Crash recovery resets running items; their jobs return to QUEUED
+        // through the contract's recovery-only RUNNING → QUEUED transition,
+        // logged in the same write.
         let crashed = try store.enqueue(QueueItemRequest(
             queue: .extraction, wikiID: wiki, payload: payload))
         let crashedJobID = try #require(crashed.jobID)

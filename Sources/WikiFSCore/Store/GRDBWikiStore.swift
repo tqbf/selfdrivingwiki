@@ -10030,6 +10030,15 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         _ = try mergeWorkspace(workspaceID: workspaceID, from: .conflicted)
     }
 
+    /// Re-merge a conflicted workspace after its resolutions (the
+    /// `wiki.api.v1` ResolveJobConflict republish — no new agent run) and
+    /// return the ids of the pages the merge committed. The SAME merge path
+    /// as ``workspaceRetryMerge``; the returned set is what the job's
+    /// publication record lists.
+    public func workspaceRetryMergeReturningIDs(workspaceID: WorkspaceID) throws -> [String] {
+        try mergeWorkspace(workspaceID: workspaceID, from: .conflicted)
+    }
+
 
     public func reapStaleWorkspaces(ttl: TimeInterval) throws -> Int {
         try mutate(event: { count in
