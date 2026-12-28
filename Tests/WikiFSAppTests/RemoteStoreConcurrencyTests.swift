@@ -130,6 +130,20 @@ struct RemoteStoreConcurrencyTests {
         }
     }
 
+    /// One delivery pass over everything the daemon's coordinator has
+    /// stamped so far (a fresh gRPC store stream's initial replay).
+    private func drainStreamDelivery(
+        _ daemon: WikiDaemon, remote: RemoteWikiStore, wikiID: WikiID
+    ) throws {
+        var cursor = daemon.storeEvents.startCursor(wikiID: wikiID)
+        cursor.sequence = 0
+        while let event = try daemon.storeEvents.nextEvent(
+            wikiID: wikiID, cursor: &cursor) {
+            remote.deliverEvent(try JSONEncoder().encode(
+                DaemonStoreEventEnvelope(event: event)))
+        }
+    }
+
     /// Replay what the daemon's coordinator has stamped — exactly what a
     /// fresh gRPC store stream delivers — then wait for the recorder to
     /// reach `count`. Replays are idempotent: the store's watermark dedupe
@@ -249,8 +263,11 @@ struct RemoteStoreConcurrencyTests {
             daemon: daemon, container: container, wikiID: wikiID)
         let remote = sink.remote
         try await remote.warmSession()
-        // Settle the fixture replay; the baseline must be quiet.
-        try await Task.sleep(for: .milliseconds(300))
+        // Settle the fixture replay; the baseline must be quiet: one stream
+        // pass drains everything stamped so far, then the baseline is exact.
+        try drainStreamDelivery(daemon, remote: remote, wikiID: wikiID)
+        try await Task.sleep(for: .milliseconds(100))
+        try drainStreamDelivery(daemon, remote: remote, wikiID: wikiID)
         let baseline = sink.recorder.snapshot().count
 
         let created = try await remote.upsertPage(

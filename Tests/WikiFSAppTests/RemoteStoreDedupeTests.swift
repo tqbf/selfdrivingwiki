@@ -152,6 +152,20 @@ struct RemoteStoreDedupeTests {
         }
     }
 
+    /// One delivery pass over everything the daemon's coordinator has
+    /// stamped so far (a fresh gRPC store stream's initial replay).
+    private func drainStreamDelivery(
+        _ daemon: WikiDaemon, remote: RemoteWikiStore, wikiID: WikiID
+    ) throws {
+        var cursor = daemon.storeEvents.startCursor(wikiID: wikiID)
+        cursor.sequence = 0
+        while let event = try daemon.storeEvents.nextEvent(
+            wikiID: wikiID, cursor: &cursor) {
+            remote.deliverEvent(try JSONEncoder().encode(
+                DaemonStoreEventEnvelope(event: event)))
+        }
+    }
+
     /// The admission fingerprint: SHA-256 over the operation string then
     /// the payload bytes (the executor's own computation).
     private static func fingerprint(
@@ -226,8 +240,12 @@ struct RemoteStoreDedupeTests {
             daemon: daemon, container: container, wikiID: wikiID)
         try await sink.remote.warmSession()
         let epoch = try #require(sink.remote.sessionEpoch())
-        // Settle the fixture's Home replay so the baseline is quiet.
-        try await Task.sleep(for: .milliseconds(300))
+        // Settle the fixture's Home replay so the baseline is quiet: one
+        // stream pass drains everything stamped so far (dedupe keeps the
+        // re-deliveries idempotent), then the baseline is exact.
+        try drainStreamDelivery(daemon, remote: sink.remote, wikiID: wikiID)
+        try await Task.sleep(for: .milliseconds(100))
+        try drainStreamDelivery(daemon, remote: sink.remote, wikiID: wikiID)
         let baseline = sink.recorder.snapshot().count
 
         let transport = try socketTransport(container)
