@@ -828,6 +828,10 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             let pageSize = message.pageSize == 0
                 ? Self.defaultPageSize
                 : min(message.pageSize, Self.maxPageSize)
+            // The snapshot cursor is taken IMMEDIATELY before the first
+            // page is read (contract § Events), and only when the mount
+            // advertises job_watch.
+            let snapshot = jobs.eventHub?.currentPosition(wikiID: message.wikiID.value)
             let (records, nextCursor) = try await jobs.list(session, .init(
                 caller: caller(session), wikiID: message.wikiID.value,
                 // The guard above rejected the non-concrete values.
@@ -837,8 +841,12 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             let reply = WikiAPIListJobsReply.with {
                 $0.jobs = records.map(Self.wireJob)
                 if let nextCursor { $0.nextPageCursor = nextCursor }
-                // snapshot_cursor rides the job_watch feature, which this
-                // build does not advertise (WatchJobs is not served yet).
+                if let snapshot {
+                    $0.snapshotCursor = .with {
+                        $0.epoch = snapshot.epoch
+                        $0.sequence = snapshot.sequence
+                    }
+                }
             }
             return GRPCCore.ServerResponse(message: reply)
         }
@@ -1120,13 +1128,25 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         } else {
             resume = nil
         }
-        // Registration keyed by a unique per-stream id scoped to THIS
-        // caller — never the session context's credentialHex, which is a
-        // constant for every proxy-admitted call. Opened atomically with the
-        // replay snapshot, so no event falls between replay and live.
-        let opened = try hub.openStream(
-            callerLogin: principal(session).login, wikiID: message.wikiID.value,
-            resumeCursor: resume)
+        let opened: (
+            stream: WikiApiJobEventHub.WatchStream,
+            replay: [WikiApiJobEventHub.Event],
+            ticks: AsyncStream<Void>, epoch: UInt64
+        )
+        do {
+            // Registration keyed by a unique per-stream id scoped to THIS
+            // caller — never the session context's credentialHex, which is a
+            // constant for every proxy-admitted call. Opened atomically with
+            // the replay snapshot, so no event falls between replay and
+            // live. The typed failures (bad epoch, beyond retention) convert
+            // to the contract's rich status HERE, outside the streaming
+            // body, where error mapping would otherwise lose the detail.
+            opened = try hub.openStream(
+                callerLogin: principal(session).login, wikiID: message.wikiID.value,
+                resumeCursor: resume)
+        } catch let failure as WikiApiFailure {
+            throw failure.googleRPCStatus(serverInstanceID: serverInstanceID)
+        }
         let stream = opened.stream
         let streamEpoch = opened.epoch
         // The reader loop below is the ONLY writer, and it runs sequentially
@@ -1136,28 +1156,42 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             ?? hub.position(wikiID: message.wikiID.value).sequence
         return GRPCCore.StreamingServerResponse(metadata: [:]) { writer in
             defer { hub.unregister(stream) }
-            // Replay: every retained event after the cursor, once, in order.
-            for event in opened.replay {
-                try await writer.write(Self.wireEvent(event, epoch: streamEpoch))
-                nextSequence = event.sequence
-            }
-            // Live tail: the coalesced tick wakes this loop; the LOG — not
-            // the tick count — is the delivery truth, so a burst collapses
-            // to one tick and the loop drains everything past its cursor.
-            for await _ in opened.ticks {
-                let batch = hub.eventsAfter(stream: stream, after: nextSequence)
-                if batch.beyondRetention {
-                    // The irrecoverable gap (contract § Events: on overflow
-                    // or an epoch change the stream fails and the client
-                    // repeats the ListJobs → subscribe sequence).
-                    throw WikiApiFailure(
-                        code: .failedPrecondition, reason: .resyncRequired,
-                        message: "The job event stream fell behind the retained window")
-                }
-                for event in batch.events {
+            do {
+                // Replay: every retained event after the cursor, once, in
+                // order.
+                for event in opened.replay {
                     try await writer.write(Self.wireEvent(event, epoch: streamEpoch))
                     nextSequence = event.sequence
                 }
+                // Live tail: the coalesced tick wakes this loop; the LOG —
+                // not the tick count — is the delivery truth, so a burst
+                // collapses to one tick and the loop drains everything past
+                // its cursor.
+                for await _ in opened.ticks {
+                    let batch = hub.eventsAfter(stream: stream, after: nextSequence)
+                    if batch.beyondRetention {
+                        // The irrecoverable gap (contract § Events: on
+                        // overflow or an epoch change the stream fails and
+                        // the client repeats the ListJobs → subscribe
+                        // sequence).
+                        throw WikiApiFailure(
+                            code: .failedPrecondition, reason: .resyncRequired,
+                            message: "The job event stream fell behind the retained window")
+                            .googleRPCStatus(serverInstanceID: self.serverInstanceID)
+                    }
+                    for event in batch.events {
+                        try await writer.write(Self.wireEvent(event, epoch: streamEpoch))
+                        nextSequence = event.sequence
+                    }
+                }
+            } catch let failure as GoogleRPCStatus {
+                // The rich statuses this body produced itself (resync) —
+                // throw them as-is so the transport carries the detail.
+                throw failure
+            } catch {
+                // A transport write failure or an unmapped error: the stream
+                // dies; the client resyncs from ListJobs.
+                throw error
             }
             // Tick channel finished by unregister (revocation or shutdown):
             // a plain end, the client resyncs from ListJobs.

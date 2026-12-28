@@ -981,6 +981,15 @@ public final class QueueStore: @unchecked Sendable {
                 JobState.queued.rawValue, intent.rawValue, now, now,
                 retryOf?.rawValue,
             ])
+        // The creation write opens the job's change log (the QUEUED row is
+        // sequence 1); every later state write appends its own row in its
+        // own transaction, so the log cannot disagree with the job.
+        try db.execute(
+            sql: """
+            INSERT INTO job_changes (job_id, sequence, state, changed_at, detail)
+            VALUES (?, 1, ?, ?, NULL);
+            """,
+            arguments: [jobID.rawValue, JobState.queued.rawValue, now])
         return jobID
     }
 
@@ -1019,10 +1028,14 @@ public final class QueueStore: @unchecked Sendable {
     /// Returns nil (writing nothing) when `to` is not a legal transition
     /// from the row's current state; a job-side caller that REQUIRES the
     /// transition uses ``setJobState(_:to:)`` which throws instead.
+    /// `force` bypasses the legality check for exactly ONE sanctioned case:
+    /// the restart-recovery RUNNING → QUEUED the contract adds to the
+    /// transition table (crash recovery closes the attempt and enqueues a
+    /// fresh one in the same write).
     @discardableResult
     private static func applyJobTransition(
         _ db: Database, jobID: JobID, to target: JobState, at now: Int64,
-        detail: String? = nil
+        detail: String? = nil, force: Bool = false
     ) throws -> JobChangeNotification? {
         guard let row = try Row.fetchOne(
             db,
@@ -1031,7 +1044,7 @@ public final class QueueStore: @unchecked Sendable {
             return nil
         }
         let current = JobState(rawValue: row["state"] as String) ?? .queued
-        guard current.canTransition(to: target) else { return nil }
+        guard force || current.canTransition(to: target) else { return nil }
         try db.execute(
             sql: "UPDATE jobs SET state = ?, updated_at = ? WHERE id = ?;",
             arguments: [target.rawValue, now, jobID.rawValue])
@@ -1118,7 +1131,9 @@ public final class QueueStore: @unchecked Sendable {
                     // row that already carries a job (a current-host race
                     // winner) is returned untouched.
                     if item.jobID == nil, let intent = Self.jobIntent(for: item.queue) {
-                        let linked = try Self.insertJob(db, wikiID: item.wikiID, intent: intent, now: now)
+                        let linked = try Self.insertJob(
+                            db, wikiID: item.wikiID, intent: intent, now: now,
+                            retryOf: request.retryOfJobID)
                         try db.execute(
                             sql: "UPDATE queue_items SET job_id = ? WHERE id = ?;",
                             arguments: [linked.rawValue, item.id.rawValue])
@@ -1732,16 +1747,30 @@ public final class QueueStore: @unchecked Sendable {
     /// change-log row whose `detail` JSON names the committed targets. The
     /// whole page set commits or none, so the recording happens after the
     /// publication's own transaction commits; the row lands atomically with
-    /// its own log write. A `KeepCurrent`-resolved target commits no version
-    /// and must not appear in `changes`.
+    /// its own log write. The row records the SUCCEEDED state it belongs to
+    /// and lands regardless of whether the job row itself can still
+    /// transition (an already-terminal job keeps the record of what it
+    /// published). A `KeepCurrent`-resolved target commits no version and
+    /// must not appear in `changes`.
     public func recordJobPublication(
         jobID: JobID, changes: [JobPublicationTarget]
     ) throws {
         guard !changes.isEmpty else { return }
+        // Contract order (§ Publication): pages by PageId ascending, then
+        // the index. The recorded row is canonical regardless of the
+        // caller's order.
+        let ordered = changes.sorted { left, right in
+            switch (left, right) {
+            case (.page(let a, _), .page(let b, _)): return a.rawValue < b.rawValue
+            case (.page, .index): return true
+            case (.index, .page): return false
+            case (.index, .index): return false
+            }
+        }
         let encoder = JSONEncoder()
         let detail: String
         do {
-            detail = String(decoding: try encoder.encode(JobPublicationDetail(changes: changes)), as: UTF8.self)
+            detail = String(decoding: try encoder.encode(JobPublicationDetail(changes: ordered)), as: UTF8.self)
         } catch {
             throw QueueStoreError.sqlite(code: -1, message: "publication detail encoding failed: \(error)")
         }
@@ -1749,14 +1778,31 @@ public final class QueueStore: @unchecked Sendable {
         try Self.wrap {
             let queue = try self.queue()
             change = try queue.write { db in
-                // The publication commit names the SUCCEEDED state it belongs
-                // to; the job row's own transition to SUCCEEDED is the
-                // queue-completion mirror's write. If the transition table
-                // rejects that mirror (an already-terminal job), the
-                // publication row still records what committed.
-                try Self.applyJobTransition(
-                    db, jobID: jobID, to: .succeeded, at: Self.nowMillis(),
-                    detail: detail)
+                // The detail row ALWAYS lands — the log records what
+                // committed, whatever the job row's state. The job row's own
+                // transition to SUCCEEDED stays with its owning write (the
+                // queue-completion mirror, or the resolve path's setJobState).
+                let sequence = try Int.fetchOne(
+                    db,
+                    sql: "SELECT COALESCE(MAX(sequence), 0) + 1 FROM job_changes WHERE job_id = ?;",
+                    arguments: [jobID.rawValue]) ?? 1
+                let now = Self.nowMillis()
+                try db.execute(
+                    sql: """
+                    INSERT INTO job_changes (job_id, sequence, state, changed_at, detail)
+                    VALUES (?, ?, ?, ?, ?);
+                    """,
+                    arguments: [jobID.rawValue, sequence, JobState.succeeded.rawValue, now, detail])
+                guard let row = try Row.fetchOne(
+                    db, sql: "SELECT wiki_id FROM jobs WHERE id = ?;",
+                    arguments: [jobID.rawValue]) else {
+                    return nil
+                }
+                return JobChangeNotification(
+                    jobID: jobID,
+                    wikiID: WikiID(rawValue: row["wiki_id"] as String),
+                    state: .succeeded,
+                    changedAt: now)
             }
         }
         notifyJobChange(change)
@@ -2300,23 +2346,33 @@ public final class QueueStore: @unchecked Sendable {
                 let resetCount = db.changesCount
                 // Mirror the crash recovery onto the ledger: the jobs of the
                 // reset items — exactly those whose job state was RUNNING —
-                // go back to QUEUED so the ledger matches the items.
+                // go back to QUEUED so the ledger matches the items. This is
+                // the recovery transition the contract ADDS to the table
+                // ("a job whose publication attempt is proven not committed,
+                // with no recorded cancellation, returns from RUNNING to
+                // QUEUED in the same write that closes the attempt and
+                // enqueues a fresh one") — it writes the change-log row in
+                // the same transaction, so the log cannot disagree with the
+                // job.
                 if resetCount > 0 {
-                    try db.execute(
+                    let now = Self.nowMillis()
+                    let runningJobs = try String.fetchAll(
+                        db,
                         sql: """
-                        UPDATE jobs
-                        SET state = ?, updated_at = ?
+                        SELECT id FROM jobs
                         WHERE state = ?
                           AND id IN (
                               SELECT job_id FROM queue_items
                               WHERE state = 'queued' AND job_id IS NOT NULL
                           );
                         """,
-                        arguments: [
-                            JobState(QueueItemState.queued).rawValue,
-                            Self.nowMillis(),
-                            JobState(QueueItemState.running).rawValue,
-                        ])
+                        arguments: [JobState(QueueItemState.running).rawValue])
+                    for rawID in runningJobs {
+                        // The contract's recovery-only RUNNING → QUEUED.
+                        _ = try Self.applyJobTransition(
+                            db, jobID: JobID(rawValue: rawID),
+                            to: JobState(QueueItemState.queued), at: now, force: true)
+                    }
                 }
                 return resetCount
             }

@@ -3,10 +3,12 @@ import Foundation
 import GRPCCore
 import GRPCNIOTransportHTTP2Posix
 import Testing
+@testable import wikid
 import WikiDaemonGRPC
 import WikiDaemonGRPCContract
 import WikiAPIContract
 import WikiAPIGRPC
+import WikiFSCore
 
 /// The wiki.api.v1 read surface served on the daemon's Unix socket
 /// (plans/single-application-api.md Phase 2, items 2–3): the six reads
@@ -108,6 +110,7 @@ struct WikiApiSocketTests {
         let container: URL
         let listener: DaemonGRPCListener
         let store: DaemonSessionStore
+        let queueStore: QueueStore
 
         static func make() async throws -> Harness {
             let suffix = String(format: "%08llx", UInt64.random(in: 0 ..< UInt64.max))
@@ -115,14 +118,35 @@ struct WikiApiSocketTests {
             try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
             let store = DaemonSessionStore()
             let hub = DaemonRegistryEventHub()
+            let queueStore = try QueueStore(
+                databaseURL: base.appendingPathComponent("queue.sqlite", isDirectory: false))
             let provider = AppDaemonServiceProvider(
                 store: store,
                 hub: hub,
                 handlers: .init(listWikis: { AppDaemonListWikisReply() }))
+            // The FULL served surface: reads AND uploads AND the job ledger
+            // with its event hub — the same mount shape production runs, so
+            // the all-served contract test can assert on the real wiring.
             let wikiAPI = WikiApiServiceProvider(
                 authorizer: SessionAuthorizer(store: store),
                 principal: { _ in WikiApiServiceProvider.Principal(login: NSUserName()) },
-                reads: fixtureReads())
+                reads: fixtureReads(),
+                uploads: .sessions(WikiApiUploadSessions()),
+                jobs: WikiApiJobOperations.jobs(
+                    queueStore: queueStore,
+                    uploadSessions: WikiApiUploadSessions(),
+                    engine: WikiApiJobEngine(
+                        enqueue: { _, request, dedupeKey in
+                            try queueStore.enqueue(QueueItemRequest(
+                                queue: request.queue, wikiID: request.wikiID,
+                                payload: request.payload, dedupeKey: dedupeKey)).id
+                        },
+                        cancel: { _, itemID in try queueStore.markCancelled(id: itemID) },
+                        retry: { _, itemID in try queueStore.retryItem(id: itemID) },
+                        createSource: { _, _ in
+                            SourceID(rawValue: ULID.generate())
+                        }),
+                    eventHub: WikiApiJobEventHub()))
             let listener = try DaemonGRPCListener(
                 containerDirectory: base,
                 provider: provider,
@@ -130,7 +154,8 @@ struct WikiApiSocketTests {
                 onShutdown: { store.revokeAll(); hub.closeAll() })
             try listener.start()
             try await listener.waitUntilServing(timeout: .seconds(10))
-            return Harness(container: base, listener: listener, store: store)
+            return Harness(container: base, listener: listener, store: store,
+                           queueStore: queueStore)
         }
 
         /// Mint one valid session bearer through the store — the same
@@ -270,44 +295,135 @@ struct WikiApiSocketTests {
                 options: Self.callOptions())
         }
 
-        func submitJob(bearer: String?) async throws -> WikiAPISubmitJobReply {
+        func submitJob(wikiID: String, bearer: String?) async throws -> WikiAPISubmitJobReply {
             try await stub.submitJob(
                 request: ClientRequest(
-                    message: WikiAPISubmitJobRequest(),
+                    message: WikiAPISubmitJobRequest.with {
+                        $0.wikiID = .with { $0.value = wikiID }
+                        $0.submissionID = .with { $0.value = ULID.generate() }
+                        $0.source = .with {
+                            $0.sourceID = .with { $0.value = ULID.generate() }
+                        }
+                        $0.convert = .init()
+                    },
                     metadata: Self.authorization(bearer)),
                 options: Self.callOptions())
         }
 
-        func listJobChanges(bearer: String?) async throws -> WikiAPIListJobChangesReply {
+        func findSubmission(
+            wikiID: String, submissionID: String, bearer: String?
+        ) async throws -> WikiAPIFindSubmissionReply {
+            try await stub.findSubmission(
+                request: ClientRequest(
+                    message: WikiAPIFindSubmissionRequest.with {
+                        $0.wikiID = .with { $0.value = wikiID }
+                        $0.submissionID = .with { $0.value = submissionID }
+                    },
+                    metadata: Self.authorization(bearer)),
+                options: Self.callOptions())
+        }
+
+        func listJobs(wikiID: String, bearer: String?) async throws -> WikiAPIListJobsReply {
+            try await stub.listJobs(
+                request: ClientRequest(
+                    message: WikiAPIListJobsRequest.with {
+                        $0.wikiID = .with { $0.value = wikiID }
+                    },
+                    metadata: Self.authorization(bearer)),
+                options: Self.callOptions())
+        }
+
+        func getJob(wikiID: String, jobID: WikiAPIJobId, bearer: String?)
+            async throws -> WikiAPIGetJobReply {
+            try await stub.getJob(
+                request: ClientRequest(
+                    message: WikiAPIGetJobRequest.with {
+                        $0.wikiID = .with { $0.value = wikiID }
+                        $0.jobID = jobID
+                    },
+                    metadata: Self.authorization(bearer)),
+                options: Self.callOptions())
+        }
+
+        func cancelJob(wikiID: String, jobID: String, bearer: String?)
+            async throws -> WikiAPICancelJobReply {
+            try await stub.cancelJob(
+                request: ClientRequest(
+                    message: WikiAPICancelJobRequest.with {
+                        $0.wikiID = .with { $0.value = wikiID }
+                        $0.jobID = .with { $0.value = jobID }
+                    },
+                    metadata: Self.authorization(bearer)),
+                options: Self.callOptions())
+        }
+
+        func retryJob(
+            wikiID: String, jobID: String, submissionID: String, bearer: String?
+        ) async throws -> WikiAPIRetryJobReply {
+            try await stub.retryJob(
+                request: ClientRequest(
+                    message: WikiAPIRetryJobRequest.with {
+                        $0.wikiID = .with { $0.value = wikiID }
+                        $0.jobID = .with { $0.value = jobID }
+                        $0.submissionID = .with { $0.value = submissionID }
+                    },
+                    metadata: Self.authorization(bearer)),
+                options: Self.callOptions())
+        }
+
+        func listJobChanges(
+            wikiID: String, jobID: String, bearer: String?
+        ) async throws -> WikiAPIListJobChangesReply {
             try await stub.listJobChanges(
                 request: ClientRequest(
-                    message: WikiAPIListJobChangesRequest(),
+                    message: WikiAPIListJobChangesRequest.with {
+                        $0.wikiID = .with { $0.value = wikiID }
+                        $0.jobID = .with { $0.value = jobID }
+                    },
                     metadata: Self.authorization(bearer)),
                 options: Self.callOptions())
         }
 
-        func listJobConflicts(bearer: String?) async throws -> WikiAPIListJobConflictsReply {
+        func listJobConflicts(
+            wikiID: String, jobID: String, bearer: String?
+        ) async throws -> WikiAPIListJobConflictsReply {
             try await stub.listJobConflicts(
                 request: ClientRequest(
-                    message: WikiAPIListJobConflictsRequest(),
+                    message: WikiAPIListJobConflictsRequest.with {
+                        $0.wikiID = .with { $0.value = wikiID }
+                        $0.jobID = .with { $0.value = jobID }
+                    },
                     metadata: Self.authorization(bearer)),
                 options: Self.callOptions())
         }
 
-        func resolveJobConflict(bearer: String?) async throws -> WikiAPIResolveJobConflictReply {
+        func resolveJobConflict(
+            wikiID: String, jobID: String, bearer: String?
+        ) async throws -> WikiAPIResolveJobConflictReply {
             try await stub.resolveJobConflict(
                 request: ClientRequest(
-                    message: WikiAPIResolveJobConflictRequest(),
+                    message: WikiAPIResolveJobConflictRequest.with {
+                        $0.wikiID = .with { $0.value = wikiID }
+                        $0.jobID = .with { $0.value = jobID }
+                        $0.target = .with { $0.wikiIndex = .with { _ in } }
+                        $0.revision = Data("rev".utf8)
+                        $0.keepCurrent = .init()
+                    },
                     metadata: Self.authorization(bearer)),
                 options: Self.callOptions())
         }
 
-        func watchJobs(bearer: String?) async throws -> Bool {
-            // The typed UNIMPLEMENTED failure surfaces while DRAINING the
-            // response body, not on the call itself — consume the stream.
+        func watchJobs(
+            wikiID: String, resumeCursor: WikiAPIJobEventCursor?, bearer: String?
+        ) async throws -> Bool {
+            // The typed failure surfaces while DRAINING the response body,
+            // not on the call itself — consume the stream.
             try await stub.watchJobs(
                 request: ClientRequest(
-                    message: WikiAPIWatchJobsRequest(),
+                    message: WikiAPIWatchJobsRequest.with {
+                        $0.wikiID = .with { $0.value = wikiID }
+                        if let resumeCursor { $0.resumeCursor = resumeCursor }
+                    },
                     metadata: Self.authorization(bearer)),
                 options: Self.callOptions()
             ) { response in
@@ -376,7 +492,9 @@ struct WikiApiSocketTests {
         #expect(!reply.principal.hasDisplayName)
         // SubmitJob is served: both v1 intent arms are advertised.
         #expect(reply.supportedIntents == WikiApiServiceProvider.supportedIntents)
-        #expect(reply.features.isEmpty)
+        // The hub-backed mount advertises the watch feature; a mount
+        // without the hub would answer an empty list.
+        #expect(reply.features == ["job_watch"])
         #expect(reply.maxMessageBytes == WikiApiServiceProvider.maxMessageBytes)
         #expect(reply.maxReadBytes == WikiApiServiceProvider.maxReadBytes)
     }
@@ -623,51 +741,109 @@ struct WikiApiSocketTests {
         }
     }
 
-    // MARK: - Unserved operations
+    // MARK: - Every schema operation is served
 
-    /// The next slice serves the change log, the conflict list and its
-    /// resolution, and the watch stream; everything else this phase serves.
-    @Test("The four unserved job operations fail UNIMPLEMENTED with a typed detail")
-    func notServedOperationFailsUnimplemented() async throws {
+    /// Phase 2 is complete: no operation of `wiki.api.v1` answers
+    /// UNIMPLEMENTED. Each job operation answers with its honest typed
+    /// behavior — success, a typed NOT_FOUND for an unknown job, a typed
+    /// refusal from a wrong state, or the watch's typed resync failure for
+    /// an unknown epoch — and GetCapabilities advertises `job_watch`, the
+    /// feature gate that separates a watch-less server from this one.
+    @Test("Every wiki.api.v1 operation is served")
+    func everySchemaOperationIsServed() async throws {
         let harness = try await Harness.make()
         defer { Task { await harness.stop() } }
         let client = try WikiAPIClient(socketPath: harness.listener.socketPath)
         defer { client.close() }
-        let bearer = try harness.validBearer(connectionID: "jobs")
+        let bearer = try harness.validBearer(connectionID: "all-served")
+        // The fixture registry's wiki — ListPages must name a wiki the
+        // fixture knows.
+        let wikiID = WikiApiSocketTests.fixtureWikiID
 
-        func requireUnimplemented(
-            _ name: String, sourceLocation: SourceLocation,
-            _ operation: () async throws -> Void
-        ) async {
-            do {
-                try await operation()
-                Issue.record("\(name) is not served in this phase",
-                             sourceLocation: sourceLocation)
-            } catch {
-                do {
-                    let detail = try Self.requireDetail(
-                        error, code: .unimplemented, reason: .notImplemented,
-                        sourceLocation: sourceLocation)
-                    #expect(!detail.message.isEmpty, sourceLocation: sourceLocation)
-                    #expect(!detail.retryable, sourceLocation: sourceLocation)
-                } catch {
-                    Issue.record("\(error)", sourceLocation: sourceLocation)
-                }
-            }
+        // Capabilities: the contract's first call, with the job_watch gate.
+        let capabilities = try await client.getCapabilities(bearer: bearer)
+        #expect(capabilities.contractVersion == 1)
+        #expect(capabilities.features == ["job_watch"])
+
+        // Reads (the fixture-backed ones; ListWikis/ListPages succeed on
+        // the empty fixture registry).
+        _ = try await client.listWikis(bearer: bearer)
+        _ = try await client.listPages(wikiID: wikiID, bearer: bearer)
+
+        // SubmitJob accepts a source-arm submission and creates the job.
+        let submitted = try await client.submitJob(wikiID: wikiID, bearer: bearer)
+        let jobID = submitted.job.jobID.value
+        #expect(submitted.job.state == .queued)
+
+        // FindSubmission finds it; an unknown id finds nothing (never an
+        // error).
+        let found = try await client.findSubmission(
+            wikiID: wikiID, submissionID: submitted.job.submissionID.value,
+            bearer: bearer)
+        #expect(found.job.jobID.value == jobID)
+
+        // ListJobs: acceptance-newest-first with the snapshot_cursor (the
+        // job_watch feature advertises it).
+        let listing = try await client.listJobs(wikiID: wikiID, bearer: bearer)
+        #expect(listing.jobs.map(\.jobID.value) == [jobID])
+        #expect(listing.hasSnapshotCursor)
+
+        // GetJob on an unknown job: typed NOT_FOUND, not UNIMPLEMENTED.
+        let unknown = WikiAPIJobId.with { $0.value = ULID.generate() }
+        do {
+            _ = try await client.getJob(wikiID: wikiID, jobID: unknown, bearer: bearer)
+            Issue.record("an unknown job must fail")
+        } catch {
+            _ = try Self.requireDetail(error, code: .notFound, reason: .jobNotFound)
         }
 
-        await requireUnimplemented("ListJobChanges", sourceLocation: #_sourceLocation) {
-            _ = try await client.listJobChanges(bearer: bearer)
+        // ResolveJobConflict on a QUEUED job: the state refusal.
+        do {
+            _ = try await client.resolveJobConflict(
+                wikiID: wikiID, jobID: jobID, bearer: bearer)
+            Issue.record("resolving a queued job must fail")
+        } catch {
+            _ = try Self.requireDetail(
+                error, code: .failedPrecondition, reason: .actionNotPermitted)
         }
-        await requireUnimplemented("ListJobConflicts", sourceLocation: #_sourceLocation) {
-            _ = try await client.listJobConflicts(bearer: bearer)
+
+        // ListJobChanges / ListJobConflicts on the queued job: empty pages
+        // (nothing committed, nothing unresolved).
+        let changes = try await client.listJobChanges(wikiID: wikiID, jobID: jobID, bearer: bearer)
+        #expect(changes.changes.isEmpty)
+        let conflicts = try await client.listJobConflicts(wikiID: wikiID, jobID: jobID, bearer: bearer)
+        #expect(conflicts.conflicts.isEmpty)
+
+        // RetryJob from QUEUED: the typed state refusal.
+        do {
+            _ = try await client.retryJob(
+                wikiID: wikiID, jobID: jobID, submissionID: "01JALLSERVEDRETRY00000",
+                bearer: bearer)
+            Issue.record("retrying a queued job must fail")
+        } catch {
+            _ = try Self.requireDetail(
+                error, code: .failedPrecondition, reason: .actionNotPermitted)
         }
-        await requireUnimplemented("ResolveJobConflict", sourceLocation: #_sourceLocation) {
-            _ = try await client.resolveJobConflict(bearer: bearer)
+
+        // WatchJobs is served: an unknown-epoch cursor fails the typed
+        // RESYNC_REQUIRED (a watch-less server would fail UNIMPLEMENTED
+        // before any epoch check).
+        do {
+            _ = try await client.watchJobs(
+                wikiID: wikiID,
+                resumeCursor: .with { $0.epoch = 7; $0.sequence = 1 }, bearer: bearer)
+            Issue.record("an unknown epoch must fail resync")
+        } catch {
+            _ = try Self.requireDetail(
+                error, code: .failedPrecondition, reason: .resyncRequired)
         }
-        await requireUnimplemented("WatchJobs", sourceLocation: #_sourceLocation) {
-            _ = try await client.watchJobs(bearer: bearer)
-        }
+
+        // CancelJob lands the job (the queue mirror), and a cancel on the
+        // finished job returns it (idempotent, not an error).
+        let cancelled = try await client.cancelJob(wikiID: wikiID, jobID: jobID, bearer: bearer)
+        #expect(cancelled.job.state == .cancelled)
+        let again = try await client.cancelJob(wikiID: wikiID, jobID: jobID, bearer: bearer)
+        #expect(again.job.state == .cancelled)
     }
 }
 #endif

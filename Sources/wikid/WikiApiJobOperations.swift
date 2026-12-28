@@ -582,14 +582,19 @@ public enum WikiApiJobOperations {
         if let cursor = command.cursor {
             afterSequence = try Self.changesCursor(cursor)
         }
-        var committed: [WikiApiServiceProvider.Jobs.CommittedChange] = []
+        // The page unit is one publication-commit ROW (one publication's
+        // whole committed set); the row's decoded targets are the reply's
+        // changes. The keyset cursor is the last served row's sequence, so
+        // paging never splits a publication across pages.
+        var served: [(sequence: Int, changes: [WikiApiServiceProvider.Jobs.CommittedChange])] = []
         for row in allRows where row.sequence > afterSequence {
-            guard let detail = row.detail else { continue }
-            guard let data = detail.data(using: .utf8) else { continue }
+            guard let detail = row.detail, let data = detail.data(using: .utf8) else {
+                continue
+            }
             do {
                 let publication = try JSONDecoder().decode(
                     JobPublicationDetail.self, from: data)
-                committed.append(contentsOf: publication.changes.map { change in
+                let committed = publication.changes.map { change -> WikiApiServiceProvider.Jobs.CommittedChange in
                     switch change {
                     case .page(let pageID, let versionID):
                         return .init(
@@ -598,29 +603,22 @@ public enum WikiApiJobOperations {
                     case .index(let version):
                         return .init(pageID: nil, pageVersionID: nil, indexVersion: version)
                     }
-                })
+                }
+                guard !committed.isEmpty else { continue }
+                served.append((row.sequence, committed))
             } catch {
                 throw WikiApiFailure(
                     code: .internalError, reason: .unavailable,
                     message: "A publication change row could not be decoded")
             }
         }
-        // Contract order: pages by PageId ascending, then the index.
-        committed.sort { left, right in
-            switch (left.pageID, right.pageID) {
-            case (.some(let a), .some(let b)): return a < b
-            case (.some, .none): return true
-            case (.none, .some): return false
-            case (.none, .none): return false
-            }
-        }
         let pageSize = max(Int(command.pageSize), 1)
-        let page = Array(committed.prefix(pageSize))
+        let page = Array(served.prefix(pageSize))
         // A short page is not the end; only an absent cursor is.
-        let nextCursor: String? = page.count < committed.count
-            ? "c1:\(allRows.last?.sequence ?? 0)"
+        let nextCursor: String? = page.count < served.count
+            ? "c1:\(page.last?.sequence ?? 0)"
             : nil
-        return (page, nextCursor)
+        return (page.flatMap(\.changes), nextCursor)
     }
 
     /// Parse a ListJobChanges cursor. Only this build's encoding is valid.
