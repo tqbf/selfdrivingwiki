@@ -1,9 +1,10 @@
 # One application API
 
 Status: **Phases 0, 1, 3, and 4 are implemented. Phase 2 is in progress.**
-The daemon serves the reads, the uploads, and six core job operations of
-`wiki.api.v1` on its socket. The application server serves the reads
-behind the trusted proxy. Four job operations and app adoption remain in
+Every operation of `wiki.api.v1` is served on the socket. The application
+server serves the reads behind the trusted proxy. The app reads pages,
+page lists, and wikis through `wiki.api.v1`. App adoption of uploads and
+jobs and the retirement of the adopted app–daemon copies remain in
 Phase 2. Phase 5 remains gated by its conditions. Decisions D1–D10 were
 settled in planning on 2026-12-26.
 
@@ -132,6 +133,16 @@ run the same authorization code and the same tests.
 - **The listener accepts more than one service.** `DaemonGRPCListener.start()`
   builds `GRPCServer(transport:services:)` with a services array
   (`Sources/WikiDaemonGRPC/DaemonGRPCListener.swift`).
+- **Every `wiki.api.v1` operation is served on the socket (2026-12-28).**
+  The job surface is complete: a change log with `ListJobChanges` and
+  `WatchJobs`, conflicts with `AWAITING_INPUT`, `ListJobConflicts`, and
+  `ResolveJobConflict`, and a submission receipt that carries a command
+  digest. `RetryJob` creates a new job with `retry_of`.
+- **The app reads pages, page lists, and wikis through `wiki.api.v1`
+  (2026-12-28).** `WikiApiSessionClient` shares the socket transport and the
+  session bearer with the app–daemon client. The reads needed additive
+  fields on `wiki.api.v1` first (D8). `GetCapabilities` stays on the
+  app–daemon contract until the instance binding moves.
 - **Two status sentences were stale.** The status line of
   `plans/app-daemon-wire-contract.md` and the app–daemon row of `PLAN.md`
   said that no family had migrated. This plan's documentation pull request
@@ -140,19 +151,29 @@ run the same authorization code and the same tests.
 ## The overlap between the two contracts
 
 `service.proto` declares 54 RPCs. This is the starting classification for
-the tags of D5. Phase 0 applies it.
+the tags of D5. Phase 0 applies it. Phase 0 and the read adoption
+corrected it once: `ReadPayloadChunk` is internal, so 11 RPCs are
+`pending-public`.
 
-**`pending-public` (12).** Each has a counterpart in `wiki.api.v1`:
+**`pending-public` (11).** Each has a counterpart in `wiki.api.v1`:
 
 | `wikid.appdaemon.v1` | `wiki.api.v1` |
 | --- | --- |
 | `GetCapabilities` | `GetCapabilities` |
 | `ListWikis` | `ListWikis` |
 | `GetPage`, `ListPages` | `GetPage`, `ListPages` |
-| `ReadPayloadChunk` | `ReadContent` |
 | `BeginPayloadUpload`, `AppendPayloadChunk`, `CommitPayloadUpload` | `BeginUpload`, `WriteUpload`, `FinishUpload` |
 | `EnqueueItem`, `CancelItem`, `RetryItem` | `SubmitJob`, `CancelJob`, `RetryJob` |
 | `SubscribeEvents` | `WatchJobs`, for job events only |
+
+Three are adopted. The app calls `GetPage`, `ListPages`, and `ListWikis`
+through `wiki.api.v1` and no longer calls the app–daemon copies. The
+copies stay in the schema with their tags until they retire under D4.
+`AppDaemonProtoCoverageTests` keeps them in `adoptedRPCs`. The adoption
+needed additive fields on `wiki.api.v1` first (D8): authorship and a
+resolved version id on `GetPage`, `created_at` on `PageSummary`, a sort
+order on `ListPages`, and `created_at`, `last_used_at`, and
+`home_page_id` on `Wiki`.
 
 Two items need care. The app binds its session credential to one daemon
 instance. The app–daemon `GetCapabilitiesReply` carries that instance ID.
@@ -160,13 +181,15 @@ Phase 2 decides where the app reads it after it adopts `wiki.api.v1`.
 `SubscribeEvents` also streams registry and store events. That stream stays
 `internal` for those families.
 
-**`internal` (28).** No public counterpart is planned in v1:
+**`internal` (29).** No public counterpart is planned in v1:
 
 - Admission: `AdmitSession`.
 - Registry writes: `CreateWiki`, `DeleteWiki`, `RenameWiki`, `ResolveWiki`.
 - Store session: `OpenStore`, `CloseStore`, `GetStoreChangeToken`,
   `ResolveStoreOutcome`, `GetStoreSessionBootstrap`, `GetStoreSinkHandshake`.
 - Store operations: `StoreSmall`, `StoreList`, `StoreBlob`, `StoreMutation`.
+- Staged payload read: `ReadPayloadChunk`. It reads session-scoped staged
+  handles, not content, so it is store plumbing and not `ReadContent`.
 - Queue administration and observation: `GetQueueSnapshot`,
   `CancelAllInFlight`, `PauseQueue`, `ResumeQueue`, `HaltQueue`, `ReorderItem`,
   `HasActiveWork`, `LoadQueueTranscript`, `LoadQueueActivitySnapshots`,
@@ -194,11 +217,13 @@ import.
 | `wikictl workspace resolve` with a revision | `ResolveJobConflict` |
 | none | a submission receipt keyed by caller, wiki, and `SubmissionId` |
 
-Two behaviors are new for the daemon. Today a conflict marks the queue item
-`failed` and keeps the workspace. Under D7 the job enters `AWAITING_INPUT`.
-Today a resolution replaces the body in the workspace and leaves no receipt.
-Under D7 a resolution is also a durable receipt keyed by job, target, and
-reviewed revision. The contract states both in
+Two behaviors changed for the daemon. A conflict used to mark the queue
+item `failed` and keep the workspace. Now the job also enters
+`AWAITING_INPUT` and records its conflicts with a review token. A
+resolution used to replace the body in the workspace and leave no
+receipt. Now `ResolveJobConflict` drives the same resolution, writes a
+durable receipt keyed by job, target, and reviewed revision, and moves
+the job on. The contract states both in
 `plans/application-protocol-v1.md`.
 
 The Job ledger is the source of truth from the first day of Phase 1. An
