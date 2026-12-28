@@ -14,7 +14,11 @@ import WikiFSTypes
 /// The four queue lane controls (`PauseQueue`, `ResumeQueue`, `HaltQueue`,
 /// `CancelAllInFlight`) served over a real gRPC socket by the real daemon
 /// handlers (`makeGRPCStoreHandlers`) and driven by the exact app-side client
-/// the queue engine proxy uses (`GRPCQueueCommandClient`).
+/// the queue engine proxy uses (`GRPCQueueCommandClient`), plus the import
+/// enqueue/cancel/retry adoption: the app client submits, cancels, and
+/// retries JOBS through the `wiki.api.v1` mount served beside the app–daemon
+/// service (decisions D4/D7 of `plans/single-application-api.md`), and the
+/// queue snapshot rows carry the linked job id.
 ///
 /// The controls must name the extraction lane — the full `QueueWorkKind`
 /// schema carries `EXTRACTION`, and the legacy transcription value targets
@@ -86,11 +90,39 @@ struct GRPCQueueControlSocketTests {
         let provider = AppDaemonServiceProvider(
             store: sessions, hub: DaemonRegistryEventHub(),
             handlers: makeGRPCStoreHandlers(daemon: daemon))
+        // The `wiki.api.v1` mount beside the app–daemon service — the same
+        // two-service listener shape production serves (the app's import
+        // enqueue, cancel, and retry call the job operations through it).
+        // The jobs seam is the REAL production engine over the fixture's
+        // queue store (one connection to the daemon's queue.sqlite).
+        let wikiAPIProvider = DaemonGRPCAdmissionCoordinator.makeWikiAPIProvider(
+            store: sessions,
+            listWikisHandler: {
+                try GRPCRegistryMapping.listWikisReply(fromJSON: daemon.listWikis())
+            },
+            handlers: makeGRPCStoreHandlers(daemon: daemon),
+            sourceReads: nil,
+            queueStore: store,
+            authentication: .socketSession,
+            // The same full-request enqueue the production mounts run: the
+            // ledger-only retryOfJobID a RetryJob records never rides the
+            // wire-shaped enqueueItem handler.
+            enqueueRequest: { session, request, dedupeKey in
+                let input = QueueItemRequest(
+                    queue: request.queue, wikiID: request.wikiID,
+                    payload: request.payload, dedupeKey: dedupeKey,
+                    retryOfJobID: request.retryOfJobID)
+                try await daemon.prepareWiki(input.wikiID)
+                let result = try await daemon.performQueueOperation {
+                    try await $0.enqueue(input)
+                }
+                return result.value
+            })
 
         let socketPath = directory.appendingPathComponent("queue-controls.sock").path
         let serverTransport = HTTP2ServerTransport.Posix(
             address: .unixDomainSocket(path: socketPath), transportSecurity: .plaintext)
-        let server = GRPCServer(transport: serverTransport, services: [provider])
+        let server = GRPCServer(transport: serverTransport, services: [provider, wikiAPIProvider])
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { try await server.serve() }
             // Runs after the body finishes and the clients have closed,
@@ -269,6 +301,122 @@ struct GRPCQueueControlSocketTests {
                 failed = true
             }
             #expect(failed)
+        }
+    }
+
+    // MARK: - Import enqueue / cancel / retry through wiki.api.v1 (D4/D7)
+
+    /// The lanes are paused first so the live engine cannot claim the
+    /// fixture items: these tests assert ledger and snapshot state, not
+    /// worker execution.
+    private static func pauseLanes(_ f: FixtureHandle) async throws {
+        try await f.queueClient.pause(.extraction)
+        try await f.queueClient.pause(.ingestion)
+    }
+
+    /// The app's import enqueue now submits a `wiki.api.v1` job (D4/D7):
+    /// the accepted job links a queue item, the payload's execution fields
+    /// ride `import_options` unchanged, and the snapshot row carries the
+    /// job id the app maps the item through.
+    @Test func enqueueCreatesJobAndLinkedItemThroughSubmitJob() async throws {
+        try await Self.withFixture { f in
+            try await Self.pauseLanes(f)
+            let wiki = try f.makeWiki("enqueue adoption wiki")
+            let sourceID = SourceID(rawValue: "01" + String(repeating: "1", count: 24))
+            let itemID = try await f.queueClient.enqueue(QueueItemRequest(
+                queue: .extraction, wikiID: wiki,
+                payload: QueueItemPayload(
+                    sourceIDs: [sourceID],
+                    stageRouting: [StageRoutingKey.backend.rawValue: "applePDF"],
+                    recordedNames: [sourceID.rawValue: "Fixture name"],
+                    transcriptionIntent: .onDeviceSpeech,
+                    workloadIntent: .importConversion)))
+            #expect(!itemID.rawValue.isEmpty)
+
+            let item = try #require(try f.store.getItem(itemID))
+            let jobID = try #require(item.jobID, "the submit must link a job")
+            #expect(item.payload.sourceIDs == [sourceID])
+            #expect(item.payload.stageRouting == [StageRoutingKey.backend.rawValue: "applePDF"])
+            #expect(item.payload.transcriptionIntent == .onDeviceSpeech)
+            #expect(item.payload.workloadIntent == .importConversion)
+            #expect(item.payload.recordedNames == [sourceID.rawValue: "Fixture name"])
+
+            // The snapshot row carries the job id, so the app maps the item
+            // to its job through the same observation surface it already
+            // renders.
+            let snapshot = try await f.queueClient.snapshot()
+            let row = (snapshot.activeItems + snapshot.recentItems)
+                .first { $0.id == itemID }
+            #expect(row?.jobID == jobID)
+        }
+    }
+
+    /// The caller's dedupe key rides `SubmissionId`: a repeat enqueue under
+    /// the same key replays the same recorded submission, so it returns the
+    /// SAME queue item (any state) — the old app–daemon dedupe semantics.
+    @Test func repeatEnqueueWithTheSameDedupeKeyReturnsTheSameItem() async throws {
+        try await Self.withFixture { f in
+            try await Self.pauseLanes(f)
+            let wiki = try f.makeWiki("dedupe adoption wiki")
+            let key = try QueueItemDedupeKey(validating: "queue-control-fixture/dedupe-1")
+            let payload = QueueItemPayload(sourceIDs: [
+                SourceID(rawValue: "01" + String(repeating: "2", count: 24)),
+                SourceID(rawValue: "01" + String(repeating: "3", count: 24)),
+            ])
+            let request = QueueItemRequest(
+                queue: .ingestion, wikiID: wiki, payload: payload, dedupeKey: key)
+            let first = try await f.queueClient.enqueue(request)
+            let second = try await f.queueClient.enqueue(request)
+            #expect(first == second)
+
+            // Exactly one queue item and one linked job stand behind the key.
+            let item = try #require(try f.store.getItem(first))
+            let jobID = try #require(item.jobID)
+            let job = try #require(try f.store.job(forQueueItemID: first))
+            #expect(job.id == jobID)
+        }
+    }
+
+    /// Cancel and retry address the item's JOB (`CancelJob` / `RetryJob`
+    /// through the snapshot's job id). The contract's Retry rule creates a
+    /// NEW job with `retry_of`, so the retried import appears as a NEW
+    /// queue item; the original item keeps its failed state.
+    @Test func cancelAndRetryAddressTheItemsJob() async throws {
+        try await Self.withFixture { f in
+            try await Self.pauseLanes(f)
+            let wiki = try f.makeWiki("cancel retry adoption wiki")
+
+            // Cancel: the item's job mirrors CANCELLED in the same write.
+            let itemID = try await f.queueClient.enqueue(QueueItemRequest(
+                queue: .extraction, wikiID: wiki,
+                payload: QueueItemPayload(
+                    sourceIDs: [SourceID(rawValue: "01" + String(repeating: "4", count: 24))])))
+            try #require(try f.store.getItem(itemID)?.jobID != nil)
+            try await f.queueClient.cancelItem(itemID)
+            #expect(try f.store.getItem(itemID)?.state == .cancelled)
+            #expect(try f.store.job(forQueueItemID: itemID)?.state == .cancelled)
+
+            // Retry: a FAILED job retries into a NEW job with retry_of and
+            // a NEW queue item carrying the same payload.
+            let failedID = try await f.queueClient.enqueue(QueueItemRequest(
+                queue: .extraction, wikiID: wiki,
+                payload: QueueItemPayload(
+                    sourceIDs: [SourceID(rawValue: "01" + String(repeating: "5", count: 24))],
+                    transcriptionIntent: .onDeviceSpeech)))
+            let failedJobID = try #require(try f.store.getItem(failedID)?.jobID)
+            try f.store.markRunning(id: failedID, providerID: ProviderID(rawValue: "queue-control-socket-tests"))
+            try f.store.markFailed(id: failedID, error: "fixture failure")
+            try await f.queueClient.retryItem(failedID)
+
+            #expect(try f.store.getItem(failedID)?.state == .failed)
+            let jobs = try f.store.jobs(wikiID: wiki)
+            let retryJob = try #require(jobs.first { $0.retryOf == failedJobID })
+            #expect(retryJob.state == .queued)
+            let retryItem = try #require(try f.store.item(forJobID: retryJob.id))
+            #expect(retryItem.id != failedID)
+            #expect(retryItem.payload.sourceIDs
+                == [SourceID(rawValue: "01" + String(repeating: "5", count: 24))])
+            #expect(retryItem.payload.transcriptionIntent == .onDeviceSpeech)
         }
     }
 }

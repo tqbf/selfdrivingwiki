@@ -1,47 +1,10 @@
 import Foundation
 
-// MARK: - Job identifiers
-
-/// Stable identifier for one `JobRecord` — the durable ledger row for one
-/// accepted submission's import work (plans/single-application-api.md,
-/// decision D7). A queue item is execution detail under a `JobID`.
-///
-/// Typing it (rather than a bare `String`) means a typo cannot silently cross
-/// wire a job id against every other id namespace the daemon carries (queue
-/// item ids, page ids, wiki ids). Mirrors the `QueueItemID` template.
-public struct JobID: Hashable, Codable, RawRepresentable, Sendable {
-    public let rawValue: String
-
-    public init(rawValue: String) {
-        self.rawValue = rawValue
-    }
-}
-
-extension JobID: Identifiable {
-    public var id: String { rawValue }
-}
-
-/// The caller half of a submission's idempotency key — the principal that
-/// submitted the job, as the transport boundary resolved it.
-public struct CallerID: Hashable, Codable, RawRepresentable, Sendable {
-    public let rawValue: String
-
-    public init(rawValue: String) {
-        self.rawValue = rawValue
-    }
-}
-
-/// The client-generated half of a submission's idempotency key. The same
-/// `(caller, wiki, submission)` key with the same recorded command returns
-/// the same job; the key is the durable form of `wiki.api.v1`'s
-/// `SubmissionId`.
-public struct SubmissionID: Hashable, Codable, RawRepresentable, Sendable {
-    public let rawValue: String
-
-    public init(rawValue: String) {
-        self.rawValue = rawValue
-    }
-}
+// The job-ledger identifier types (`JobID`, `CallerID`, `SubmissionID`)
+// moved to `WikiFSTypes` (`Sources/WikiFSTypes/JobID.swift`) — the same leaf
+// module as `QueueItemID` — so the app's `wiki.api.v1` session client can
+// carry typed job ids without depending on WikiFSCore. WikiFSCore re-exports
+// WikiFSTypes, so every existing importer sees them unchanged.
 
 // MARK: - Job lifecycle
 

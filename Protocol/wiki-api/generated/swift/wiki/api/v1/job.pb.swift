@@ -341,6 +341,88 @@ public nonisolated enum WikiAPIFailureReason: SwiftProtobuf.Enum, Swift.CaseIter
 
 }
 
+/// The transcription engine an extraction item runs. UNSPECIFIED (and an
+/// absent import_options) is the default: the caption route, the cheap
+/// registration-claimed path. ON_DEVICE_SPEECH is explicit user action
+/// only: it downloads media and burns minutes of compute.
+public nonisolated enum WikiAPITranscriptionIntent: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case captions // = 1
+  case onDeviceSpeech // = 2
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .captions
+    case 2: self = .onDeviceSpeech
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .captions: return 1
+    case .onDeviceSpeech: return 2
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [WikiAPITranscriptionIntent] = [
+    .unspecified,
+    .captions,
+    .onDeviceSpeech,
+  ]
+
+}
+
+/// The workload an extraction item runs. UNSPECIFIED (and an absent
+/// import_options) is the ordinary manual conversion.
+public nonisolated enum WikiAPIWorkloadIntent: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case importConversion // = 1
+  case refreshSource // = 2
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .importConversion
+    case 2: self = .refreshSource
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .importConversion: return 1
+    case .refreshSource: return 2
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [WikiAPIWorkloadIntent] = [
+    .unspecified,
+    .importConversion,
+    .refreshSource,
+  ]
+
+}
+
 /// One accepted submission's durable record. A client never infers success
 /// from a missing field or an unknown enum value: read `state` and
 /// `permitted_actions`.
@@ -840,6 +922,19 @@ public nonisolated struct WikiAPISubmitJobRequest: Sendable {
     set {intent = .ingest(newValue)}
   }
 
+  /// Additive (D8): the queue execution options the local app's import
+  /// surface sets on a submission. Absent means the server defaults. A
+  /// lint selection submission carries no input arm and names its targets
+  /// here. See ImportOptions.
+  public var importOptions: WikiAPIImportOptions {
+    get {_importOptions ?? WikiAPIImportOptions()}
+    set {_importOptions = newValue}
+  }
+  /// Returns true if `importOptions` has been explicitly set.
+  public var hasImportOptions: Bool {self._importOptions != nil}
+  /// Clears the value of `importOptions`. Subsequent reads from it will return its default value.
+  public mutating func clearImportOptions() {self._importOptions = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Input: Equatable, Sendable {
@@ -868,6 +963,7 @@ public nonisolated struct WikiAPISubmitJobRequest: Sendable {
 
   fileprivate var _wikiID: WikiAPIWikiId? = nil
   fileprivate var _submissionID: WikiAPISubmissionId? = nil
+  fileprivate var _importOptions: WikiAPIImportOptions? = nil
 }
 
 public nonisolated struct WikiAPIInlineInput: Sendable {
@@ -965,6 +1061,90 @@ public nonisolated struct WikiAPIIngestIntent: Sendable {
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+}
+
+/// Present with an empty page_ids list means whole-wiki lint; present with
+/// page ids means page-level lint; absent means normal ingestion.
+public nonisolated struct WikiAPILintSelection: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Empty = whole-wiki lint.
+  public var pageIds: [WikiAPIPageId] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Additive (D8): the queue execution options a submission can set beyond
+/// the input and intent arms. The server folds them into the import work
+/// it records for the accepted job; a field the server does not serve is
+/// rejected rather than dropped. Only meaningful with the intent arm that
+/// the field's stage belongs to.
+public nonisolated struct WikiAPIImportOptions: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Additional stored sources one ingestion processes, after the source
+  /// the request's `source` input arm names (the app's multi-source
+  /// ingest). Requires the `source` input arm; rejected with any other
+  /// input arm.
+  public var extraSources: [WikiAPISourceInput] = []
+
+  /// The lint selection. Requires the `ingest` intent and no input arm
+  /// (a lint job processes pages, not sources).
+  public var lint: WikiAPILintSelection {
+    get {_lint ?? WikiAPILintSelection()}
+    set {_lint = newValue}
+  }
+  /// Returns true if `lint` has been explicitly set.
+  public var hasLint: Bool {self._lint != nil}
+  /// Clears the value of `lint`. Subsequent reads from it will return its default value.
+  public mutating func clearLint() {self._lint = nil}
+
+  /// Stage-specific provider routing overrides, keyed by routing key. The
+  /// server serves `backend` (re-extraction backend override) and
+  /// `htmlBackend` (HTML format-route conversion backend override); an
+  /// unknown key is rejected.
+  public var stageRouting: Dictionary<String,String> = [:]
+
+  /// The transcription engine an extraction item runs. Requires the
+  /// `convert` intent when set to ON_DEVICE_SPEECH.
+  public var transcriptionIntent: WikiAPITranscriptionIntent {
+    get {_transcriptionIntent ?? .unspecified}
+    set {_transcriptionIntent = newValue}
+  }
+  /// Returns true if `transcriptionIntent` has been explicitly set.
+  public var hasTranscriptionIntent: Bool {self._transcriptionIntent != nil}
+  /// Clears the value of `transcriptionIntent`. Subsequent reads from it will return its default value.
+  public mutating func clearTranscriptionIntent() {self._transcriptionIntent = nil}
+
+  /// The workload an extraction item runs. Requires the `convert` intent
+  /// when not UNSPECIFIED.
+  public var workloadIntent: WikiAPIWorkloadIntent {
+    get {_workloadIntent ?? .unspecified}
+    set {_workloadIntent = newValue}
+  }
+  /// Returns true if `workloadIntent` has been explicitly set.
+  public var hasWorkloadIntent: Bool {self._workloadIntent != nil}
+  /// Clears the value of `workloadIntent`. Subsequent reads from it will return its default value.
+  public mutating func clearWorkloadIntent() {self._workloadIntent = nil}
+
+  /// Enqueue-time display names keyed by target id raw value (lint page
+  /// titles, source effective names). Purely recorded facts: they keep the
+  /// job's targets readable after the session index closes.
+  public var recordedNames: Dictionary<String,String> = [:]
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _lint: WikiAPILintSelection? = nil
+  fileprivate var _transcriptionIntent: WikiAPITranscriptionIntent? = nil
+  fileprivate var _workloadIntent: WikiAPIWorkloadIntent? = nil
 }
 
 public nonisolated struct WikiAPISubmitJobReply: Sendable {
@@ -1827,6 +2007,14 @@ nonisolated extension WikiAPIFailureReason: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0FAILURE_REASON_UNSPECIFIED\0\u{1}FAILURE_REASON_CONVERTER_FAILED\0\u{1}FAILURE_REASON_INPUT_UNSUPPORTED\0\u{1}FAILURE_REASON_INGESTION_FAILED\0\u{1}FAILURE_REASON_PROVIDER_UNAVAILABLE\0\u{1}FAILURE_REASON_INTERRUPTED\0\u{1}FAILURE_REASON_INTERNAL\0")
 }
 
+nonisolated extension WikiAPITranscriptionIntent: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0TRANSCRIPTION_INTENT_UNSPECIFIED\0\u{1}TRANSCRIPTION_INTENT_CAPTIONS\0\u{1}TRANSCRIPTION_INTENT_ON_DEVICE_SPEECH\0")
+}
+
+nonisolated extension WikiAPIWorkloadIntent: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0WORKLOAD_INTENT_UNSPECIFIED\0\u{1}WORKLOAD_INTENT_IMPORT_CONVERSION\0\u{1}WORKLOAD_INTENT_REFRESH_SOURCE\0")
+}
+
 nonisolated extension WikiAPIJob: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Job"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}job_id\0\u{3}wiki_id\0\u{3}submission_id\0\u{3}accepted_at\0\u{3}finished_at\0\u{1}revision\0\u{1}state\0\u{1}input\0\u{1}stages\0\u{1}outputs\0\u{3}awaiting_input\0\u{3}review_required\0\u{1}failure\0\u{3}retry_of\0\u{3}permitted_actions\0")
@@ -2406,7 +2594,7 @@ nonisolated extension WikiAPIRetryInfo: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension WikiAPISubmitJobRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SubmitJobRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}wiki_id\0\u{3}submission_id\0\u{1}inline\0\u{1}upload\0\u{1}source\0\u{1}convert\0\u{1}ingest\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}wiki_id\0\u{3}submission_id\0\u{1}inline\0\u{1}upload\0\u{1}source\0\u{1}convert\0\u{1}ingest\0\u{3}import_options\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2481,6 +2669,7 @@ nonisolated extension WikiAPISubmitJobRequest: SwiftProtobuf.Message, SwiftProto
           self.intent = .ingest(v)
         }
       }()
+      case 8: try { try decoder.decodeSingularMessageField(value: &self._importOptions) }()
       default: break
       }
     }
@@ -2523,6 +2712,9 @@ nonisolated extension WikiAPISubmitJobRequest: SwiftProtobuf.Message, SwiftProto
     }()
     case nil: break
     }
+    try { if let v = self._importOptions {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2531,6 +2723,7 @@ nonisolated extension WikiAPISubmitJobRequest: SwiftProtobuf.Message, SwiftProto
     if lhs._submissionID != rhs._submissionID {return false}
     if lhs.input != rhs.input {return false}
     if lhs.intent != rhs.intent {return false}
+    if lhs._importOptions != rhs._importOptions {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -2687,6 +2880,95 @@ nonisolated extension WikiAPIIngestIntent: SwiftProtobuf.Message, SwiftProtobuf.
   }
 
   public static func ==(lhs: WikiAPIIngestIntent, rhs: WikiAPIIngestIntent) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension WikiAPILintSelection: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".LintSelection"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}page_ids\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.pageIds) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.pageIds.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.pageIds, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: WikiAPILintSelection, rhs: WikiAPILintSelection) -> Bool {
+    if lhs.pageIds != rhs.pageIds {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension WikiAPIImportOptions: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ImportOptions"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}extra_sources\0\u{1}lint\0\u{3}stage_routing\0\u{3}transcription_intent\0\u{3}workload_intent\0\u{3}recorded_names\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.extraSources) }()
+      case 2: try { try decoder.decodeSingularMessageField(value: &self._lint) }()
+      case 3: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.stageRouting) }()
+      case 4: try { try decoder.decodeSingularEnumField(value: &self._transcriptionIntent) }()
+      case 5: try { try decoder.decodeSingularEnumField(value: &self._workloadIntent) }()
+      case 6: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.recordedNames) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.extraSources.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.extraSources, fieldNumber: 1)
+    }
+    try { if let v = self._lint {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    } }()
+    if !self.stageRouting.isEmpty {
+      try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: self.stageRouting, fieldNumber: 3)
+    }
+    try { if let v = self._transcriptionIntent {
+      try visitor.visitSingularEnumField(value: v, fieldNumber: 4)
+    } }()
+    try { if let v = self._workloadIntent {
+      try visitor.visitSingularEnumField(value: v, fieldNumber: 5)
+    } }()
+    if !self.recordedNames.isEmpty {
+      try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: self.recordedNames, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: WikiAPIImportOptions, rhs: WikiAPIImportOptions) -> Bool {
+    if lhs.extraSources != rhs.extraSources {return false}
+    if lhs._lint != rhs._lint {return false}
+    if lhs.stageRouting != rhs.stageRouting {return false}
+    if lhs._transcriptionIntent != rhs._transcriptionIntent {return false}
+    if lhs._workloadIntent != rhs._workloadIntent {return false}
+    if lhs.recordedNames != rhs.recordedNames {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

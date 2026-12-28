@@ -647,7 +647,25 @@ private func makeGRPCAdmissionCoordinator(
         listWikisHandler: { try GRPCRegistryMapping.listWikisReply(fromJSON: daemon.listWikis()) },
         registryMutations: makeGRPCStoreHandlers(daemon: daemon),
         wikiAPISourceReads: makeWikiAPISourceReads(daemon: daemon),
-        wikiAPIStoreResolver: { wikiID in daemon.wikiAPIStoreIfPrepared(wikiID: wikiID) })
+        wikiAPIStoreResolver: { wikiID in daemon.wikiAPIStoreIfPrepared(wikiID: wikiID) },
+        // The job surface's enqueue runs the full QueueItemRequest through
+        // the daemon's OWN queue engine — the ledger-only retryOfJobID a
+        // RetryJob records never rides the wire-shaped enqueueItem handler.
+        wikiAPIEnqueueRequest: { session, request, dedupeKey in
+            let input = QueueItemRequest(
+                queue: request.queue, wikiID: request.wikiID,
+                payload: request.payload, dedupeKey: dedupeKey,
+                retryOfJobID: request.retryOfJobID)
+            do {
+                try await daemon.prepareWiki(input.wikiID)
+                let result = try await daemon.performQueueOperation {
+                    try await $0.enqueue(input)
+                }
+                return result.value
+            } catch {
+                throw GRPCStoreMapping.queueFailure(error, operation: "SubmitJob enqueue")
+            }
+        })
 }
 
 /// The application-server listener's parsed startup (Phase 4,
@@ -778,7 +796,22 @@ private func startApplicationAPIServer(
         // The SAME store resolver and job-event wiring as the socket mount:
         // the caller context differs, the served surface does not.
         storeResolver: { wikiID in daemon.wikiAPIStoreIfPrepared(wikiID: wikiID) },
-        eventHub: coordinator.jobEventHub)
+        eventHub: coordinator.jobEventHub,
+        enqueueRequest: { session, request, dedupeKey in
+            let input = QueueItemRequest(
+                queue: request.queue, wikiID: request.wikiID,
+                payload: request.payload, dedupeKey: dedupeKey,
+                retryOfJobID: request.retryOfJobID)
+            do {
+                try await daemon.prepareWiki(input.wikiID)
+                let result = try await daemon.performQueueOperation {
+                    try await $0.enqueue(input)
+                }
+                return result.value
+            } catch {
+                throw GRPCStoreMapping.queueFailure(error, operation: "SubmitJob enqueue")
+            }
+        })
     let listener = ApplicationServerListener(
         configuration: .init(host: "127.0.0.1", port: setup.port),
         wikiAPIProvider: provider)
@@ -1110,6 +1143,9 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                             if let reason = item.admissionReason { row.admissionReason = reason }
                             if let checkedAt = item.admissionCheckedAt {
                                 row.admissionCheckedAt = try GRPCStoreMapping.queueTimestamp(milliseconds: checkedAt, operation: "GetQueueSnapshot admissionCheckedAt")
+                            }
+                            if let jobID = item.jobID {
+                                row.jobID = .with { $0.value = jobID.rawValue }
                             }
                             return row
                         }

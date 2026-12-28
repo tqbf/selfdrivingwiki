@@ -247,6 +247,11 @@ message SubmitJobRequest {
     // Empty in v1: all ingestion options come from server registrations.
     IngestIntent ingest = 7;
   }
+  // Additive (D8): the queue execution options the local app's import
+  // surface sets on a submission. Absent means the server defaults. A
+  // lint selection submission carries no input arm and names its targets
+  // here. See ImportOptions.
+  optional ImportOptions import_options = 8;
 }
 
 message InlineInput {
@@ -278,6 +283,62 @@ message ConvertIntent {
 // Empty in v1; arms may grow under new field numbers.
 message IngestIntent {
   reserved 1 to 16;
+}
+
+// The transcription engine an extraction item runs. UNSPECIFIED (and an
+// absent import_options) is the default: the caption route, the cheap
+// registration-claimed path. ON_DEVICE_SPEECH is explicit user action
+// only: it downloads media and burns minutes of compute.
+enum TranscriptionIntent {
+  TRANSCRIPTION_INTENT_UNSPECIFIED = 0;
+  TRANSCRIPTION_INTENT_CAPTIONS = 1;
+  TRANSCRIPTION_INTENT_ON_DEVICE_SPEECH = 2;
+}
+
+// The workload an extraction item runs. UNSPECIFIED (and an absent
+// import_options) is the ordinary manual conversion.
+enum WorkloadIntent {
+  WORKLOAD_INTENT_UNSPECIFIED = 0;
+  WORKLOAD_INTENT_IMPORT_CONVERSION = 1;
+  WORKLOAD_INTENT_REFRESH_SOURCE = 2;
+}
+
+// Present with an empty page_ids list means whole-wiki lint; present with
+// page ids means page-level lint; absent means normal ingestion.
+message LintSelection {
+  // Empty = whole-wiki lint.
+  repeated PageId page_ids = 1;
+}
+
+// Additive (D8): the queue execution options a submission can set beyond
+// the input and intent arms. The server folds them into the import work
+// it records for the accepted job; a field the server does not serve is
+// rejected rather than dropped. Only meaningful with the intent arm that
+// the field's stage belongs to.
+message ImportOptions {
+  // Additional stored sources one ingestion processes, after the source
+  // the request's `source` input arm names (the app's multi-source
+  // ingest). Requires the `source` input arm; rejected with any other
+  // input arm.
+  repeated SourceInput extra_sources = 1;
+  // The lint selection. Requires the `ingest` intent and no input arm
+  // (a lint job processes pages, not sources).
+  optional LintSelection lint = 2;
+  // Stage-specific provider routing overrides, keyed by routing key. The
+  // server serves `backend` (re-extraction backend override) and
+  // `htmlBackend` (HTML format-route conversion backend override); an
+  // unknown key is rejected.
+  map<string, string> stage_routing = 3;
+  // The transcription engine an extraction item runs. Requires the
+  // `convert` intent when set to ON_DEVICE_SPEECH.
+  optional TranscriptionIntent transcription_intent = 4;
+  // The workload an extraction item runs. Requires the `convert` intent
+  // when not UNSPECIFIED.
+  optional WorkloadIntent workload_intent = 5;
+  // Enqueue-time display names keyed by target id raw value (lint page
+  // titles, source effective names). Purely recorded facts: they keep the
+  // job's targets readable after the session index closes.
+  map<string, string> recorded_names = 6;
 }
 
 message SubmitJobReply {

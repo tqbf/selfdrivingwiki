@@ -58,7 +58,10 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         listWikisHandler: @escaping @Sendable () async throws -> AppDaemonListWikisReply,
         registryMutations: AppDaemonServiceProvider.Handlers? = nil,
         wikiAPISourceReads: ((inout WikiApiServiceProvider.Reads) -> Void)? = nil,
-        wikiAPIStoreResolver: (@Sendable (WikiID) -> GRDBWikiStore?)? = nil
+        wikiAPIStoreResolver: (@Sendable (WikiID) -> GRDBWikiStore?)? = nil,
+        wikiAPIEnqueueRequest: @escaping @Sendable (
+            DaemonSessionStore.SessionContext, QueueItemRequest, QueueItemDedupeKey
+        ) async throws -> QueueItemID
     ) throws {
         let store = DaemonSessionStore()
         let hub = DaemonRegistryEventHub()
@@ -86,7 +89,7 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
             store: store, hub: hub, listWikisHandler: listWikisHandler,
             registryMutations: registryMutations, wikiAPISourceReads: wikiAPISourceReads,
             queueStore: queueStore, storeResolver: wikiAPIStoreResolver,
-            eventHub: jobEventHub)
+            eventHub: jobEventHub, enqueueRequest: wikiAPIEnqueueRequest)
         let listener = try DaemonGRPCListener(
             containerDirectory: containerDirectory,
             provider: providers.appDaemon,
@@ -127,7 +130,10 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         wikiAPISourceReads: ((inout WikiApiServiceProvider.Reads) -> Void)?,
         queueStore: QueueStore? = nil,
         storeResolver: (@Sendable (WikiID) -> GRDBWikiStore?)? = nil,
-        eventHub: WikiApiJobEventHub? = nil
+        eventHub: WikiApiJobEventHub? = nil,
+        enqueueRequest: @escaping @Sendable (
+            DaemonSessionStore.SessionContext, QueueItemRequest, QueueItemDedupeKey
+        ) async throws -> QueueItemID
     ) -> (appDaemon: AppDaemonServiceProvider, wikiAPI: WikiApiServiceProvider) {
         var handlers = registryMutations ?? AppDaemonServiceProvider.Handlers(listWikis: listWikisHandler)
         handlers.listWikis = listWikisHandler
@@ -138,7 +144,7 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
             store: store, listWikisHandler: listWikisHandler,
             handlers: handlers, sourceReads: wikiAPISourceReads,
             queueStore: queueStore, storeResolver: storeResolver,
-            eventHub: eventHub)
+            eventHub: eventHub, enqueueRequest: enqueueRequest)
         return (appDaemon, wikiAPI)
     }
 
@@ -189,7 +195,14 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         // listeners (socket and trusted-proxy) pass the same shapes — the
         // caller context, not the transport, is what differs.
         storeResolver: (@Sendable (WikiID) -> GRDBWikiStore?)? = nil,
-        eventHub: WikiApiJobEventHub? = nil
+        eventHub: WikiApiJobEventHub? = nil,
+        // The daemon's OWN queue-engine enqueue (the full QueueItemRequest,
+        // ledger-only retryOfJobID included — the wire-shaped enqueueItem
+        // handler cannot carry it, and a RetryJob must create its new job
+        // with retry_of).
+        enqueueRequest: @escaping @Sendable (
+            DaemonSessionStore.SessionContext, QueueItemRequest, QueueItemDedupeKey
+        ) async throws -> QueueItemID
     ) -> WikiApiServiceProvider {
         var reads = WikiApiServiceProvider.Reads(
             listWikis: { _ in try await listWikisHandler() },
@@ -215,7 +228,8 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         let jobs: WikiApiServiceProvider.Jobs
         if let queueStore {
             let engine = WikiApiJobOperations.productionEngine(
-                handlers: handlers, storeResolver: storeResolver)
+                handlers: handlers, storeResolver: storeResolver,
+                enqueueRequest: enqueueRequest)
             jobs = WikiApiJobOperations.jobs(
                 queueStore: queueStore, uploadSessions: uploadSessions,
                 engine: engine, eventHub: eventHub)

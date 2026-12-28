@@ -163,7 +163,21 @@ struct WikiDaemonConnectionHealthTests {
         let coordinator = try DaemonGRPCAdmissionCoordinator(
             containerDirectory: directory,
             listWikisHandler: { AppDaemonListWikisReply() },
-            registryMutations: makeGRPCStoreHandlers(daemon: daemon))
+            registryMutations: makeGRPCStoreHandlers(daemon: daemon),
+            // The same full-request enqueue the production mounts run; this
+            // fixture never submits jobs, but the coordinator requires the
+            // real wiring shape.
+            wikiAPIEnqueueRequest: { session, request, dedupeKey in
+                let input = QueueItemRequest(
+                    queue: request.queue, wikiID: request.wikiID,
+                    payload: request.payload, dedupeKey: dedupeKey,
+                    retryOfJobID: request.retryOfJobID)
+                try await daemon.prepareWiki(input.wikiID)
+                let result = try await daemon.performQueueOperation {
+                    try await $0.enqueue(input)
+                }
+                return result.value
+            })
         daemon.installGRPCAdmissionCoordinator(coordinator)
 
         let (connection, listener, delegate) = try makeFixtureConnection(daemon: daemon)

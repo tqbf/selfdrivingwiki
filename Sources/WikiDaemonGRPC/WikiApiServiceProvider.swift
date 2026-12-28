@@ -792,7 +792,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             case nil:
                 throw WikiApiFailure.invalidRequest("SubmitJob requires one intent")
             }
-            let input: Jobs.Input
+            let input: Jobs.Input?
             switch message.input {
             case .inline(let inline):
                 guard inline.data.count <= Int(Self.maxInlineBytes) else {
@@ -816,14 +816,88 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                     contentVersionID: source.hasContentVersionID
                         ? source.contentVersionID.value : nil)
             case nil:
+                // A lint selection submission processes pages, not sources,
+                // so it carries no input arm — but only when the request
+                // actually says lint.
+                input = nil
+            }
+            let options = try Self.decodeImportOptions(message.importOptions)
+            if input == nil, options?.lint == nil {
                 throw WikiApiFailure.invalidRequest("SubmitJob requires one input")
+            }
+            // Cross-arm validation: every option names the arm its stage
+            // belongs to; an unserved combination is rejected, never
+            // dropped.
+            if let options {
+                if !options.extraSources.isEmpty, input?.isSourceArm != true {
+                    throw WikiApiFailure.invalidRequest(
+                        "SubmitJob import_options.extra_sources requires the source input arm")
+                }
+                if options.lint != nil, intent != .ingest || input != nil {
+                    throw WikiApiFailure.invalidRequest(
+                        "SubmitJob import_options.lint requires the ingest intent and no input arm")
+                }
+                if options.transcriptionIntent != nil || options.workloadIntent != nil,
+                   intent != .convert {
+                    throw WikiApiFailure.invalidRequest(
+                        "SubmitJob import_options transcription and workload intents require the convert intent")
+                }
             }
             let record = try await jobs.submit(session, .init(
                 caller: caller(session), wikiID: message.wikiID.value,
                 submissionID: message.submissionID.value,
-                input: input, intent: intent))
+                input: input, intent: intent, options: options))
             return GRPCCore.ServerResponse(message: .with { $0.job = Self.wireJob(record) })
         }
+    }
+
+    /// The stage-routing keys the daemon's extraction worker consumes
+    /// today — `StageRoutingKey` (`Sources/WikiFSCore/Core/QueueTypes.swift`):
+    /// the re-extraction backend override and the HTML format-route
+    /// conversion backend override. The values are raw strings here because
+    /// this module does not depend on WikiFSCore (D6, module purity).
+    static let servedStageRoutingKeys: Set<String> = ["backend", "htmlBackend"]
+
+    /// The additive `SubmitJobRequest.import_options` decode (D8). Every
+    /// option must name an arm the request actually carries; an unserved
+    /// value is `REASON_INVALID_REQUEST`, never a silently dropped field.
+    static func decodeImportOptions(
+        _ options: WikiAPIImportOptions?
+    ) throws -> Jobs.ImportOptions? {
+        guard let options else { return nil }
+        var stageRouting: [String: String] = [:]
+        for (key, value) in options.stageRouting {
+            guard Self.servedStageRoutingKeys.contains(key) else {
+                throw WikiApiFailure.invalidRequest(
+                    "SubmitJob import_options.stage_routing key \(key) is not served")
+            }
+            stageRouting[key] = value
+        }
+        let transcription: Jobs.TranscriptionIntent? = switch options.transcriptionIntent {
+        case .captions: Jobs.TranscriptionIntent.captions
+        case .onDeviceSpeech: Jobs.TranscriptionIntent.onDeviceSpeech
+        case .unspecified, .UNRECOGNIZED: nil
+        }
+        let workload: Jobs.WorkloadIntent? = switch options.workloadIntent {
+        case .importConversion: Jobs.WorkloadIntent.importConversion
+        case .refreshSource: Jobs.WorkloadIntent.refreshSource
+        case .unspecified, .UNRECOGNIZED: nil
+        }
+        let decoded = Jobs.ImportOptions(
+            extraSources: options.extraSources.map {
+                .init(
+                    sourceID: $0.sourceID.value,
+                    contentVersionID: $0.hasContentVersionID
+                        ? $0.contentVersionID.value : nil)
+            },
+            lint: options.hasLint
+                ? .init(pageIDs: options.lint.pageIds.map(\.value)) : nil,
+            stageRouting: stageRouting,
+            transcriptionIntent: transcription,
+            workloadIntent: workload,
+            recordedNames: options.recordedNames)
+        guard !decoded.isEmpty else { return nil }
+        return decoded
     }
 
     public func findSubmission(

@@ -76,6 +76,13 @@ extension WikiApiServiceProvider {
             /// A stored source content version, re-read instead of
             /// re-uploaded.
             case source(sourceID: String, contentVersionID: String?)
+
+            /// Whether the arm names stored sources (the only arm
+            /// `import_options.extra_sources` may ride).
+            public var isSourceArm: Bool {
+                if case .source = self { return true }
+                return false
+            }
         }
 
         /// One `SubmitJob` intent arm. Both arms are empty in v1; the arm
@@ -85,22 +92,107 @@ extension WikiApiServiceProvider {
             case ingest
         }
 
+        /// The transcription engine an extraction item runs. Raw values are
+        /// the `QueueItemPayload.TranscriptionIntent` persistence contract.
+        public enum TranscriptionIntent: String, Sendable, Equatable {
+            case captions
+            case onDeviceSpeech = "on-device-speech"
+        }
+
+        /// The workload an extraction item runs. Raw values are the
+        /// `QueueItemPayload.WorkloadIntent` persistence contract.
+        public enum WorkloadIntent: String, Sendable, Equatable {
+            case importConversion = "import-conversion"
+            case refreshSource = "refresh-source"
+        }
+
+        /// The additive `SubmitJobRequest.import_options` (D8): the queue
+        /// execution options the app's import surface sets beyond the input
+        /// and intent arms. The adapter (`WikiApiJobOperations.submit`)
+        /// folds them into the accepted job's queue payload; the provider
+        /// validates that every option names an arm the request carries.
+        public struct ImportOptions: Sendable, Equatable {
+            /// One additional stored source of a multi-source ingest.
+            public struct SourceRef: Sendable, Equatable {
+                public let sourceID: String
+                public let contentVersionID: String?
+
+                public init(sourceID: String, contentVersionID: String?) {
+                    self.sourceID = sourceID
+                    self.contentVersionID = contentVersionID
+                }
+            }
+
+            /// A lint selection. An empty `pageIDs` means whole-wiki lint.
+            public struct LintSelection: Sendable, Equatable {
+                public let pageIDs: [String]
+
+                public init(pageIDs: [String]) {
+                    self.pageIDs = pageIDs
+                }
+            }
+
+            /// Additional stored sources, after the `source` input arm's.
+            public let extraSources: [SourceRef]
+            /// The lint selection; nil means normal ingestion.
+            public let lint: LintSelection?
+            /// Stage-specific provider routing overrides, keyed by routing
+            /// key (`backend`, `htmlBackend`).
+            public let stageRouting: [String: String]
+            /// The transcription engine an extraction item runs; nil is the
+            /// caption-route default.
+            public let transcriptionIntent: TranscriptionIntent?
+            /// The workload an extraction item runs; nil is the ordinary
+            /// manual conversion.
+            public let workloadIntent: WorkloadIntent?
+            /// Enqueue-time display names keyed by target id raw value.
+            public let recordedNames: [String: String]
+
+            public init(
+                extraSources: [SourceRef] = [],
+                lint: LintSelection? = nil,
+                stageRouting: [String: String] = [:],
+                transcriptionIntent: TranscriptionIntent? = nil,
+                workloadIntent: WorkloadIntent? = nil,
+                recordedNames: [String: String] = [:]
+            ) {
+                self.extraSources = extraSources
+                self.lint = lint
+                self.stageRouting = stageRouting
+                self.transcriptionIntent = transcriptionIntent
+                self.workloadIntent = workloadIntent
+                self.recordedNames = recordedNames
+            }
+
+            /// True when no field carries a value — an empty options
+            /// message is accepted and behaves like an absent one.
+            public var isEmpty: Bool {
+                self == ImportOptions()
+            }
+        }
+
         public struct SubmitCommand: Sendable {
             public let caller: JobCaller
             public let wikiID: String
             public let submissionID: String
-            public let input: Input
+            /// The request's input arm. nil only for a lint selection
+            /// submission, which processes pages, not sources.
+            public let input: Input?
             public let intent: Intent
+            /// The additive import options; nil means the request carried
+            /// none.
+            public let options: ImportOptions?
 
             public init(
                 caller: JobCaller, wikiID: String, submissionID: String,
-                input: Input, intent: Intent
+                input: Input?, intent: Intent, options: ImportOptions? = nil
             ) {
                 self.caller = caller
                 self.wikiID = wikiID
                 self.submissionID = submissionID
                 self.input = input
                 self.intent = intent
+                self.options = options
             }
         }
 

@@ -132,6 +132,57 @@ public final class WikiApiSessionClient: @unchecked Sendable {
         }
     }
 
+    // MARK: - Job operations (the app's enqueue/cancel/retry adoption,
+    // decisions D4/D7 of plans/single-application-api.md)
+
+    /// Submit one import job. The caller builds the request (the queue
+    /// command client maps the app's `QueueItemRequest` onto it, additive
+    /// import options included); this method carries the wire call and the
+    /// contract's error-detail mapping.
+    public func submitJob(_ request: WikiAPISubmitJobRequest) async throws -> WikiAPISubmitJobReply {
+        try await unary(request) { request, options in
+            try await self.stub.submitJob(request: request, options: options)
+        }
+    }
+
+    /// One job's current record.
+    public func getJob(wikiID: WikiID, jobID: JobID) async throws -> WikiAPIGetJobReply {
+        try await unary(WikiAPIGetJobRequest.with { request in
+            request.wikiID = .with { $0.value = wikiID.rawValue }
+            request.jobID = .with { $0.value = jobID.rawValue }
+        }) { request, options in
+            try await self.stub.getJob(request: request, options: options)
+        }
+    }
+
+    /// Cancel one job. Always safe per the contract: a cancel on a finished
+    /// job returns that finished state and is not an error.
+    public func cancelJob(wikiID: WikiID, jobID: JobID) async throws -> WikiAPICancelJobReply {
+        try await unary(WikiAPICancelJobRequest.with { request in
+            request.wikiID = .with { $0.value = wikiID.rawValue }
+            request.jobID = .with { $0.value = jobID.rawValue }
+        }) { request, options in
+            try await self.stub.cancelJob(request: request, options: options)
+        }
+    }
+
+    /// Retry one failed job. The contract's Retry rule: this creates a NEW
+    /// job whose `retry_of.original_job_id` names the failed job — a
+    /// retried import appears as a new queue item, not the same item
+    /// re-queued. `submissionID` is the caller's idempotency key for THIS
+    /// retry.
+    public func retryJob(
+        wikiID: WikiID, jobID: JobID, submissionID: SubmissionID
+    ) async throws -> WikiAPIRetryJobReply {
+        try await unary(WikiAPIRetryJobRequest.with { request in
+            request.wikiID = .with { $0.value = wikiID.rawValue }
+            request.jobID = .with { $0.value = jobID.rawValue }
+            request.submissionID = .with { $0.value = submissionID.rawValue }
+        }) { request, options in
+            try await self.stub.retryJob(request: request, options: options)
+        }
+    }
+
     // MARK: - Internals
 
     private func unary<Request: Sendable, Reply>(

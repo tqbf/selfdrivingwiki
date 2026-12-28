@@ -864,7 +864,7 @@ extension AppDaemonAppDaemon {
         /// > The FIRST workload call on a session: version + capability handshake.
         /// > Always authenticated (missing/expired/revoked credential fails here
         /// > before anything else).
-        /// > api-scope: pending-public(#1528)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonGetCapabilitiesRequest` messages.
@@ -904,7 +904,7 @@ extension AppDaemonAppDaemon {
         /// > Live registry events. Server-streaming. Ends only on client cancel or
         /// > session revocation; daemon-side overflow/epoch change fails the stream
         /// > with RESYNC_REQUIRED and the client resyncs from authoritative state.
-        /// > api-scope: pending-public(#1531)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonSubscribeEventsRequest` messages.
@@ -1174,7 +1174,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1529)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonBeginPayloadUploadRequest` messages.
@@ -1192,7 +1192,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1529)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonAppendPayloadChunkRequest` messages.
@@ -1210,7 +1210,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1529)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A streaming request of `AppDaemonCommitPayloadUploadRequest` messages.
@@ -1860,7 +1860,7 @@ extension AppDaemonAppDaemon {
         /// > The FIRST workload call on a session: version + capability handshake.
         /// > Always authenticated (missing/expired/revoked credential fails here
         /// > before anything else).
-        /// > api-scope: pending-public(#1528)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetCapabilitiesRequest` message.
@@ -1900,7 +1900,7 @@ extension AppDaemonAppDaemon {
         /// > Live registry events. Server-streaming. Ends only on client cancel or
         /// > session revocation; daemon-side overflow/epoch change fails the stream
         /// > with RESYNC_REQUIRED and the client resyncs from authoritative state.
-        /// > api-scope: pending-public(#1531)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSubscribeEventsRequest` message.
@@ -2170,7 +2170,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1529)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonBeginPayloadUploadRequest` message.
@@ -2188,7 +2188,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1529)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonAppendPayloadChunkRequest` message.
@@ -2206,7 +2206,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1529)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCommitPayloadUploadRequest` message.
@@ -2854,7 +2854,7 @@ extension AppDaemonAppDaemon {
         /// > The FIRST workload call on a session: version + capability handshake.
         /// > Always authenticated (missing/expired/revoked credential fails here
         /// > before anything else).
-        /// > api-scope: pending-public(#1528)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonGetCapabilitiesRequest` message.
@@ -2894,7 +2894,7 @@ extension AppDaemonAppDaemon {
         /// > Live registry events. Server-streaming. Ends only on client cancel or
         /// > session revocation; daemon-side overflow/epoch change fails the stream
         /// > with RESYNC_REQUIRED and the client resyncs from authoritative state.
-        /// > api-scope: pending-public(#1531)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonSubscribeEventsRequest` message.
@@ -3165,7 +3165,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1529)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonBeginPayloadUploadRequest` message.
@@ -3183,7 +3183,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1529)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonAppendPayloadChunkRequest` message.
@@ -3201,7 +3201,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1529)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A `AppDaemonCommitPayloadUploadRequest` message.
@@ -5767,7 +5767,7 @@ extension AppDaemonAppDaemon {
         /// > The FIRST workload call on a session: version + capability handshake.
         /// > Always authenticated (missing/expired/revoked credential fails here
         /// > before anything else).
-        /// > api-scope: pending-public(#1528)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetCapabilitiesRequest` message.
@@ -5817,7 +5817,7 @@ extension AppDaemonAppDaemon {
         /// > Live registry events. Server-streaming. Ends only on client cancel or
         /// > session revocation; daemon-side overflow/epoch change fails the stream
         /// > with RESYNC_REQUIRED and the client resyncs from authoritative state.
-        /// > api-scope: pending-public(#1531)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSubscribeEventsRequest` message.
@@ -6162,7 +6162,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1529)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonBeginPayloadUploadRequest` message.
@@ -6185,7 +6185,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1529)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonAppendPayloadChunkRequest` message.
@@ -6208,7 +6208,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1529)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCommitPayloadUploadRequest` message.
@@ -7052,7 +7052,7 @@ extension AppDaemonAppDaemon {
         /// > The FIRST workload call on a session: version + capability handshake.
         /// > Always authenticated (missing/expired/revoked credential fails here
         /// > before anything else).
-        /// > api-scope: pending-public(#1528)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonGetCapabilitiesRequest` message.
@@ -7124,7 +7124,7 @@ extension AppDaemonAppDaemon {
         /// > Live registry events. Server-streaming. Ends only on client cancel or
         /// > session revocation; daemon-side overflow/epoch change fails the stream
         /// > with RESYNC_REQUIRED and the client resyncs from authoritative state.
-        /// > api-scope: pending-public(#1531)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonSubscribeEventsRequest` message.
@@ -7632,7 +7632,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1529)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonBeginPayloadUploadRequest` message.
@@ -7666,7 +7666,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1529)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonAppendPayloadChunkRequest` message.
@@ -7700,7 +7700,7 @@ extension AppDaemonAppDaemon {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > api-scope: pending-public(#1529)
+        /// > api-scope: internal
         ///
         /// - Parameters:
         ///   - request: A request containing a single `AppDaemonCommitPayloadUploadRequest` message.
@@ -8896,7 +8896,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     /// > The FIRST workload call on a session: version + capability handshake.
     /// > Always authenticated (missing/expired/revoked credential fails here
     /// > before anything else).
-    /// > api-scope: pending-public(#1528)
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonGetCapabilitiesRequest` message.
@@ -8958,7 +8958,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     /// > Live registry events. Server-streaming. Ends only on client cancel or
     /// > session revocation; daemon-side overflow/epoch change fails the stream
     /// > with RESYNC_REQUIRED and the client resyncs from authoritative state.
-    /// > api-scope: pending-public(#1531)
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonSubscribeEventsRequest` message.
@@ -9391,7 +9391,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > api-scope: pending-public(#1529)
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonBeginPayloadUploadRequest` message.
@@ -9420,7 +9420,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > api-scope: pending-public(#1529)
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonAppendPayloadChunkRequest` message.
@@ -9449,7 +9449,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > api-scope: pending-public(#1529)
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - request: A request containing a single `AppDaemonCommitPayloadUploadRequest` message.
@@ -10478,7 +10478,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     /// > The FIRST workload call on a session: version + capability handshake.
     /// > Always authenticated (missing/expired/revoked credential fails here
     /// > before anything else).
-    /// > api-scope: pending-public(#1528)
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -10548,7 +10548,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     /// > Live registry events. Server-streaming. Ends only on client cancel or
     /// > session revocation; daemon-side overflow/epoch change fails the stream
     /// > with RESYNC_REQUIRED and the client resyncs from authoritative state.
-    /// > api-scope: pending-public(#1531)
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -11041,7 +11041,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > api-scope: pending-public(#1529)
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -11074,7 +11074,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > api-scope: pending-public(#1529)
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -11107,7 +11107,7 @@ extension AppDaemonAppDaemon.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > api-scope: pending-public(#1529)
+    /// > api-scope: internal
     ///
     /// - Parameters:
     ///   - message: request message to send.

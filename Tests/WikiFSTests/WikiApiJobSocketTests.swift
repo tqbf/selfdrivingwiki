@@ -253,7 +253,8 @@ struct WikiApiJobSocketTests {
             return metadata
         }
 
-        private func submit(_ message: WikiAPISubmitJobRequest, bearer: String)
+        /// The full-request submit helper the option-carriage tests use.
+        func submit(_ message: WikiAPISubmitJobRequest, bearer: String)
             async throws -> WikiAPISubmitJobReply {
             try await stub.submitJob(
                 request: ClientRequest(
@@ -635,6 +636,216 @@ struct WikiApiJobSocketTests {
             caller: .init(login: WikiApiJobSocketTests.fixtureCaller, connectionID: "job-dupe"),
             wikiID: WikiApiJobSocketTests.fixtureWikiID, submissionID: submissionID)
         #expect(try harness.queueStore.item(forDedupeKey: dedupeKey) != nil)
+    }
+
+    @Test("ImportOptions carry every conversion payload field to the queue item")
+    func convertImportOptionsCarryEveryPayloadField() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-options-convert")
+
+        // The extraction-surface payload: routing overrides, the
+        // on-device-speech transcription intent, the import-conversion
+        // workload intent, and recorded display names.
+        let sourceID = "01" + String(repeating: "A", count: 24)
+        let reply = try await client.submit(.with {
+            $0.wikiID = .with { $0.value = Self.fixtureWikiID }
+            $0.submissionID = .with { $0.value = "01JSUBMISSION00000000000011" }
+            $0.input = .source(.with {
+                $0.sourceID = .with { $0.value = sourceID }
+            })
+            $0.convert = .init()
+            $0.importOptions = .with {
+                $0.stageRouting = ["backend": "applePDF", "htmlBackend": "webkit"]
+                $0.transcriptionIntent = .onDeviceSpeech
+                $0.workloadIntent = .importConversion
+                $0.recordedNames = [sourceID: "Recorded source name"]
+            }
+        }, bearer: bearer)
+
+        let item = try #require(try harness.queueStore.item(
+            forJobID: JobID(rawValue: reply.job.jobID.value)))
+        #expect(item.queue == .extraction)
+        #expect(item.payload.sourceIDs == [SourceID(rawValue: sourceID)])
+        #expect(item.payload.stageRouting == ["backend": "applePDF", "htmlBackend": "webkit"])
+        #expect(item.payload.transcriptionIntent == .onDeviceSpeech)
+        #expect(item.payload.workloadIntent == .importConversion)
+        #expect(item.payload.recordedNames == [sourceID: "Recorded source name"])
+    }
+
+    @Test("ImportOptions extra_sources carry a multi-source ingest payload")
+    func ingestExtraSourcesCarryMultiSourcePayload() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-options-extras")
+
+        // The ingestion surface's multi-source payload: the `source` input
+        // arm names the first source, `extra_sources` appends the rest.
+        let first = "01" + String(repeating: "B", count: 24)
+        let second = "01" + String(repeating: "C", count: 24)
+        let third = "01" + String(repeating: "D", count: 24)
+        let reply = try await client.submit(.with {
+            $0.wikiID = .with { $0.value = Self.fixtureWikiID }
+            $0.submissionID = .with { $0.value = "01JSUBMISSION00000000000012" }
+            $0.input = .source(.with {
+                $0.sourceID = .with { $0.value = first }
+            })
+            $0.ingest = .init()
+            $0.importOptions = .with {
+                $0.extraSources = [
+                    .with { $0.sourceID = .with { $0.value = second } },
+                    .with { $0.sourceID = .with { $0.value = third } },
+                ]
+                $0.recordedNames = [first: "First", second: "Second", third: "Third"]
+            }
+        }, bearer: bearer)
+
+        let item = try #require(try harness.queueStore.item(
+            forJobID: JobID(rawValue: reply.job.jobID.value)))
+        #expect(item.queue == .ingestion)
+        #expect(item.payload.sourceIDs == [
+            SourceID(rawValue: first), SourceID(rawValue: second), SourceID(rawValue: third),
+        ])
+        #expect(item.payload.recordedNames == [
+            first: "First", second: "Second", third: "Third",
+        ])
+    }
+
+    @Test("A lint selection submission carries no input arm and names the targets")
+    func lintSelectionSubmissionCarriesTheSelection() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-options-lint")
+
+        // Page-level lint: `lint` present with page ids, no input arm.
+        let pageA = "01" + String(repeating: "E", count: 24)
+        let pageB = "01" + String(repeating: "F", count: 24)
+        let paged = try await client.submit(.with {
+            $0.wikiID = .with { $0.value = Self.fixtureWikiID }
+            $0.submissionID = .with { $0.value = "01JSUBMISSION00000000000013" }
+            $0.ingest = .init()
+            $0.importOptions = .with {
+                $0.lint = .with {
+                    $0.pageIds = [
+                        .with { $0.value = pageA }, .with { $0.value = pageB },
+                    ]
+                }
+                $0.recordedNames = [pageA: "Page A", pageB: "Page B"]
+            }
+        }, bearer: bearer)
+        let pagedItem = try #require(try harness.queueStore.item(
+            forJobID: JobID(rawValue: paged.job.jobID.value)))
+        #expect(pagedItem.payload.sourceIDs == [])
+        #expect(pagedItem.payload.lintPageIDs == [PageID(rawValue: pageA), PageID(rawValue: pageB)])
+        #expect(pagedItem.payload.recordedNames == [pageA: "Page A", pageB: "Page B"])
+
+        // Whole-wiki lint: `lint` present with an EMPTY page id list.
+        let wholeWiki = try await client.submit(.with {
+            $0.wikiID = .with { $0.value = Self.fixtureWikiID }
+            $0.submissionID = .with { $0.value = "01JSUBMISSION00000000000014" }
+            $0.ingest = .init()
+            $0.importOptions = .with {
+                $0.lint = .with { $0.pageIds = [] }
+            }
+        }, bearer: bearer)
+        let wholeWikiItem = try #require(try harness.queueStore.item(
+            forJobID: JobID(rawValue: wholeWiki.job.jobID.value)))
+        #expect(wholeWikiItem.payload.lintPageIDs == [])
+    }
+
+    @Test("Unserved import-option combinations are rejected, never dropped")
+    func unservedImportOptionCombinationsFail() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-options-invalid")
+        let sourceID = "01" + String(repeating: "0", count: 24)
+
+        // extra_sources with a non-source input arm.
+        do {
+            _ = try await client.submit(.with {
+                $0.wikiID = .with { $0.value = Self.fixtureWikiID }
+                $0.submissionID = .with { $0.value = "01JSUBMISSION00000000000015" }
+                $0.inline = .with {
+                    $0.displayName = "inline.md"
+                    $0.data = Self.inlineBytes
+                }
+                $0.convert = .init()
+                $0.importOptions = .with {
+                    $0.extraSources = [
+                        .with { $0.sourceID = .with { $0.value = sourceID } }
+                    ]
+                }
+            }, bearer: bearer)
+            Issue.record("extra_sources with an inline input arm must fail")
+        } catch {
+            _ = try Self.requireDetail(
+                error, code: .invalidArgument, reason: .invalidRequest)
+        }
+
+        // A lint selection with an input arm.
+        do {
+            _ = try await client.submit(.with {
+                $0.wikiID = .with { $0.value = Self.fixtureWikiID }
+                $0.submissionID = .with { $0.value = "01JSUBMISSION00000000000016" }
+                $0.input = .source(.with {
+                    $0.sourceID = .with { $0.value = sourceID }
+                })
+                $0.ingest = .init()
+                $0.importOptions = .with {
+                    $0.lint = .with { $0.pageIds = [] }
+                }
+            }, bearer: bearer)
+            Issue.record("a lint selection with an input arm must fail")
+        } catch {
+            _ = try Self.requireDetail(
+                error, code: .invalidArgument, reason: .invalidRequest)
+        }
+
+        // An execution intent that names another arm's stage.
+        do {
+            _ = try await client.submit(.with {
+                $0.wikiID = .with { $0.value = Self.fixtureWikiID }
+                $0.submissionID = .with { $0.value = "01JSUBMISSION00000000000017" }
+                $0.input = .source(.with {
+                    $0.sourceID = .with { $0.value = sourceID }
+                })
+                $0.ingest = .init()
+                $0.importOptions = .with {
+                    $0.workloadIntent = .importConversion
+                }
+            }, bearer: bearer)
+            Issue.record("a workload intent on the ingest arm must fail")
+        } catch {
+            _ = try Self.requireDetail(
+                error, code: .invalidArgument, reason: .invalidRequest)
+        }
+
+        // A stage-routing key the server does not serve.
+        do {
+            _ = try await client.submit(.with {
+                $0.wikiID = .with { $0.value = Self.fixtureWikiID }
+                $0.submissionID = .with { $0.value = "01JSUBMISSION00000000000018" }
+                $0.input = .source(.with {
+                    $0.sourceID = .with { $0.value = sourceID }
+                })
+                $0.convert = .init()
+                $0.importOptions = .with {
+                    $0.stageRouting = ["unknown-key": "value"]
+                }
+            }, bearer: bearer)
+            Issue.record("an unserved stage-routing key must fail")
+        } catch {
+            _ = try Self.requireDetail(
+                error, code: .invalidArgument, reason: .invalidRequest)
+        }
     }
 
     @Test("A sealed-upload submission verifies the digest and stores the bytes")

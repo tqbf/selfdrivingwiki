@@ -24,6 +24,14 @@ message QueueItemId {
   string value = 1;
 }
 
+// The ledger job one queue item is execution detail under (decision D7 of
+// plans/single-application-api.md). Values mirror `wiki.api.v1` `JobId`:
+// the same ULID strings, a separate message (D6 — the packages do not
+// share types).
+message JobId {
+  string value = 1;
+}
+
 // Ownership epoch over uint64: daemon-assigned, monotonic within one
 // daemon process lifetime.
 message QueueOwnershipEpoch {
@@ -98,6 +106,11 @@ message QueueSnapshotRow {
   optional string admission_reason = 14;
   google.protobuf.Timestamp admission_checked_at = 15;
   QueueWorkKind work_kind = 16;
+  // The ledger job this item is execution detail under (decision D7).
+  // Present for every import item since the Phase 1 ledger migration;
+  // absent for rows persisted before it. The app maps an item to its job
+  // through this field.
+  optional JobId job_id = 17;
 }
 
 message GetQueueSnapshotReply {
