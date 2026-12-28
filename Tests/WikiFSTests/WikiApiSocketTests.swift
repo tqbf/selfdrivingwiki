@@ -156,7 +156,7 @@ struct WikiApiSocketTests {
             let provider = AppDaemonServiceProvider(
                 store: store,
                 hub: hub,
-                handlers: .init(listWikis: { AppDaemonListWikisReply() }))
+                handlers: .init(resolveWiki: { _ in AppDaemonResolveWikiReply() }))
             // The FULL served surface: reads AND uploads AND the job ledger
             // with its event hub — the same mount shape production runs, so
             // the all-served contract test can assert on the real wiring.
@@ -718,7 +718,9 @@ struct WikiApiSocketTests {
             expiresAt: Date().addingTimeInterval(60)))
         defer { appClient.close() }
         try await appClient.bootstrap()
-        _ = try await appClient.listWikis()
+        _ = try await appClient.resolveWiki(.with {
+            $0.id = .with { $0.value = Self.fixtureWikiID }
+        })
 
         // Revoking BOTH sessions fails BOTH services with their typed
         // UNAUTHENTICATED failures — one authorization path (D10).
@@ -731,7 +733,9 @@ struct WikiApiSocketTests {
             _ = try Self.requireDetail(error, code: .unauthenticated, reason: .unauthenticated)
         }
         do {
-            _ = try await appClient.listWikis()
+            _ = try await appClient.resolveWiki(.with {
+                $0.id = .with { $0.value = Self.fixtureWikiID }
+            })
             Issue.record("revoked bearer must fail on the app–daemon service")
         } catch let failure as AppDaemonFailure {
             #expect(failure.code == .unauthenticated)

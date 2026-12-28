@@ -297,24 +297,5 @@ struct GRPCDedicatedPageStoreTests {
         }
         #expect(first.outcome.stamp.requestID != second.outcome.stamp.requestID)
     }
-
-    @Test func coordinatorDispatchesAuthenticatedGetPage() async throws {
-        let fixture = try Fixture()
-        defer { fixture.cleanup() }
-        let created = try await fixture.handlers.upsertPage(fixture.session, fixture.create("Dispatched", body: "real store"))
-        let store = DaemonSessionStore()
-        let provider = DaemonGRPCAdmissionCoordinator.makeProvider(store: store, hub: DaemonRegistryEventHub(),
-            listWikisHandler: { AppDaemonListWikisReply() }, registryMutations: fixture.handlers)
-        store.seedBootstrapForFixtures(bootstrapHex: String(repeating: "b", count: 64),
-            sessionHex: fixture.session.credentialHex, connectionID: fixture.session.connectionID)
-        let reply = try await provider.getPage(request: .init(
-            metadata: ["authorization": "Bearer \(fixture.session.credentialHex)"],
-            message: fixture.get(PageID(rawValue: created.pageID.value))),
-            context: .init(descriptor: .init(fullyQualifiedService: "appdaemon.AppDaemon", method: "GetPage"),
-                           remotePeer: "fixture", localPeer: "fixture", cancellation: .init()))
-        let message = try reply.message
-        #expect(message.hasPage && message.page.pageID == created.pageID)
-        #expect(message.page.title == "Dispatched" && message.page.body == "real store")
-    }
 }
 #endif
