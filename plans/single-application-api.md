@@ -3,10 +3,11 @@
 Status: **Phases 0, 1, 3, and 4 are implemented. Phase 2 is in progress.**
 Every operation of `wiki.api.v1` is served on the socket. The application
 server serves the reads behind the trusted proxy. The app reads pages,
-page lists, and wikis through `wiki.api.v1`. App adoption of uploads and
-jobs and the retirement of the adopted app–daemon copies remain in
-Phase 2. Phase 5 remains gated by its conditions. Decisions D1–D10 were
-settled in planning on 2026-12-26.
+page lists, and wikis through `wiki.api.v1`. The app–daemon workload
+contract is gRPC only, and XPC carries admission and the service
+lifecycle. App adoption of uploads and jobs and the retirement of the
+adopted app–daemon copies remain in Phase 2. Phase 5 remains gated by its
+conditions. Decisions D1–D10 were settled in planning on 2026-12-26.
 
 ## Why this plan exists
 
@@ -97,24 +98,18 @@ run the same authorization code and the same tests.
   store selector."
 - **Admission, capabilities, registry reads, and the event stream have run
   on gRPC since the first slice** (#1487).
-- **Queue and chat reconciliation happened in Phase 0.** The call-site
-  check found queue commands on gRPC in production
-  (`GRPCQueueCommandClient`, #1498) and the queue and chat event streams
-  on the XPC workload client. Phase 3 moved `StartChat`, `ContinueChat`,
-  and `SendChatMessage` onto the coordinator's gRPC session. The daemon
-  answers a gRPC `StartChat` request that carries a thinking override
-  with a typed capability mismatch and creates no chat, because the
-  handler rejects non-empty `thinking_options` by design (#1496), where
-  the legacy XPC route accepted the override; no app-side call site
-  constructs `ChatStartRequest` today, so no production path reaches
-  this divergence. `GetChatDiagnostics`, `ResetChatDiagnostics`, and
-  `ResolveChatPermission` keep XPC workload wrappers because the daemon
-  answers them over gRPC with typed capability-mismatch failures
-  (#1496): the schema messages cannot carry the export-reference
-  binding or the pending-permission request ID. Chat events still ride
-  the XPC workload client stream. `RelinquishQueue` has an XPC workload
-  wrapper and no production gRPC call site. `OpenStore`, `CloseStore`,
-  `GetStoreChangeToken`, and `ResolveWiki` have no client wrapper.
+- **The app–daemon workload contract is gRPC only (2026-12-28).** XPC
+  carries admission and the service lifecycle. The last XPC workload calls
+  moved in four slices. Queue and chat events ride the gRPC
+  `SubscribeEvents` families. The four extraction-queue controls and the
+  completion wait ride gRPC. The three chat diagnostics and permission RPCs
+  ride the gRPC session after an additive schema change. The health probe
+  bootstraps a gRPC session. The XPC protocol declares `grpcAdmission` and
+  the env-gated signed-extractor probe, and nothing else.
+  `AppDaemonBootstrapOnlyContractTests` pins that set. The daemon answers a
+  gRPC `StartChat` request that carries a thinking override with a typed
+  capability mismatch and creates no chat (#1496). No app call site
+  constructs `ChatStartRequest` today.
 - **The coverage test classifies by the reconciled status and enforces the
   tag gate.** `AppDaemonProtoCoverageTests` carries the production and
   schema-only sets from the call-site reconciliation. It fails on an
