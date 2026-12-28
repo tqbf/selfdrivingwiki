@@ -20,6 +20,15 @@ actor DaemonChatDiagnostics {
     private var recordsByBucket: [Bucket: [StoredRecord]] = [:]
     private var droppedRecordsByBucket: [Bucket: Int] = [:]
     private var droppedBytesByBucket: [Bucket: Int] = [:]
+    /// The export the daemon handed out most recently and has not seen an
+    /// acknowledgement for. The reset echoes this binding, so a stale
+    /// acknowledgement cannot rotate a newer ring.
+    private var outstandingExport: OutstandingExport?
+
+    private struct OutstandingExport: Sendable {
+        let processIdentity: String
+        let exportReference: String
+    }
 
     func record(
         stage: ChatDiagnosticStage,
@@ -62,6 +71,37 @@ actor DaemonChatDiagnostics {
         )
     }
 
+    /// The snapshot an export hands to the app, plus the fresh binding the
+    /// acknowledgement must echo. The binding exists so a reset can be
+    /// proven to acknowledge THIS export: the ring identity rotates on every
+    /// reset, so a stale binding can never match a newer ring. Rotation of
+    /// the fingerprint epoch matches the legacy boundary's export behavior —
+    /// the epoch retires while the ring stays available for a retry.
+    func exportSnapshot(
+        chat: ChatDiagnosticCorrelation.Value?
+    ) -> (snapshot: ChatDiagnosticSnapshotEnvelope, processIdentity: String, exportReference: String) {
+        let snapshot = self.snapshot(chat: chat)
+        rotateFingerprintKeyPreservingRecords()
+        let reference = UUID().uuidString
+        let processIdentity = snapshot.process.instanceID.uuidString
+        outstandingExport = OutstandingExport(processIdentity: processIdentity, exportReference: reference)
+        return (snapshot, processIdentity, reference)
+    }
+
+    /// Drain the ring only when the acknowledgement echoes the outstanding
+    /// export's binding. A mismatch — or an acknowledgement for an export
+    /// the daemon never served — is a typed rejection, never a silent drain.
+    func resetAcknowledging(processIdentity: String, exportReference: String) throws {
+        guard let outstanding = outstandingExport else {
+            throw DaemonChatDiagnosticResetBindingError.noOutstandingExport
+        }
+        guard outstanding.processIdentity == processIdentity,
+              outstanding.exportReference == exportReference else {
+            throw DaemonChatDiagnosticResetBindingError.bindingMismatch
+        }
+        resetAfterSuccessfulExport()
+    }
+
     func resetAfterSuccessfulExport() {
         identity = ChatDiagnosticProcessIdentity(source: .daemon)
         fingerprintKey = ChatDiagnosticFingerprintKey()
@@ -69,6 +109,9 @@ actor DaemonChatDiagnostics {
         recordsByBucket.removeAll()
         droppedRecordsByBucket.removeAll()
         droppedBytesByBucket.removeAll()
+        // The acknowledged (or legacy-drained) export is consumed; its echo
+        // can never drain anything again.
+        outstandingExport = nil
     }
 
     /// Retires content-fingerprint material after a snapshot is handed to the
@@ -164,6 +207,15 @@ actor DaemonChatDiagnostics {
             verbose: event.outcome != .failed
         )
     }
+}
+
+/// Why a bound reset acknowledgement was rejected.
+enum DaemonChatDiagnosticResetBindingError: Error {
+    /// The daemon has not served an export for this acknowledgement to close.
+    case noOutstandingExport
+    /// The acknowledgement echoes an older export; draining would rotate a
+    /// newer ring.
+    case bindingMismatch
 }
 
 private enum ChatDiagnosticPolicyDaemon {

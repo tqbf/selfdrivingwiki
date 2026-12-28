@@ -382,8 +382,7 @@ struct GRPCStoreDispatchTests {
                 return try #require(nextClient.withLock { $0 })
             }
             let queue = GRPCQueueCommandClient(session: commands)
-            let workload = try DaemonWorkloadClient(socketContainerDirectory: original)
-            let chat = GRPCChatCommands(session: commands, workload: workload)
+            let chat = GRPCChatCommands(session: commands)
             let chatID = ChatID(rawValue: ULID.generate())
             let storeAdmissions = Mutex(0)
             let grpc = LazyGRPCStoreTransport(bootstrap: {

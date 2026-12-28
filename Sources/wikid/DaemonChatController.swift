@@ -556,17 +556,35 @@ actor DaemonChatController {
         return true
     }
 
+    /// Resolve the active pending permission by its request identity. The
+    /// request ID must match the permission this controller raised; a stale
+    /// or unknown identity is a typed rejection, never a silent forward.
+    func resolvePermission(requestID: PermissionRequestID, optionID: String?) async throws {
+        guard let permission = activePermission else {
+            throw DaemonChatError.noPendingPermission(chatID.rawValue)
+        }
+        guard permission.requestID == requestID else {
+            throw DaemonChatError.permissionRequestMismatch
+        }
+        guard let handle = runtimeHandle else {
+            throw DaemonChatError.noSession(chatID.rawValue)
+        }
+        try await runtime.resolvePermission(
+            ChatPermissionResolution(
+                requestID: permission.requestID,
+                optionID: optionID.map(PermissionOptionID.init(rawValue:))
+            ),
+            in: handle
+        )
+    }
+
+    /// Legacy XPC entry: resolve by option alone, using the controller's own
+    /// raised identity. Failures are logged; the legacy boundary cannot
+    /// return typed errors.
     func resolvePermission(optionID: String) async {
-        guard let permission = activePermission,
-              let handle = runtimeHandle else { return }
+        guard let permission = activePermission else { return }
         do {
-            try await runtime.resolvePermission(
-                ChatPermissionResolution(
-                    requestID: permission.requestID,
-                    optionID: PermissionOptionID(rawValue: optionID)
-                ),
-                in: handle
-            )
+            try await resolvePermission(requestID: permission.requestID, optionID: optionID)
         } catch {
             DebugLog.agent("DaemonChatController.resolvePermission failed: \(error)")
         }

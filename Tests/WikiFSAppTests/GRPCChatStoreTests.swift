@@ -153,19 +153,52 @@ struct GRPCChatStoreTests {
                 #expect(failure.code == .invalidRequest)
                 #expect(failure.message == "SubmitChatTurn requires a submission")
             }
-            try await capabilityMismatch("GetChatDiagnostics legacy export has no reset reference") {
+            // GetChatDiagnostics requires the exporter semantics version.
+            do {
                 _ = try await h.getChatDiagnostics(s, .with { $0.chatID.value = chat.id.rawValue })
+                Issue.record("Expected the missing version to be rejected")
+            } catch let failure as AppDaemonFailure {
+                #expect(failure.code == .invalidRequest)
+                #expect(failure.message == "GetChatDiagnostics requires a version")
             }
-            try await capabilityMismatch("ResetChatDiagnostics cannot bind the acknowledgement to a legacy export") {
+            // An unsupported version rides as DATA, exactly like the legacy
+            // boundary: the version-failure snapshot carries no export
+            // binding, so there is nothing to acknowledge.
+            let staleVersionReply = try await h.getChatDiagnostics(s, .with {
+                $0.chatID.value = chat.id.rawValue
+                $0.version = UInt32(ChatDiagnosticTypes.currentVersion) + 1
+            })
+            #expect(staleVersionReply.exportReference.isEmpty)
+            let staleEnvelope = try JSONDecoder().decode(
+                ChatDiagnosticSnapshotEnvelope.self,
+                from: Data(staleVersionReply.snapshotEnvelope))
+            #expect(staleEnvelope.events.map(\.outcome) == [.versionFailure])
+
+            // ResetChatDiagnostics acknowledges a bound export; without an
+            // outstanding export it is a typed mismatch, never a drain.
+            do {
                 _ = try await h.resetChatDiagnostics(s, .with {
                     $0.processIdentity = "fixture-process"; $0.exportReference = "fixture-export"
+                    $0.version = UInt32(ChatDiagnosticTypes.currentVersion)
                 })
+                Issue.record("Expected the unbound acknowledgement to be rejected")
+            } catch let failure as AppDaemonFailure {
+                #expect(failure.code == .capabilityMismatch)
+                #expect(failure.message == "ResetChatDiagnostics has no outstanding export to acknowledge")
             }
-            try await capabilityMismatch("ResolveChatPermission cannot bind the decision to a request in the legacy handler") {
+
+            // ResolveChatPermission binds the decision to the pending
+            // request; without a live session the forward surfaces as an
+            // operation failure naming the session.
+            do {
                 _ = try await h.resolveChatPermission(s, .with {
                     $0.wikiID = f.wireWiki; $0.chatID.value = chat.id.rawValue
                     $0.requestID = "fixture-request"; $0.approve.optionID = "allow"
                 })
+                Issue.record("Expected the resolution without a live session to fail")
+            } catch let failure as AppDaemonFailure {
+                #expect(failure.code == .operationFailed)
+                #expect(failure.message.contains("No live chat session"))
             }
         }
     }

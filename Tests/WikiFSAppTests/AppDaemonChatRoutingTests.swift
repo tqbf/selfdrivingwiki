@@ -14,16 +14,17 @@ import WikiFSTypes
 ///
 /// Two layers:
 ///
-/// 1. Behavioral: the real `GRPCChatCommands` drives `StartChat`,
-///    `ContinueChat`, and `SendChatMessage` through a real gRPC session
-///    against an in-process provider with recording handlers, and the tests
-///    assert the mapped request fields and the reply's chat-ID consumption.
+/// 1. Behavioral: the real `GRPCChatCommands` drives the chat RPCs —
+///    `StartChat`, `ContinueChat`, `SendChatMessage`, and the three XPC-gap
+///    RPCs `GetChatDiagnostics`, `ResetChatDiagnostics`,
+///    `ResolveChatPermission` — through a real gRPC session against an
+///    in-process provider with recording handlers, and the tests assert the
+///    mapped request fields, the decoded replies, and the typed rejections.
 ///    No source-text match can fake these.
-/// 2. Source contract: the coordinator's XPC workload client survives only
-///    for the three chat RPCs whose schema messages cannot carry the engine
-///    requirements (#1496), and the transport interruption fallback rebuilds
-///    chat on a gRPC session. Assertions run on comment-stripped source, so
-///    a matching line cannot live in a comment.
+/// 2. Source contract: every chat request path routes through the gRPC
+///    session (the transport interruption fallback included), and no chat
+///    request dispatches through the XPC workload client. Assertions run on
+///    comment-stripped source, so a matching line cannot live in a comment.
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct AppDaemonChatRoutingTests {
 
@@ -80,6 +81,9 @@ struct AppDaemonChatRoutingTests {
         private var startRequests: [AppDaemonStartChatRequest] = []
         private var continueRequests: [AppDaemonContinueChatRequest] = []
         private var sendRequests: [AppDaemonSendChatMessageRequest] = []
+        private var diagnosticsRequests: [AppDaemonGetChatDiagnosticsRequest] = []
+        private var resetRequests: [AppDaemonResetChatDiagnosticsRequest] = []
+        private var resolveRequests: [AppDaemonResolveChatPermissionRequest] = []
 
         func record(start: AppDaemonStartChatRequest) {
             lock.withLock { startRequests.append(start) }
@@ -93,6 +97,18 @@ struct AppDaemonChatRoutingTests {
             lock.withLock { sendRequests.append(send) }
         }
 
+        func record(diagnostics request: AppDaemonGetChatDiagnosticsRequest) {
+            lock.withLock { diagnosticsRequests.append(request) }
+        }
+
+        func record(reset request: AppDaemonResetChatDiagnosticsRequest) {
+            lock.withLock { resetRequests.append(request) }
+        }
+
+        func record(resolve request: AppDaemonResolveChatPermissionRequest) {
+            lock.withLock { resolveRequests.append(request) }
+        }
+
         func firstStart() -> AppDaemonStartChatRequest? {
             lock.withLock { startRequests.first }
         }
@@ -104,14 +120,82 @@ struct AppDaemonChatRoutingTests {
         func firstSend() -> AppDaemonSendChatMessageRequest? {
             lock.withLock { sendRequests.first }
         }
+
+        func firstDiagnostics() -> AppDaemonGetChatDiagnosticsRequest? {
+            lock.withLock { diagnosticsRequests.first }
+        }
+
+        func firstReset() -> AppDaemonResetChatDiagnosticsRequest? {
+            lock.withLock { resetRequests.first }
+        }
+
+        func firstResolve() -> AppDaemonResolveChatPermissionRequest? {
+            lock.withLock { resolveRequests.first }
+        }
     }
+
+    /// The default recording handlers: the three XPC-gap chat RPCs answer
+    /// with typed replies the tests can decode, and every request is
+    /// recorded for field-by-field mapping assertions.
+    static func recordingHandlers(_ recorder: ChatRequestRecorder) -> AppDaemonServiceProvider.Handlers {
+        var handlers = AppDaemonServiceProvider.Handlers(
+            startChat: { _, request in
+                recorder.record(start: request)
+                return .with { $0.chatID.value = recordedChatID }
+            },
+            continueChat: { _, request in
+                recorder.record(continue: request)
+                return .init()
+            },
+            sendChatMessage: { _, request in
+                recorder.record(send: request)
+                return .init()
+            })
+        handlers.getChatDiagnostics = { _, request in
+            recorder.record(diagnostics: request)
+            return try GRPCStoreMapping.chatDiagnosticsReply(
+                snapshot: fixtureDiagnosticSnapshot,
+                exportReference: fixtureExportReference)
+        }
+        handlers.resetChatDiagnostics = { _, request in
+            recorder.record(reset: request)
+            return .init()
+        }
+        handlers.resolveChatPermission = { _, request in
+            recorder.record(resolve: request)
+            return .init()
+        }
+        return handlers
+    }
+
+    /// The fixture's daemon snapshot: one redacted event plus retention and
+    /// summary values the decode test pins.
+    static let fixtureDiagnosticSnapshot = ChatDiagnosticSnapshotEnvelope(
+        process: .init(source: .daemon),
+        generatedAt: Date(timeIntervalSince1970: 1_000),
+        events: [
+            .init(
+                process: .init(source: .daemon),
+                sequence: .init(7),
+                timestamp: Date(timeIntervalSince1970: 1_001),
+                stage: .syncAcceptance,
+                payload: .init(correlation: .init(), detail: "fixture-daemon-sync"),
+                outcome: .accepted),
+        ],
+        droppedRecordCount: 2,
+        droppedByteCount: 96,
+        summary: ["runtime": "fixture-daemon"])
+
+    /// The export reference the fixture's reply carries; the reset test
+    /// asserts the acknowledgement echoes it.
+    static let fixtureExportReference = "fixture-export-reference"
 
     /// Serve the provider on a fresh Unix socket, connect a real
     /// `AppDaemonSessionClient` through the full bootstrap handshake, wrap
     /// it in a `GRPCQueueSession`, and hand the real `GRPCChatCommands` to
-    /// the test. The XPC workload client satisfies the seam only; the moved
-    /// RPCs never touch it.
+    /// the test. Override `handlers` to answer with typed rejections.
     static func withFixture(
+        handlers providerHandlers: ((ChatRequestRecorder) -> AppDaemonServiceProvider.Handlers)? = nil,
         _ run: @escaping @Sendable (GRPCChatCommands, ChatRequestRecorder) async throws -> Void
     ) async throws {
         // Keep the Unix socket path below Darwin's length limit, as in
@@ -132,19 +216,7 @@ struct AppDaemonChatRoutingTests {
             connectionID: "chat-routing-fixture")
 
         let recorder = ChatRequestRecorder()
-        let handlers = AppDaemonServiceProvider.Handlers(
-            startChat: { _, request in
-                recorder.record(start: request)
-                return .with { $0.chatID.value = recordedChatID }
-            },
-            continueChat: { _, request in
-                recorder.record(continue: request)
-                return .init()
-            },
-            sendChatMessage: { _, request in
-                recorder.record(send: request)
-                return .init()
-            })
+        let handlers = providerHandlers.map { $0(recorder) } ?? recordingHandlers(recorder)
         let provider = AppDaemonServiceProvider(
             store: sessions, hub: DaemonRegistryEventHub(), handlers: handlers)
 
@@ -202,8 +274,7 @@ struct AppDaemonChatRoutingTests {
             defer { sessionClient.close() }
             try await sessionClient.bootstrap()
             let queueSession = GRPCQueueSession(client: sessionClient, bootstrap: nil)
-            let workload = try DaemonWorkloadClient(socketContainerDirectory: directory)
-            try await run(GRPCChatCommands(session: queueSession, workload: workload), recorder)
+            try await run(GRPCChatCommands(session: queueSession), recorder)
         }
     }
 
@@ -264,6 +335,146 @@ struct AppDaemonChatRoutingTests {
         }
     }
 
+    // MARK: - Behavioral: the XPC-gap RPCs, driven end to end
+
+    @Test("chatDiagnosticSnapshot maps the request and decodes the full reply envelope")
+    func chatDiagnosticSnapshotMapsTheRequestAndDecodesTheReply() async throws {
+        try await Self.withFixture { commands, recorder in
+            let correlation = ChatDiagnosticCorrelation.Value(rawValue: "routing-diag-chat")
+            let export = try await commands.chatDiagnosticSnapshot(.init(chat: correlation))
+
+            let mapped = try #require(
+                recorder.firstDiagnostics(),
+                "the provider received no GetChatDiagnostics request")
+            #expect(mapped.chatID.value == "routing-diag-chat")
+            #expect(mapped.version == UInt32(ChatDiagnosticTypes.currentVersion))
+
+            // The FULL legacy envelope decodes from the bytes field: events,
+            // generated-at, dropped record AND byte counts, and the summary
+            // map all survive.
+            #expect(export.envelope.process.source == .daemon)
+            #expect(export.envelope.generatedAt == Date(timeIntervalSince1970: 1_000))
+            #expect(export.envelope.droppedRecordCount == 2)
+            #expect(export.envelope.droppedByteCount == 96)
+            #expect(export.envelope.summary["runtime"] == "fixture-daemon")
+            #expect(export.envelope.events.map(\.payload.detail) == ["fixture-daemon-sync"])
+
+            // The binding echoes the reply, ready for the acknowledgement.
+            #expect(export.binding?.exportReference == Self.fixtureExportReference)
+            #expect(export.binding?.processIdentity == export.envelope.process.instanceID.uuidString)
+        }
+    }
+
+    @Test("resetChatDiagnostics echoes the export binding")
+    func resetChatDiagnosticsEchoesTheExportBinding() async throws {
+        try await Self.withFixture { commands, recorder in
+            let correlation = ChatDiagnosticCorrelation.Value(rawValue: "routing-reset-chat")
+            let export = try await commands.chatDiagnosticSnapshot(.init(chat: correlation))
+            let binding = try #require(export.binding, "the fixture reply carries a binding")
+            try await commands.resetChatDiagnostics(.init(chat: correlation), acknowledging: binding)
+
+            let mapped = try #require(
+                recorder.firstReset(),
+                "the provider received no ResetChatDiagnostics request")
+            #expect(mapped.processIdentity == binding.processIdentity)
+            #expect(mapped.exportReference == binding.exportReference)
+            #expect(mapped.version == UInt32(ChatDiagnosticTypes.currentVersion))
+            #expect(mapped.chatID.value == "routing-reset-chat")
+        }
+    }
+
+    @Test("resolveChatPermission maps the request identity and the offered option")
+    func resolveChatPermissionMapsTheRequestIDAndDecision() async throws {
+        try await Self.withFixture { commands, recorder in
+            try await commands.resolveChatPermission(ChatPermissionResolveRequest(
+                wikiID: WikiID(rawValue: "routing-wiki"),
+                chatID: ChatID(rawValue: "live-chat"),
+                optionId: "allow-once",
+                approve: true,
+                requestID: PermissionRequestID(rawValue: "permission-tool-call-1")))
+
+            let mapped = try #require(
+                recorder.firstResolve(),
+                "the provider received no ResolveChatPermission request")
+            #expect(mapped.wikiID.value == "routing-wiki")
+            #expect(mapped.chatID.value == "live-chat")
+            #expect(mapped.requestID == "permission-tool-call-1")
+            #expect(
+                mapped.decision == .approve(.with { $0.optionID = "allow-once" }),
+                "the offered option rides the decision's approve arm")
+        }
+    }
+
+    @Test("the three RPCs surface the daemon's typed rejections")
+    func typedDaemonRejectionsSurfaceAsAppDaemonFailures() async throws {
+        func rejectingHandlers() -> AppDaemonServiceProvider.Handlers {
+            var handlers = AppDaemonServiceProvider.Handlers()
+            handlers.getChatDiagnostics = { _, _ in
+                throw AppDaemonFailure(code: .capabilityMismatch, message: "diagnostics version unsupported")
+            }
+            handlers.resetChatDiagnostics = { _, _ in
+                throw AppDaemonFailure(code: .capabilityMismatch, message: "stale acknowledgement")
+            }
+            handlers.resolveChatPermission = { _, _ in
+                throw AppDaemonFailure(code: .capabilityMismatch, message: "stale request identity")
+            }
+            return handlers
+        }
+        try await Self.withFixture(handlers: { _ in rejectingHandlers() }) { commands, _ in
+            func failure(of operation: @Sendable () async throws -> Void) async -> AppDaemonFailure? {
+                do {
+                    try await operation()
+                    Issue.record("Expected the daemon rejection to surface.")
+                    return nil
+                } catch let failure as AppDaemonFailure {
+                    return failure
+                } catch {
+                    Issue.record("unexpected error type: \(error)")
+                    return nil
+                }
+            }
+            let diagnostics = await failure {
+                _ = try await commands.chatDiagnosticSnapshot(.init(chat: nil))
+            }
+            #expect(diagnostics?.code == .capabilityMismatch)
+            let reset = await failure {
+                try await commands.resetChatDiagnostics(
+                    .init(chat: nil),
+                    acknowledging: .init(processIdentity: "p", exportReference: "r"))
+            }
+            #expect(reset?.code == .capabilityMismatch)
+            let resolve = await failure {
+                try await commands.resolveChatPermission(ChatPermissionResolveRequest(
+                    wikiID: WikiID(rawValue: "routing-wiki"),
+                    chatID: ChatID(rawValue: "live-chat"),
+                    optionId: "allow-once",
+                    approve: true,
+                    requestID: PermissionRequestID(rawValue: "permission-tool-call-1")))
+            }
+            #expect(resolve?.code == .capabilityMismatch)
+        }
+    }
+
+    @Test("an undecodable snapshot envelope is a typed invalid-envelope failure")
+    func undecodableEnvelopeIsATypedFailure() async throws {
+        try await Self.withFixture(handlers: { recorder in
+            var handlers = Self.recordingHandlers(recorder)
+            handlers.getChatDiagnostics = { _, _ in
+                .with { $0.snapshotEnvelope = Data("not-json".utf8) }
+            }
+            return handlers
+        }) { commands, _ in
+            do {
+                _ = try await commands.chatDiagnosticSnapshot(.init(chat: nil))
+                Issue.record("Expected the corrupt envelope to be rejected.")
+            } catch let failure as AppDaemonFailure {
+                #expect(failure.code == .invalidEnvelope)
+            } catch {
+                Issue.record("unexpected error type: \(error)")
+            }
+        }
+    }
+
     // MARK: - Source contract (comment-stripped)
 
     @Test("GRPCChatCommands routes StartChat, ContinueChat, and SendChatMessage through the gRPC session")
@@ -292,25 +503,36 @@ struct AppDaemonChatRoutingTests {
         }
     }
 
-    @Test("the XPC workload client survives only for the three schema-unmapped chat RPCs")
-    func workloadEscapeHatchStaysScoped() throws {
+    @Test("the diagnostics and permission RPCs route through the gRPC session")
+    func diagnosticsAndPermissionRPCsRouteThroughTheSession() throws {
         let source = try AppDaemonChatRoutingTests.chatCoordinatorSource()
-        // Exactly three workload dispatches remain: GetChatDiagnostics,
-        // ResetChatDiagnostics, and ResolveChatPermission. The daemon
-        // answers them over gRPC with typed capability-mismatch failures
-        // (#1496), so routing them through the session would break
-        // permission approval and diagnostics exports.
-        let workloadDispatches = source.matches(of: /(try await workload\.[A-Za-z]+)/).map {
-            String($0.output.1)
-        }
-        #expect(
-            workloadDispatches.count == 3,
-            "unexpected XPC workload chat dispatches: \(workloadDispatches)")
-        for rpc in ["chatDiagnosticSnapshot", "resetChatDiagnostics", "resolveChatPermission"] {
+        // The coordinator seam carries the three RPCs with their binding
+        // shapes, so a future transport cannot drop them.
+        for requirement in [
+            "func chatDiagnosticSnapshot(_ request: ChatDiagnosticSnapshotRequest) async throws -> ChatDaemonDiagnosticExport",
+            "func resetChatDiagnostics(",
+            "func resolveChatPermission(_ request: ChatPermissionResolveRequest) async throws",
+        ] {
             #expect(
-                workloadDispatches.contains { $0.contains("workload.\(rpc)") },
-                "the unmapped RPC \(rpc) must keep its XPC workload dispatch")
+                source.contains(requirement),
+                "the ChatDaemonCommands seam must require \(requirement)")
         }
+        // GRPCChatCommands dispatches each RPC through the gRPC session's
+        // typed stub.
+        for rpc in ["getChatDiagnostics", "resetChatDiagnostics", "resolveChatPermission"] {
+            #expect(
+                source.contains("client.\(rpc)("),
+                "GRPCChatCommands must route \(rpc) through the gRPC session")
+        }
+        // No XPC workload dispatch survives in the coordinator: the XPC
+        // selectors stay declared for later cleanup, but no chat request
+        // path calls them.
+        #expect(
+            !source.contains("workload."),
+            "no chat request path may dispatch through the XPC workload client")
+        #expect(
+            !source.contains("DaemonWorkloadClient"),
+            "the ChatDaemonCommands seam must not require the XPC workload client")
     }
 
     @Test("the transport interruption fallback rebuilds chat on a gRPC session")
@@ -322,10 +544,14 @@ struct AppDaemonChatRoutingTests {
         #expect(
             chatCommandWirings.count == 2,
             "expected the reconnect and interruption chat wirings on GRPCChatCommands, found \(chatCommandWirings.count)")
-        // The bare XPC workload client must never back a chat coordinator.
+        // The XPC workload client survives only for the event-sink
+        // registration; it must never back a chat coordinator.
         #expect(
             !source.contains("client: workloadClient"),
             "the interruption fallback must not rebuild chat on the bare XPC workload client")
+        #expect(
+            !source.contains("workload:"),
+            "GRPCChatCommands takes no XPC workload client argument anymore")
     }
 }
 #endif

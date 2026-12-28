@@ -1710,26 +1710,118 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     } catch { throw GRPCStoreMapping.chatFailure(error, operation: operation) }
                 },
                 getChatDiagnostics: { _, request in
-                    if request.hasChatID {
-                        _ = try GRPCStoreMapping.chatID(request.chatID, operation: "GetChatDiagnostics")
+                    let operation = "GetChatDiagnostics"
+                    do {
+                        guard request.hasVersion else {
+                            throw AppDaemonFailure(code: .invalidRequest, message: "\(operation) requires a version")
+                        }
+                        let chat = request.hasChatID
+                            ? ChatDiagnosticCorrelation.Value(
+                                rawValue: try GRPCStoreMapping.chatID(request.chatID, operation: operation).rawValue)
+                            : nil
+                        let legacyRequest = ChatDiagnosticSnapshotRequest(
+                            version: Int(request.version),
+                            chat: chat)
+                        do {
+                            try legacyRequest.validatingVersion()
+                        } catch {
+                            // The legacy boundary answers an unsupported
+                            // version with a version-failure snapshot so the
+                            // export can explain the daemon half was old.
+                            let snapshot = await daemon.chatDiagnosticVersionFailureSnapshot()
+                            return try GRPCStoreMapping.chatDiagnosticsReply(
+                                snapshot: snapshot, exportReference: nil)
+                        }
+                        let export = await daemon.chatDiagnosticExport(chat: chat)
+                        return try GRPCStoreMapping.chatDiagnosticsReply(
+                            snapshot: export.snapshot,
+                            exportReference: export.exportReference)
+                    } catch {
+                        throw GRPCStoreMapping.chatFailure(error, operation: operation)
                     }
-                    throw AppDaemonFailure(code: .capabilityMismatch, message: "GetChatDiagnostics legacy export has no reset reference")
                 },
                 resetChatDiagnostics: { _, request in
                     let operation = "ResetChatDiagnostics"
-                    _ = try GRPCStoreMapping.chatRequired(request.processIdentity, field: "a process identity", operation: operation)
-                    _ = try GRPCStoreMapping.chatRequired(request.exportReference, field: "an export reference", operation: operation)
-                    throw AppDaemonFailure(code: .capabilityMismatch, message: "ResetChatDiagnostics cannot bind the acknowledgement to a legacy export")
+                    do {
+                        let processIdentity = try GRPCStoreMapping.chatRequired(
+                            request.processIdentity, field: "a process identity", operation: operation)
+                        let exportReference = try GRPCStoreMapping.chatRequired(
+                            request.exportReference, field: "an export reference", operation: operation)
+                        guard request.hasVersion else {
+                            throw AppDaemonFailure(code: .invalidRequest, message: "\(operation) requires a version")
+                        }
+                        let chat = request.hasChatID
+                            ? ChatDiagnosticCorrelation.Value(
+                                rawValue: try GRPCStoreMapping.chatID(request.chatID, operation: operation).rawValue)
+                            : nil
+                        let legacyRequest = ChatDiagnosticResetRequest(
+                            version: Int(request.version),
+                            chat: chat)
+                        do {
+                            try legacyRequest.validatingVersion()
+                        } catch {
+                            throw AppDaemonFailure(
+                                code: .capabilityMismatch,
+                                message: "\(operation) request version is unsupported")
+                        }
+                        do {
+                            try await daemon.chatDiagnosticResetAcknowledging(
+                                processIdentity: processIdentity,
+                                exportReference: exportReference)
+                        } catch let bindingError as DaemonChatDiagnosticResetBindingError {
+                            // A stale acknowledgement must not rotate a newer
+                            // ring, so the drain only happens on an exact echo.
+                            let reason: String
+                            switch bindingError {
+                            case .noOutstandingExport:
+                                reason = "\(operation) has no outstanding export to acknowledge"
+                            case .bindingMismatch:
+                                reason = "\(operation) acknowledgement does not match the outstanding export"
+                            }
+                            throw AppDaemonFailure(code: .capabilityMismatch, message: reason)
+                        }
+                        return .init()
+                    } catch {
+                        throw GRPCStoreMapping.chatFailure(error, operation: operation)
+                    }
                 },
                 resolveChatPermission: { _, request in
                     let operation = "ResolveChatPermission"
-                    _ = try GRPCStoreMapping.chatWikiID(request.hasWikiID ? request.wikiID : nil, operation: operation)
-                    _ = try GRPCStoreMapping.chatID(request.hasChatID ? request.chatID : nil, operation: operation)
-                    _ = try GRPCStoreMapping.chatRequired(request.requestID, field: "a request ID", operation: operation)
-                    guard request.decision != nil else {
-                        throw AppDaemonFailure(code: .invalidRequest, message: "ResolveChatPermission requires a decision")
+                    do {
+                        let wikiID = try GRPCStoreMapping.chatWikiID(request.hasWikiID ? request.wikiID : nil, operation: operation)
+                        let chatID = try GRPCStoreMapping.chatID(request.hasChatID ? request.chatID : nil, operation: operation)
+                        let requestID = PermissionRequestID(rawValue: try GRPCStoreMapping.chatRequired(
+                            request.requestID, field: "a request ID", operation: operation))
+                        guard request.decision != nil else {
+                            throw AppDaemonFailure(code: .invalidRequest, message: "\(operation) requires a decision")
+                        }
+                        guard case .approve(let approval) = request.decision else {
+                            throw AppDaemonFailure(
+                                code: .capabilityMismatch,
+                                message: "\(operation) resolves by an offered option; free-text rejection has no daemon path")
+                        }
+                        let host = try await daemon.ensureChatHost(wikiID: wikiID)
+                        do {
+                            try await host.resolvePermission(
+                                chatID: chatID,
+                                requestID: requestID,
+                                optionID: approval.hasOptionID ? approval.optionID : nil)
+                        } catch let error as DaemonChatError {
+                            switch error {
+                            case .noPendingPermission, .permissionRequestMismatch:
+                                // The decision must bind to the pending
+                                // request the daemon actually raised.
+                                throw AppDaemonFailure(
+                                    code: .capabilityMismatch,
+                                    message: error.localizedDescription)
+                            default:
+                                throw error
+                            }
+                        }
+                        return .init()
+                    } catch {
+                        throw GRPCStoreMapping.chatFailure(error, operation: operation)
                     }
-                    throw AppDaemonFailure(code: .capabilityMismatch, message: "ResolveChatPermission cannot bind the decision to a request in the legacy handler")
                 },
                 stopChat: { _, request in
                     let operation = "StopChat"

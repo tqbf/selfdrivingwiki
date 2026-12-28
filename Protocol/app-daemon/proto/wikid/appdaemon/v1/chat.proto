@@ -229,6 +229,11 @@ message ChatRunMetadata {
 message ResolveChatPermissionRequest {
   WikiId wiki_id = 1;
   ChatId chat_id = 2;
+  // The pending permission's request identity, exactly as
+  // GetChatSessionState served it in `pending_permission`. The chat runtime
+  // derives it when the permission is raised (from the tool call that needs
+  // approval), so the app echoes a stable id the daemon can bind the
+  // decision to; an unknown or stale id is a typed rejection.
   string request_id = 3;
   oneof decision {
     // Approve with (or without) one of the offered option ids.
@@ -268,6 +273,11 @@ message SetChatConfigOptionReply {
 message GetChatDiagnosticsRequest {
   // Absent = process-wide diagnostic snapshot.
   optional ChatId chat_id = 1;
+  // The caller's exporter semantics version. The daemon answers an
+  // unsupported version with its version-failure snapshot, exactly like the
+  // legacy XPC boundary (the failure rides as data so exports can explain
+  // it), and rejects an absent version as invalid.
+  optional uint32 version = 2;
 }
 
 // A versioned, bounded, REDACTED diagnostic export. Never carries raw
@@ -285,6 +295,11 @@ message GetChatDiagnosticsReply {
   uint64 dropped_count = 4;
   // The export reference the acknowledgement must carry.
   string export_reference = 5;
+  // Versioned ChatDiagnosticSnapshotEnvelope JSON, as served by the legacy
+  // XPC endpoint. This carries the FULL legacy snapshot — per-source event
+  // envelopes, generated-at, dropped record AND byte counts, and the
+  // summary map — which the typed fields above deliberately summarize.
+  bytes snapshot_envelope = 6;
 }
 
 message ChatDiagnosticEntry {
@@ -301,6 +316,14 @@ message ResetChatDiagnosticsRequest {
   // acknowledgement must not rotate a newer ring.
   string process_identity = 1;
   string export_reference = 2;
+  // The acknowledgement's exporter semantics version; the daemon rejects
+  // unknown versions as a capability mismatch.
+  optional uint32 version = 3;
+  // The chat whose export reached its destination, when the export was
+  // chat-scoped. The legacy XPC acknowledgement carried the same
+  // correlation; the daemon drains its whole ring on a bound
+  // acknowledgement.
+  optional ChatId chat_id = 4;
 }
 
 message ResetChatDiagnosticsReply {

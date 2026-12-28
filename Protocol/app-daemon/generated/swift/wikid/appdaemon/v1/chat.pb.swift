@@ -1095,6 +1095,11 @@ public nonisolated struct AppDaemonResolveChatPermissionRequest: Sendable {
   /// Clears the value of `chatID`. Subsequent reads from it will return its default value.
   public mutating func clearChatID() {self._chatID = nil}
 
+  /// The pending permission's request identity, exactly as
+  /// GetChatSessionState served it in `pending_permission`. The chat runtime
+  /// derives it when the permission is raised (from the tool call that needs
+  /// approval), so the app echoes a stable id the daemon can bind the
+  /// decision to; an unknown or stale id is a typed rejection.
   public var requestID: String = String()
 
   public var decision: AppDaemonResolveChatPermissionRequest.OneOf_Decision? = nil
@@ -1239,11 +1244,25 @@ public nonisolated struct AppDaemonGetChatDiagnosticsRequest: Sendable {
   /// Clears the value of `chatID`. Subsequent reads from it will return its default value.
   public mutating func clearChatID() {self._chatID = nil}
 
+  /// The caller's exporter semantics version. The daemon answers an
+  /// unsupported version with its version-failure snapshot, exactly like the
+  /// legacy XPC boundary (the failure rides as data so exports can explain
+  /// it), and rejects an absent version as invalid.
+  public var version: UInt32 {
+    get {_version ?? 0}
+    set {_version = newValue}
+  }
+  /// Returns true if `version` has been explicitly set.
+  public var hasVersion: Bool {self._version != nil}
+  /// Clears the value of `version`. Subsequent reads from it will return its default value.
+  public mutating func clearVersion() {self._version = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _chatID: AppDaemonChatId? = nil
+  fileprivate var _version: UInt32? = nil
 }
 
 /// A versioned, bounded, REDACTED diagnostic export. Never carries raw
@@ -1269,6 +1288,12 @@ public nonisolated struct AppDaemonGetChatDiagnosticsReply: Sendable {
 
   /// The export reference the acknowledgement must carry.
   public var exportReference: String = String()
+
+  /// Versioned ChatDiagnosticSnapshotEnvelope JSON, as served by the legacy
+  /// XPC endpoint. This carries the FULL legacy snapshot — per-source event
+  /// envelopes, generated-at, dropped record AND byte counts, and the
+  /// summary map — which the typed fields above deliberately summarize.
+  public var snapshotEnvelope: Data = Data()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1323,9 +1348,36 @@ public nonisolated struct AppDaemonResetChatDiagnosticsRequest: Sendable {
 
   public var exportReference: String = String()
 
+  /// The acknowledgement's exporter semantics version; the daemon rejects
+  /// unknown versions as a capability mismatch.
+  public var version: UInt32 {
+    get {_version ?? 0}
+    set {_version = newValue}
+  }
+  /// Returns true if `version` has been explicitly set.
+  public var hasVersion: Bool {self._version != nil}
+  /// Clears the value of `version`. Subsequent reads from it will return its default value.
+  public mutating func clearVersion() {self._version = nil}
+
+  /// The chat whose export reached its destination, when the export was
+  /// chat-scoped. The legacy XPC acknowledgement carried the same
+  /// correlation; the daemon drains its whole ring on a bound
+  /// acknowledgement.
+  public var chatID: AppDaemonChatId {
+    get {_chatID ?? AppDaemonChatId()}
+    set {_chatID = newValue}
+  }
+  /// Returns true if `chatID` has been explicitly set.
+  public var hasChatID: Bool {self._chatID != nil}
+  /// Clears the value of `chatID`. Subsequent reads from it will return its default value.
+  public mutating func clearChatID() {self._chatID = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _version: UInt32? = nil
+  fileprivate var _chatID: AppDaemonChatId? = nil
 }
 
 public nonisolated struct AppDaemonResetChatDiagnosticsReply: Sendable {
@@ -2806,7 +2858,7 @@ nonisolated extension AppDaemonSetChatConfigOptionReply: SwiftProtobuf.Message, 
 
 nonisolated extension AppDaemonGetChatDiagnosticsRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GetChatDiagnosticsRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{1}version\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2815,6 +2867,7 @@ nonisolated extension AppDaemonGetChatDiagnosticsRequest: SwiftProtobuf.Message,
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularMessageField(value: &self._chatID) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self._version) }()
       default: break
       }
     }
@@ -2828,11 +2881,15 @@ nonisolated extension AppDaemonGetChatDiagnosticsRequest: SwiftProtobuf.Message,
     try { if let v = self._chatID {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
     } }()
+    try { if let v = self._version {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 2)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonGetChatDiagnosticsRequest, rhs: AppDaemonGetChatDiagnosticsRequest) -> Bool {
     if lhs._chatID != rhs._chatID {return false}
+    if lhs._version != rhs._version {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -2840,7 +2897,7 @@ nonisolated extension AppDaemonGetChatDiagnosticsRequest: SwiftProtobuf.Message,
 
 nonisolated extension AppDaemonGetChatDiagnosticsReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GetChatDiagnosticsReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{3}process_identity\0\u{1}entries\0\u{3}dropped_count\0\u{3}export_reference\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{3}process_identity\0\u{1}entries\0\u{3}dropped_count\0\u{3}export_reference\0\u{3}snapshot_envelope\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2853,6 +2910,7 @@ nonisolated extension AppDaemonGetChatDiagnosticsReply: SwiftProtobuf.Message, S
       case 3: try { try decoder.decodeRepeatedMessageField(value: &self.entries) }()
       case 4: try { try decoder.decodeSingularUInt64Field(value: &self.droppedCount) }()
       case 5: try { try decoder.decodeSingularStringField(value: &self.exportReference) }()
+      case 6: try { try decoder.decodeSingularBytesField(value: &self.snapshotEnvelope) }()
       default: break
       }
     }
@@ -2874,6 +2932,9 @@ nonisolated extension AppDaemonGetChatDiagnosticsReply: SwiftProtobuf.Message, S
     if !self.exportReference.isEmpty {
       try visitor.visitSingularStringField(value: self.exportReference, fieldNumber: 5)
     }
+    if !self.snapshotEnvelope.isEmpty {
+      try visitor.visitSingularBytesField(value: self.snapshotEnvelope, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2883,6 +2944,7 @@ nonisolated extension AppDaemonGetChatDiagnosticsReply: SwiftProtobuf.Message, S
     if lhs.entries != rhs.entries {return false}
     if lhs.droppedCount != rhs.droppedCount {return false}
     if lhs.exportReference != rhs.exportReference {return false}
+    if lhs.snapshotEnvelope != rhs.snapshotEnvelope {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -2939,7 +3001,7 @@ nonisolated extension AppDaemonChatDiagnosticEntry: SwiftProtobuf.Message, Swift
 
 nonisolated extension AppDaemonResetChatDiagnosticsRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ResetChatDiagnosticsRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}process_identity\0\u{3}export_reference\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}process_identity\0\u{3}export_reference\0\u{1}version\0\u{3}chat_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2949,24 +3011,38 @@ nonisolated extension AppDaemonResetChatDiagnosticsRequest: SwiftProtobuf.Messag
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.processIdentity) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.exportReference) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self._version) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._chatID) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.processIdentity.isEmpty {
       try visitor.visitSingularStringField(value: self.processIdentity, fieldNumber: 1)
     }
     if !self.exportReference.isEmpty {
       try visitor.visitSingularStringField(value: self.exportReference, fieldNumber: 2)
     }
+    try { if let v = self._version {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 3)
+    } }()
+    try { if let v = self._chatID {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: AppDaemonResetChatDiagnosticsRequest, rhs: AppDaemonResetChatDiagnosticsRequest) -> Bool {
     if lhs.processIdentity != rhs.processIdentity {return false}
     if lhs.exportReference != rhs.exportReference {return false}
+    if lhs._version != rhs._version {return false}
+    if lhs._chatID != rhs._chatID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

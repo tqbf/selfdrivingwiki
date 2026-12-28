@@ -907,6 +907,7 @@ final class StubChatDaemonCommands: ChatDaemonCommands, @unchecked Sendable {
     var configOptionCalls: [ChatConfigOptionRequest] = []
     var diagnosticSnapshotRequests: [ChatDiagnosticSnapshotRequest] = []
     var diagnosticResetRequests: [ChatDiagnosticResetRequest] = []
+    var diagnosticResetBindings: [ChatDaemonDiagnosticExportBinding] = []
 
     var nextSubmitChatID = ChatID(rawValue: "stub-submit-chat-id")
     var sessionState: ChatSyncSnapshot?
@@ -967,18 +968,27 @@ final class StubChatDaemonCommands: ChatDaemonCommands, @unchecked Sendable {
         )
     }
 
-    func chatDiagnosticSnapshot(_ request: ChatDiagnosticSnapshotRequest) async throws -> ChatDiagnosticSnapshotEnvelope {
+    func chatDiagnosticSnapshot(_ request: ChatDiagnosticSnapshotRequest) async throws -> ChatDaemonDiagnosticExport {
         diagnosticSnapshotRequests.append(request)
         try request.validatingVersion()
         if shouldThrow { throw StubError.throwing }
-        return diagnosticSnapshot ?? ChatDiagnosticSnapshotEnvelope(
+        let envelope = diagnosticSnapshot ?? ChatDiagnosticSnapshotEnvelope(
             process: .init(source: .daemon),
             events: []
         )
+        return ChatDaemonDiagnosticExport(
+            envelope: envelope,
+            binding: ChatDaemonDiagnosticExportBinding(
+                processIdentity: envelope.process.instanceID.uuidString,
+                exportReference: "stub-export-reference"))
     }
 
-    func resetChatDiagnostics(_ request: ChatDiagnosticResetRequest) async throws {
+    func resetChatDiagnostics(
+        _ request: ChatDiagnosticResetRequest,
+        acknowledging binding: ChatDaemonDiagnosticExportBinding
+    ) async throws {
         diagnosticResetRequests.append(request)
+        diagnosticResetBindings.append(binding)
         try request.validatingVersion()
         if shouldThrowDiagnosticReset { throw StubError.throwing }
         if shouldThrow { throw StubError.throwing }

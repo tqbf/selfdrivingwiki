@@ -117,11 +117,14 @@ private final class LatchedChatDaemonCommands: ChatDaemonCommands {
         try await latch.wait()
         return try await base.chatSessionState(wikiID: wikiID, chatID: chatID)
     }
-    func chatDiagnosticSnapshot(_ request: ChatDiagnosticSnapshotRequest) async throws -> ChatDiagnosticSnapshotEnvelope {
+    func chatDiagnosticSnapshot(_ request: ChatDiagnosticSnapshotRequest) async throws -> ChatDaemonDiagnosticExport {
         try await base.chatDiagnosticSnapshot(request)
     }
-    func resetChatDiagnostics(_ request: ChatDiagnosticResetRequest) async throws {
-        try await base.resetChatDiagnostics(request)
+    func resetChatDiagnostics(
+        _ request: ChatDiagnosticResetRequest,
+        acknowledging binding: ChatDaemonDiagnosticExportBinding
+    ) async throws {
+        try await base.resetChatDiagnostics(request, acknowledging: binding)
     }
     func resolveChatPermission(_ request: ChatPermissionResolveRequest) async throws {
         try await base.resolveChatPermission(request)

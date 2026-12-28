@@ -2797,6 +2797,38 @@ final class WikiDaemon: @unchecked Sendable {
         }
     }
 
+    /// The typed diagnostics export the gRPC GetChatDiagnostics handler
+    /// serves: the same record → snapshot → fingerprint-rotation sequence the
+    /// XPC boundary runs, plus the fresh export binding the reset
+    /// acknowledgement must echo.
+    func chatDiagnosticExport(chat: ChatDiagnosticCorrelation.Value?) async
+        -> (snapshot: ChatDiagnosticSnapshotEnvelope, processIdentity: String, exportReference: String) {
+        await daemonChatDiagnostics.record(
+            stage: .syncAcceptance,
+            outcome: .accepted,
+            correlation: .init(chat: chat),
+            detail: "diagnostic-snapshot-request"
+        )
+        return await daemonChatDiagnostics.exportSnapshot(chat: chat)
+    }
+
+    /// The version-failure snapshot for an unsupported request version,
+    /// exactly as the legacy XPC boundary answers.
+    func chatDiagnosticVersionFailureSnapshot() async -> ChatDiagnosticSnapshotEnvelope {
+        await daemonChatDiagnostics.versionFailureSnapshot()
+    }
+
+    /// The bound reset the gRPC ResetChatDiagnostics handler serves: drain
+    /// the ring only when the acknowledgement echoes the outstanding export.
+    func chatDiagnosticResetAcknowledging(
+        processIdentity: String,
+        exportReference: String
+    ) async throws {
+        try await daemonChatDiagnostics.resetAcknowledging(
+            processIdentity: processIdentity,
+            exportReference: exportReference)
+    }
+
     func resetChatDiagnosticsData(request: Data) async -> Data {
         do {
             let decoded = try JSONDecoder().decode(ChatDiagnosticResetRequest.self, from: request)

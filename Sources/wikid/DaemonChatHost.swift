@@ -290,7 +290,23 @@ final class DaemonChatHost: @unchecked Sendable {
 
     // MARK: - Resolve a pending permission
 
-    /// Forward a permission resolution to the launcher's backend.
+    /// Forward a permission resolution to the launcher's backend, bound to
+    /// the pending permission's request identity. A chat with no live
+    /// session, no pending permission, or a stale request identity is a
+    /// typed rejection.
+    func resolvePermission(
+        chatID: ChatID,
+        requestID: PermissionRequestID,
+        optionID: String?
+    ) async throws {
+        guard let controller = await registry.controller(for: chatID) else {
+            throw DaemonChatError.noSession(chatID.rawValue)
+        }
+        try await controller.resolvePermission(requestID: requestID, optionID: optionID)
+    }
+
+    /// Forward a permission resolution to the launcher's backend (legacy XPC
+    /// shape: by option alone; silently ignored without a live session).
     func resolvePermission(chatID: ChatID, optionId: String, approve: Bool) async {
         guard let controller = await registry.controller(for: chatID) else { return }
         await controller.resolvePermission(optionID: optionId)
@@ -942,6 +958,8 @@ enum DaemonChatError: Error, LocalizedError {
     case preflightFailed(String)
     case midGeneration
     case shutdownStarted
+    case noPendingPermission(String)
+    case permissionRequestMismatch
 
     var errorDescription: String? {
         switch self {
@@ -957,6 +975,10 @@ enum DaemonChatError: Error, LocalizedError {
             return "A turn is currently generating — wait for it to finish"
         case .shutdownStarted:
             return "Chat shutdown has started"
+        case .noPendingPermission(let id):
+            return "No pending permission request for chat \(id)"
+        case .permissionRequestMismatch:
+            return "The permission resolution does not match the pending request"
         }
     }
 }

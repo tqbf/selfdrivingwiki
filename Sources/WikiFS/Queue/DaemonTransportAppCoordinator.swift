@@ -141,7 +141,6 @@ final class DaemonTransportAppCoordinator {
             guard let epoch = try await ownershipClient.servingEpoch(),
                   isAdmitted(expectedGeneration) else { return .retry }
 
-            let workloadClient = try DaemonWorkloadClient(connection: connection)
             let commands = GRPCQueueSession(client: session) {
                 try await DaemonGRPCSession.bootstrap(connection: connection)
             }
@@ -157,13 +156,12 @@ final class DaemonTransportAppCoordinator {
                 let feed = GRPCQueueEventFeed(session: commands)
                 eventSink.attach(feed)
                 let proxy = XPCQueueEngineProxy(
-                    workloadClient: workloadClient,
                     eventSink: eventSink,
                     queueCommands: GRPCQueueCommandClient(session: commands))
                 return (
                     .init(client: proxy, epoch: epoch),
                     ChatDaemonCoordinator(
-                        client: GRPCChatCommands(session: commands, workload: workloadClient),
+                        client: GRPCChatCommands(session: commands),
                         eventSink: eventSink))
             }
 
@@ -236,9 +234,8 @@ final class DaemonTransportAppCoordinator {
             let commands = GRPCQueueSession(client: session) {
                 try await DaemonGRPCSession.bootstrap(connection: connection)
             }
-            // The XPC workload client stays only for the three chat RPCs the
-            // schema cannot carry (see GRPCChatCommands.workload).
-            let workloadClient = try DaemonWorkloadClient(connection: connection)
+            // No XPC workload client here: live events ride the gRPC
+            // families stream and every chat request runs on the session.
             let eventSink = DaemonQueueEventSink()
             // Same shape as the connect path: live events ride the gRPC
             // families stream; session revocation re-bootstraps inside the
@@ -246,7 +243,7 @@ final class DaemonTransportAppCoordinator {
             let feed = GRPCQueueEventFeed(session: commands)
             eventSink.attach(feed)
             replaceChatCoordinator(ChatDaemonCoordinator(
-                client: GRPCChatCommands(session: commands, workload: workloadClient),
+                client: GRPCChatCommands(session: commands),
                 eventSink: eventSink))
             retained = true
         } catch {
