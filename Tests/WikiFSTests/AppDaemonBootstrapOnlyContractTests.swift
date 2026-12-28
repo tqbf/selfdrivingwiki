@@ -56,11 +56,12 @@ struct AppDaemonBootstrapOnlyContractTests {
     func selectorSetIsExactlyTheAllowedSurface() throws {
         let source = try Self.protocolSource()
         let selectors = Set(Self.selectors(from: source))
-        #expect(
-            selectors == Self.allowedSelectors,
-            "the XPC surface must be exactly \(Self.allowedSelectors.sorted()); "
+        if selectors != Self.allowedSelectors {
+            let detail = "the XPC surface must be exactly \(Self.allowedSelectors.sorted()); "
                 + "found \(selectors.sorted()) — a removed workload selector "
-                + "returned, or a new XPC workload was added (belongs on gRPC)")
+                + "returned, or a new XPC workload was added (belongs on gRPC)"
+            Issue.record(detail)
+        }
     }
 
     @Test("the reverse event-sink protocol is gone")
