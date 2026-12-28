@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import SwiftProtobuf
 import WikiDaemonGRPCContract
 import WikiFSTypes
 
@@ -9,6 +10,44 @@ extension GRPCStoreMapping {
             throw AppDaemonFailure(code: .storeUnexpected, message: "Invalid \(operation) count")
         }
         return count
+    }
+
+    /// Map a legacy diagnostics snapshot to the typed reply. The bytes
+    /// envelope carries the FULL legacy snapshot — event envelopes,
+    /// generated-at, dropped record AND byte counts, summary map — while the
+    /// typed fields summarize it for non-legacy consumers. `exportReference`
+    /// is present only when the daemon actually served an export; the reset
+    /// acknowledgement echoes it.
+    public static func chatDiagnosticsReply(
+        snapshot: ChatDiagnosticSnapshotEnvelope,
+        exportReference: String?
+    ) throws -> AppDaemonGetChatDiagnosticsReply {
+        let envelopeData: Data
+        do {
+            envelopeData = try JSONEncoder().encode(snapshot)
+        } catch {
+            DebugLog.store("GetChatDiagnostics snapshot encoding failed: \(error)")
+            throw AppDaemonFailure(code: .storeUnexpected, message: "GetChatDiagnostics snapshot encoding failed")
+        }
+        let version: UInt32 = try chatCount(snapshot.version, operation: "GetChatDiagnostics version")
+        let droppedCount: UInt64 = try chatCount(snapshot.droppedRecordCount, operation: "GetChatDiagnostics dropped count")
+        return .with {
+            $0.version = version
+            $0.processIdentity = snapshot.process.instanceID.uuidString
+            $0.entries = snapshot.events.map { event in
+                .with {
+                    $0.at = .init(date: event.timestamp)
+                    $0.stage = event.stage.rawValue
+                    $0.outcome = event.outcome.rawValue
+                    if let fingerprint = event.payload.correlation.content {
+                        $0.fingerprintReference = fingerprint.digest
+                    }
+                }
+            }
+            $0.droppedCount = droppedCount
+            if let exportReference { $0.exportReference = exportReference }
+            $0.snapshotEnvelope = envelopeData
+        }
     }
 
     public static func chatUsage(input: Int, output: Int, total: Int) throws -> AppDaemonChatUsage {

@@ -178,16 +178,24 @@ public struct PendingPermission: Sendable, Equatable {
     /// edited). Derived from `ToolCallUpdate.locations`.
     public let inputSummary: String?
     public let options: [PermissionOption]
+    /// The stable request identity the daemon-side runtime derives when the
+    /// permission is raised (`permission-<tool call id>`). The app echoes it
+    /// back when resolving, so the decision binds to the pending request the
+    /// daemon actually raised. nil for locally raised permissions that never
+    /// crossed the daemon boundary.
+    public let requestID: PermissionRequestID?
 
     public init(
         toolCallId: ToolCallID, title: String?, toolName: String?,
-        inputSummary: String?, options: [PermissionOption]
+        inputSummary: String?, options: [PermissionOption],
+        requestID: PermissionRequestID? = nil
     ) {
         self.toolCallId = toolCallId
         self.title = title
         self.toolName = toolName
         self.inputSummary = inputSummary
         self.options = options
+        self.requestID = requestID
     }
 
     public static func == (lhs: PendingPermission, rhs: PendingPermission) -> Bool {

@@ -61,9 +61,14 @@ struct AppDaemonProtoCoverageTests {
     /// `plans/single-application-api.md`: the first slice (#1487), the
     /// registry, store, page, search, payload, and queue-command families
     /// (#1490, #1498, #1502, #1504, #1505, #1508, #1509), the chat
-    /// command RPCs the app coordinator wires to gRPC (#1498), and the
+    /// command RPCs the app coordinator wires to gRPC (#1498), the
     /// Phase 3 chat move that routed `StartChat`, `ContinueChat`, and
-    /// `SendChatMessage` through the coordinator's gRPC session.
+    /// `SendChatMessage` through the coordinator's gRPC session, and the
+    /// XPC-gap close that routed `GetChatDiagnostics`,
+    /// `ResetChatDiagnostics`, and `ResolveChatPermission` through the
+    /// same session once the schema could carry the legacy payloads
+    /// (the snapshot envelope bytes + export binding for diagnostics, and
+    /// the runtime-derived pending-permission request ID for resolution).
     /// `GetPage`, `ListPages`, and `ListWikis` left this set on
     /// 2026-12-28: their production call sites adopted the `wiki.api.v1`
     /// copies (recorded in ``adoptedRPCs``).
@@ -81,24 +86,17 @@ struct AppDaemonProtoCoverageTests {
         "LoadQueueReport", "LoadQueueReportSummaries", "GetQueueOwnershipStatus",
         "SubmitChatTurn", "StopChat", "GetChatSessionState", "SetChatConfigOption",
         "StartChat", "ContinueChat", "SendChatMessage",
+        "GetChatDiagnostics", "ResetChatDiagnostics", "ResolveChatPermission",
     ]
 
     /// Schema-only RPCs: schema, generated bindings, and provider slots
     /// exist, but production has no gRPC call site. `OpenStore`,
     /// `CloseStore`, `GetStoreChangeToken`, and `ResolveWiki` have no
     /// client wrapper. `RelinquishQueue` has an XPC workload wrapper and
-    /// no production gRPC call site. `GetChatDiagnostics`,
-    /// `ResetChatDiagnostics`, and `ResolveChatPermission` keep their XPC
-    /// workload wrappers: the daemon answers them over gRPC with typed
-    /// capability-mismatch failures (#1496) because the schema messages
-    /// cannot carry the engine requirements — the export-reference binding
-    /// for diagnostics, and the pending-permission request ID for
-    /// permission resolution — and routing them through gRPC would break
-    /// permission approval and diagnostics exports.
+    /// no production gRPC call site.
     static let schemaOnlyRPCs: Set<String> = [
         "OpenStore", "CloseStore", "GetStoreChangeToken", "ResolveWiki",
         "RelinquishQueue",
-        "GetChatDiagnostics", "ResetChatDiagnostics", "ResolveChatPermission",
     ]
 
     /// Adopted RPCs: app–daemon operations the app no longer calls over

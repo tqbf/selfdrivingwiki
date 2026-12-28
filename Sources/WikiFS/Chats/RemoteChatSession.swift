@@ -401,7 +401,8 @@ public final class RemoteChatSession {
             title: request.title,
             toolName: nil,
             inputSummary: request.message,
-            options: request.options.map { permissionOption(from: $0) }
+            options: request.options.map { permissionOption(from: $0) },
+            requestID: request.requestID
         )
     }
 

@@ -150,17 +150,25 @@ public struct ChatErrorReply: Codable, Sendable {
 }
 
 /// Resolve a pending permission request for a chat (approve/reject).
+/// `requestID` carries the pending permission's request identity as the
+/// daemon served it in the chat session state; the daemon binds the decision
+/// to it. nil keeps the legacy XPC shape (resolve by option alone).
 public struct ChatPermissionResolveRequest: Codable, Sendable {
     public let wikiID: WikiID
     public let chatID: ChatID
     public let optionId: String
     public let approve: Bool
+    public let requestID: PermissionRequestID?
 
-    public init(wikiID: WikiID, chatID: ChatID, optionId: String, approve: Bool) {
+    public init(
+        wikiID: WikiID, chatID: ChatID, optionId: String, approve: Bool,
+        requestID: PermissionRequestID? = nil
+    ) {
         self.wikiID = wikiID
         self.chatID = chatID
         self.optionId = optionId
         self.approve = approve
+        self.requestID = requestID
     }
 }
 

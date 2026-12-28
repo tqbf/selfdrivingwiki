@@ -7,10 +7,10 @@ import WikiDaemonGRPCContract
 import WikiFSCore
 import WikiFSEngine
 
-/// The chat command surface the coordinator wraps. `DaemonWorkloadClient`
-/// conforms; tests inject a stub. Extracted as a protocol so the coordinator's
-/// registry + routing + rehydration logic is unit-testable without a live XPC
-/// connection.
+/// The chat command surface the coordinator wraps. `GRPCChatCommands`
+/// conforms; tests inject a stub. Extracted as a protocol so the
+/// coordinator's registry + routing + rehydration logic is unit-testable
+/// without a live daemon connection.
 public protocol ChatDaemonCommands: AnyObject, Sendable {
     func submitChatTurn(_ request: ChatSubmitRequest) async throws -> ChatID
     /// Start a new chat from a first message. The daemon assigns the chat ID.
@@ -21,32 +21,54 @@ public protocol ChatDaemonCommands: AnyObject, Sendable {
     func sendChatMessage(wikiID: WikiID, chatID: ChatID, message: String) async throws
     func stopChat(wikiID: WikiID, chatID: ChatID) async throws
     func chatSessionState(wikiID: WikiID, chatID: ChatID) async throws -> ChatSyncSnapshot
-    func chatDiagnosticSnapshot(_ request: ChatDiagnosticSnapshotRequest) async throws -> ChatDiagnosticSnapshotEnvelope
-    func resetChatDiagnostics(_ request: ChatDiagnosticResetRequest) async throws
+    /// The daemon half of a redacted diagnostic export, with the export
+    /// binding the reset acknowledgement must echo.
+    func chatDiagnosticSnapshot(_ request: ChatDiagnosticSnapshotRequest) async throws -> ChatDaemonDiagnosticExport
+    /// Acknowledge a successfully written export by echoing its binding.
+    func resetChatDiagnostics(
+        _ request: ChatDiagnosticResetRequest,
+        acknowledging binding: ChatDaemonDiagnosticExportBinding
+    ) async throws
     func resolveChatPermission(_ request: ChatPermissionResolveRequest) async throws
     func setChatConfigOption(_ request: ChatConfigOptionRequest) async throws
 }
 
-extension DaemonWorkloadClient: ChatDaemonCommands {}
+/// The daemon's export binding: the reset acknowledgement echoes it, so a
+/// stale acknowledgement cannot rotate a newer ring.
+public struct ChatDaemonDiagnosticExportBinding: Sendable, Hashable {
+    public let processIdentity: String
+    public let exportReference: String
+
+    public init(processIdentity: String, exportReference: String) {
+        self.processIdentity = processIdentity
+        self.exportReference = exportReference
+    }
+}
+
+/// The daemon half of a diagnostic snapshot: the legacy envelope plus the
+/// binding the reset acknowledgement must carry. `binding` is nil only when
+/// the daemon served no export (its version-failure snapshot) — there is
+/// nothing to acknowledge, so no reset may be sent.
+public struct ChatDaemonDiagnosticExport: Sendable {
+    public let envelope: ChatDiagnosticSnapshotEnvelope
+    public let binding: ChatDaemonDiagnosticExportBinding?
+
+    public init(
+        envelope: ChatDiagnosticSnapshotEnvelope,
+        binding: ChatDaemonDiagnosticExportBinding?
+    ) {
+        self.envelope = envelope
+        self.binding = binding
+    }
+}
 
 final class GRPCChatCommands: ChatDaemonCommands {
-    /// The app–daemon gRPC session. Every chat request path that the schema
-    /// can express routes through this session.
+    /// The app–daemon gRPC session. Every chat request path routes through
+    /// this session; no chat request uses XPC.
     private let session: GRPCQueueSession
-    /// The XPC workload client, retained ONLY for the three chat RPCs whose
-    /// schema messages cannot carry the engine requirements, so the daemon
-    /// answers them over gRPC with typed capability-mismatch failures
-    /// (#1496): `GetChatDiagnostics` / `ResetChatDiagnostics` need the
-    /// export-reference binding the legacy exporter does not produce, and
-    /// `ResolveChatPermission` needs the pending-permission request ID the
-    /// legacy chat runtime does not track. Routing them through the session
-    /// would break permission approval and diagnostics exports, so they stay
-    /// on XPC until the daemon serves the bindings.
-    private let workload: DaemonWorkloadClient
 
-    init(session: GRPCQueueSession, workload: DaemonWorkloadClient) {
+    init(session: GRPCQueueSession) {
         self.session = session
-        self.workload = workload
     }
 
     func submitChatTurn(_ request: ChatSubmitRequest) async throws -> ChatID {
@@ -130,16 +152,73 @@ final class GRPCChatCommands: ChatDaemonCommands {
         return snapshot
     }
 
-    func chatDiagnosticSnapshot(_ request: ChatDiagnosticSnapshotRequest) async throws -> ChatDiagnosticSnapshotEnvelope {
-        try await workload.chatDiagnosticSnapshot(request)
+    /// The redacted daemon snapshot over gRPC. The reply carries the FULL
+    /// legacy snapshot envelope as bytes, and — when the daemon served a
+    /// real export — the binding the reset acknowledgement must echo. A
+    /// decode failure or an unsupported envelope version is a typed failure
+    /// the coordinator maps to a snapshot outcome.
+    func chatDiagnosticSnapshot(_ request: ChatDiagnosticSnapshotRequest) async throws -> ChatDaemonDiagnosticExport {
+        let reply = try await session.call { client in try await client.getChatDiagnostics(.with {
+            if let chat = request.chat { $0.chatID.value = chat.rawValue }
+            $0.version = UInt32(request.version)
+        }) }
+        guard !reply.snapshotEnvelope.isEmpty else {
+            throw AppDaemonFailure(
+                code: .invalidEnvelope,
+                message: "Invalid GetChatDiagnostics reply: no snapshot envelope")
+        }
+        let envelope: ChatDiagnosticSnapshotEnvelope
+        do {
+            envelope = try JSONDecoder().decode(
+                ChatDiagnosticSnapshotEnvelope.self,
+                from: Data(reply.snapshotEnvelope))
+        } catch {
+            throw AppDaemonFailure(code: .invalidEnvelope, message: "Invalid chat diagnostics snapshot")
+        }
+        do {
+            try envelope.validatingVersion()
+        } catch {
+            throw AppDaemonFailure(
+                code: .capabilityMismatch,
+                message: "Chat diagnostics snapshot version is unsupported")
+        }
+        let binding = reply.exportReference.isEmpty
+            ? nil
+            : ChatDaemonDiagnosticExportBinding(
+                processIdentity: reply.processIdentity,
+                exportReference: reply.exportReference)
+        return ChatDaemonDiagnosticExport(envelope: envelope, binding: binding)
     }
 
-    func resetChatDiagnostics(_ request: ChatDiagnosticResetRequest) async throws {
-        try await workload.resetChatDiagnostics(request)
+    /// Acknowledge a written export. The request echoes the binding the
+    /// daemon handed out with the export, so the daemon drains its ring only
+    /// for the export that actually reached its destination.
+    func resetChatDiagnostics(
+        _ request: ChatDiagnosticResetRequest,
+        acknowledging binding: ChatDaemonDiagnosticExportBinding
+    ) async throws {
+        try await session.call { client in try await client.resetChatDiagnostics(.with {
+            $0.processIdentity = binding.processIdentity
+            $0.exportReference = binding.exportReference
+            $0.version = UInt32(request.version)
+            if let chat = request.chat { $0.chatID.value = chat.rawValue }
+        }) }
     }
 
     func resolveChatPermission(_ request: ChatPermissionResolveRequest) async throws {
-        try await workload.resolveChatPermission(request)
+        try await session.call { client in try await client.resolveChatPermission(.with {
+            $0.wikiID.value = request.wikiID.rawValue
+            $0.chatID.value = request.chatID.rawValue
+            if let requestID = request.requestID { $0.requestID = requestID.rawValue }
+            // The decision rides the offered option the caller picked: the
+            // daemon's runtime applies the option's own kind (allow, deny,
+            // cancel), so an option-based denial still binds through the
+            // approve arm exactly like the legacy boundary resolving by
+            // option alone.
+            $0.approve = .with {
+                if !request.optionId.isEmpty { $0.optionID = request.optionId }
+            }
+        }) }
     }
 
     func setChatConfigOption(_ request: ChatConfigOptionRequest) async throws {
@@ -181,6 +260,13 @@ public final class ChatDaemonCoordinator {
 
     /// chat key → mirror session. The draft (.newChat) state uses `.draft`.
     private var sessions: [ChatSessionKey: RemoteChatSession] = [:]
+
+    /// chat id → the daemon export binding from the most recent successful
+    /// GetChatDiagnostics. The reset acknowledgement must echo it. A chat
+    /// with no binding (the daemon served no export) sends no reset: there
+    /// is nothing to acknowledge, and an unbound reset could not prove which
+    /// export it closes out.
+    private var diagnosticExportBindings: [ChatID: ChatDaemonDiagnosticExportBinding] = [:]
 
     /// chat id → owning wiki, recorded wherever the coordinator learns the
     /// pairing (session creation, rehydration). `route(chatID:update:)` only
@@ -302,22 +388,25 @@ public final class ChatDaemonCoordinator {
     /// Builds the redacted app/daemon diagnostic artifact for an existing chat.
     /// Request failures become an explicit app-side snapshot event so exports
     /// explain whether the daemon half was unavailable, malformed, or old.
+    /// A served export's binding is retained for the acknowledgement.
     func diagnosticSnapshot(for chatID: ChatID?) async -> ChatDiagnosticMergedSnapshot {
         let correlation = chatID.map { ChatDiagnosticCorrelation.Value(rawValue: $0.rawValue) }
         let app = diagnosticTrace.snapshot(
             chat: correlation,
             summary: ["sync": "app-coordinator", "chat": correlation?.rawValue ?? "draft"]
         )
-        guard chatID != nil else { return ChatDiagnosticSnapshotMerge.merge(app: app, daemon: nil) }
+        guard let chatID else { return ChatDiagnosticSnapshotMerge.merge(app: app, daemon: nil) }
         do {
-            let daemon = try await client.chatDiagnosticSnapshot(.init(chat: correlation))
-            return ChatDiagnosticSnapshotMerge.merge(app: app, daemon: daemon)
-        } catch let error as DaemonXPCError {
+            let export = try await client.chatDiagnosticSnapshot(.init(chat: correlation))
+            diagnosticExportBindings[chatID] = export.binding
+            return ChatDiagnosticSnapshotMerge.merge(app: app, daemon: export.envelope)
+        } catch let failure as AppDaemonFailure {
+            diagnosticExportBindings[chatID] = nil
             let outcome: ChatDiagnosticOutcome
-            switch error {
-            case .timeout: outcome = .timeout
-            case .diagnosticDecode: outcome = .decodeFailure
-            case .diagnosticVersion: outcome = .versionFailure
+            switch failure.code {
+            case .deadlineExceeded: outcome = .timeout
+            case .invalidEnvelope: outcome = .decodeFailure
+            case .capabilityMismatch: outcome = .versionFailure
             default: outcome = .failed
             }
             _ = diagnosticTrace.record(
@@ -328,6 +417,7 @@ public final class ChatDaemonCoordinator {
             let updated = diagnosticTrace.snapshot(chat: correlation)
             return ChatDiagnosticSnapshotMerge.merge(app: updated, daemon: nil)
         } catch {
+            diagnosticExportBindings[chatID] = nil
             _ = diagnosticTrace.record(
                 stage: .syncAcceptance,
                 outcome: .failed,
@@ -349,14 +439,7 @@ public final class ChatDaemonCoordinator {
         let snapshot = await diagnosticSnapshot(for: chatID)
         let exporter = ChatDiagnosticExporter(trace: diagnosticTrace)
         try await exporter.copy(snapshot, write: write)
-        if let chatID {
-            do {
-                try await client.resetChatDiagnostics(.init(chat: .init(rawValue: chatID.rawValue)))
-            } catch {
-                exporter.rotateFingerprintKeyPreservingRecords()
-                throw error
-            }
-        }
+        try await acknowledgeDaemonDiagnosticExport(for: chatID, exporter: exporter)
         exporter.resetAfterSuccessfulExport()
     }
 
@@ -370,15 +453,30 @@ public final class ChatDaemonCoordinator {
         let snapshot = await diagnosticSnapshot(for: chatID)
         let exporter = ChatDiagnosticExporter(trace: diagnosticTrace)
         try await exporter.writeJSONL(snapshot, to: url)
-        if let chatID {
-            do {
-                try await client.resetChatDiagnostics(.init(chat: .init(rawValue: chatID.rawValue)))
-            } catch {
-                exporter.rotateFingerprintKeyPreservingRecords()
-                throw error
-            }
-        }
+        try await acknowledgeDaemonDiagnosticExport(for: chatID, exporter: exporter)
         exporter.resetAfterSuccessfulExport()
+    }
+
+    /// Acknowledge the daemon half of a completed export by echoing the
+    /// binding the daemon handed out with it. Without a binding the daemon
+    /// served no export (or its snapshot failed) — there is nothing to
+    /// acknowledge, so no reset is sent and only the local epoch retires.
+    /// A failed reset retains retry evidence without reusing an exported
+    /// fingerprint key.
+    private func acknowledgeDaemonDiagnosticExport(
+        for chatID: ChatID?,
+        exporter: ChatDiagnosticExporter
+    ) async throws {
+        guard let chatID, let binding = diagnosticExportBindings[chatID] else { return }
+        do {
+            try await client.resetChatDiagnostics(
+                .init(chat: .init(rawValue: chatID.rawValue)),
+                acknowledging: binding)
+        } catch {
+            exporter.rotateFingerprintKeyPreservingRecords()
+            throw error
+        }
+        diagnosticExportBindings[chatID] = nil
     }
 
     /// Drop the cached session for a chat (e.g. when retargeting the tab to a
@@ -407,6 +505,9 @@ public final class ChatDaemonCoordinator {
         // The coordinator is being torn down (transport replacement or quit):
         // drop every chat's dedup state along with it.
         notedTerminalToolCallIDs.removeAll()
+        // Outstanding export bindings die with the coordinator; a rebuilt
+        // coordinator re-exports before it acknowledges.
+        diagnosticExportBindings.removeAll()
     }
 
     // MARK: - Event routing
@@ -506,14 +607,20 @@ public final class ChatDaemonCoordinator {
     }
 
     /// Resolve a pending permission request (approve/reject). Errors logged.
+    /// The request identity comes from the live projection the mirror
+    /// session hydrated: the daemon derives it when the permission is
+    /// raised, and the resolve must echo it so the decision binds to the
+    /// pending request the daemon actually has.
     func resolvePermission(wikiID: WikiID, chatID: ChatID, intent: ChatPermissionResolutionIntent) async {
+        let requestID = sessions[.chat(chatID)]?.pendingPermissions.first?.requestID
         do {
             try await client.resolveChatPermission(
                 ChatPermissionResolveRequest(
                     wikiID: wikiID,
                     chatID: chatID,
                     optionId: intent.optionID.rawValue,
-                    approve: intent.isApproval
+                    approve: intent.isApproval,
+                    requestID: requestID
                 )
             )
         } catch {

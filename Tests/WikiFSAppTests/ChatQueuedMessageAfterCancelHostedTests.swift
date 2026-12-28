@@ -364,11 +364,14 @@ private final class ControllerBridgeChatCommands: ChatDaemonCommands, @unchecked
         try await controller.chatSyncSnapshot()
     }
 
-    func chatDiagnosticSnapshot(_ request: ChatDiagnosticSnapshotRequest) async throws -> ChatDiagnosticSnapshotEnvelope {
+    func chatDiagnosticSnapshot(_ request: ChatDiagnosticSnapshotRequest) async throws -> ChatDaemonDiagnosticExport {
         throw BridgeError.unsupported("chatDiagnosticSnapshot")
     }
 
-    func resetChatDiagnostics(_ request: ChatDiagnosticResetRequest) async throws {
+    func resetChatDiagnostics(
+        _ request: ChatDiagnosticResetRequest,
+        acknowledging binding: ChatDaemonDiagnosticExportBinding
+    ) async throws {
         throw BridgeError.unsupported("resetChatDiagnostics")
     }
 

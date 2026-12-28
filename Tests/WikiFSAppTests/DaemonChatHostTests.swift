@@ -41,6 +41,66 @@ struct DaemonChatHostTests {
         #expect(after.process.instanceID != before.process.instanceID)
     }
 
+    /// The gRPC export/acknowledge pair: the reset drains the ring only on
+    /// an exact echo of the outstanding export's binding, so a stale
+    /// acknowledgement cannot rotate a newer ring.
+    @Test func daemonDiagnosticExportBindingRejectsStaleAcknowledgement() async throws {
+        let trace = DaemonChatDiagnostics()
+        let chat = ChatDiagnosticCorrelation.Value(rawValue: "daemon-binding-chat")
+        await trace.record(
+            stage: .syncAcceptance,
+            outcome: .accepted,
+            correlation: .init(chat: chat),
+            detail: "binding-evidence"
+        )
+
+        let export = await trace.exportSnapshot(chat: chat)
+        #expect(export.processIdentity == export.snapshot.process.instanceID.uuidString)
+        #expect(!export.exportReference.isEmpty)
+
+        // A mutated echo (a stale or forged acknowledgement) is a typed
+        // rejection, and the ring keeps its evidence for a retry.
+        do {
+            try await trace.resetAcknowledging(
+                processIdentity: export.processIdentity,
+                exportReference: "not-the-outstanding-reference")
+            Issue.record("Expected the mismatched acknowledgement to be rejected.")
+        } catch DaemonChatDiagnosticResetBindingError.bindingMismatch {
+            // Expected: the echo must match the outstanding export exactly.
+        }
+        #expect(await trace.snapshot(chat: chat).events.count == 1)
+
+        // The exact echo drains the ring and consumes the binding.
+        try await trace.resetAcknowledging(
+            processIdentity: export.processIdentity,
+            exportReference: export.exportReference)
+        #expect(await trace.snapshot(chat: chat).events.isEmpty)
+
+        // A repeat echo finds no outstanding export: also typed, never a
+        // silent drain.
+        do {
+            try await trace.resetAcknowledging(
+                processIdentity: export.processIdentity,
+                exportReference: export.exportReference)
+            Issue.record("Expected the consumed binding to be rejected.")
+        } catch DaemonChatDiagnosticResetBindingError.noOutstandingExport {
+            // Expected: the export was already acknowledged once.
+        }
+
+        // A new export binds under the rotated ring identity, so the old
+        // echo can never drain anything again.
+        await trace.record(
+            stage: .syncAcceptance,
+            outcome: .accepted,
+            correlation: .init(chat: chat),
+            detail: "post-reset-evidence"
+        )
+        let next = await trace.exportSnapshot(chat: chat)
+        #expect(next.processIdentity != export.processIdentity)
+        #expect(next.exportReference != export.exportReference)
+        #expect(await trace.snapshot(chat: chat).events.count == 1)
+    }
+
     @Test func daemonDiagnosticsCoalesceProviderUpdatesForTheSameDurableItem() async {
         let trace = DaemonChatDiagnostics()
         let chat = ChatDiagnosticCorrelation.Value(rawValue: "coalesced-daemon-chat")

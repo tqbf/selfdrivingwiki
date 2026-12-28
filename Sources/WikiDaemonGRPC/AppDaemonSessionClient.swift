@@ -272,27 +272,27 @@ public final class AppDaemonSessionClient: @unchecked Sendable {
         _ = try await unary(request) { try await stub.stopChat(request: $0, options: $1) }
     }
 
-    /// The typed surface for the redacted diagnostic export. The app still
-    /// serves this RPC over the XPC workload client: the daemon's chat
-    /// exporter cannot bind a legacy export to the `export_reference` the
-    /// reply must carry, so serving it over gRPC answers with a typed
-    /// capability-mismatch failure (#1496).
+    /// The typed surface for the redacted diagnostic export. The reply
+    /// carries the full legacy snapshot envelope as bytes, plus the export
+    /// binding (process identity + export reference) the reset
+    /// acknowledgement must echo.
     public func getChatDiagnostics(_ request: AppDaemonGetChatDiagnosticsRequest) async throws -> AppDaemonGetChatDiagnosticsReply {
         try await unary(request) { try await stub.getChatDiagnostics(request: $0, options: $1) }
     }
 
-    /// The typed surface for the export acknowledgement. Bound to the
-    /// diagnostic process identity + export reference; the legacy XPC
-    /// acknowledgement carries neither, so the daemon rejects it over gRPC
-    /// until the exporter serves the binding (#1496).
+    /// The typed surface for the export acknowledgement. The request echoes
+    /// the binding the export reply handed out; the daemon drains its ring
+    /// only on an exact echo, so a stale acknowledgement cannot rotate a
+    /// newer ring.
     public func resetChatDiagnostics(_ request: AppDaemonResetChatDiagnosticsRequest) async throws {
         _ = try await unary(request) { try await stub.resetChatDiagnostics(request: $0, options: $1) }
     }
 
     /// The typed surface for permission resolution. Bound to the pending
-    /// permission's request ID; the legacy chat runtime resolves by option
-    /// alone and cannot validate the binding, so the daemon rejects it over
-    /// gRPC until the runtime tracks request identities (#1496).
+    /// permission's request ID exactly as GetChatSessionState served it; the
+    /// runtime derives that ID when the permission is raised, so the decision
+    /// binds to the pending request the daemon actually has. An unknown or
+    /// stale ID is a typed capability-mismatch failure.
     public func resolveChatPermission(_ request: AppDaemonResolveChatPermissionRequest) async throws {
         _ = try await unary(request) { try await stub.resolveChatPermission(request: $0, options: $1) }
     }
