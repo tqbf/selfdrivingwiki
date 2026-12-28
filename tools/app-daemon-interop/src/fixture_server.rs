@@ -403,7 +403,7 @@ impl AppDaemon for FixtureServer {
         request: Request<GetCapabilitiesRequest>,
     ) -> Result<Response<GetCapabilitiesReply>, Status> {
         // Capabilities stay healthy under --serve-error: the injected
-        // failure targets the workload RPC (see list_wikis).
+        // failure targets the workload RPC (see resolve_wiki).
         let bearer = bearer_of(request.metadata());
         if bearer.is_none() {
             return Err(unauthenticated("authorization metadata missing"));
