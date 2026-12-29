@@ -811,6 +811,76 @@ struct QueueEngineTests {
         store.close()
     }
 
+    /// A cancel recorded against a RUNNING attempt mirrors the job to
+    /// CANCELLING, and the worker's settlement — the single close point —
+    /// ends it (contract § Cancellation). Deleting the settlement's
+    /// `closeCancellingJobIfRecorded` call fails this test: nothing else
+    /// closes a `CANCELLING` job.
+    @Test func cancellingJobClosesAtWorkerSettlement() async throws {
+        let store = try QueueStore(databaseURL: tempDatabaseURL())
+
+        let gate = CountDownLatch(count: 1)
+        let factory = FakeWorkerFactory(
+            providerID: { _ in ProviderID(rawValue: "p1") },
+            worker: { item in
+                // The provider's pre-merge stop-fact (contract §
+                // Cancellation): recorded while the attempt runs, before
+                // anything commits — the durable proof the settle's ladder
+                // reads.
+                if let job = try store.job(forQueueItemID: item.id) {
+                    try store.recordJobAttempt(
+                        jobID: job.id, attempt: item.attempt, queueItemID: item.id,
+                        startedAt: nil, finishedAt: nil,
+                        outcome: QueueStore.stoppedBeforePublicationOutcome)
+                }
+                // Park until the test releases the worker; the task was
+                // cancelled by `cancelItem`, so the check below settles the
+                // attempt as CancellationError.
+                await gate.wait()
+                try Task.checkCancellation()
+            })
+        let config = QueueEngineConfig(ingestionLimits: ["p1": 1])
+        let engine = QueueEngine(store: store, config: config, workerFactory: factory)
+        await engine.start()
+
+        let id = try await engine.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: WikiID(rawValue: "w1"),
+            payload: makePayload()))
+        let jobID = try #require(try store.getItem(id)?.jobID)
+
+        // Bounded wait for the claim: the mirror marks the job RUNNING.
+        for _ in 0 ..< 100 {
+            if try store.getItem(id)?.state == .running { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(try store.getItem(id)?.state == .running)
+        #expect(try store.job(for: jobID)?.state == .running)
+
+        // The cancel write settles the item AND records CANCELLING in one
+        // transaction — never CANCELLED while the worker may still commit.
+        await engine.cancelItem(id)
+        #expect(try store.getItem(id)?.state == .cancelled)
+        #expect(try store.job(for: jobID)?.state == .cancelling)
+
+        // Settle the worker: its outcome is CancellationError and the
+        // attempt carries the stop-fact, so the settlement close ends the
+        // job CANCELLED. Bounded poll — a post-cancel completion wait would
+        // fast-path on the already-terminal item instead of observing the
+        // settlement.
+        gate.release()
+        var closed: JobRecord?
+        for _ in 0 ..< 250 {
+            closed = try store.job(for: jobID)
+            if closed?.state != .cancelling { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(try #require(closed).state == .cancelled)
+        let changes = try store.jobChanges(jobID: jobID)
+        #expect(changes.map(\.state) == [.queued, .running, .cancelling, .cancelled])
+
+        store.close()
+    }
+
     // MARK: - Lint per-wiki serialization + cross-wiki concurrency
 
     private func lintPayload() -> QueueItemPayload {
