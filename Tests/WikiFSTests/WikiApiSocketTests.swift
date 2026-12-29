@@ -610,11 +610,14 @@ struct WikiApiSocketTests {
         let reply = try await client.getPage(
             wikiID: Self.fixtureWikiID, pageID: Self.fixturePageID,
             bearer: try harness.validBearer(connectionID: "one-read"))
-        // The reply's metadata and its head version id came from ONE seam
-        // read: the seam has no second closure to resolve the id, so a
-        // reintroduced second read (another call to resolve the head after
-        // the metadata) is the only way the pins could skew — and it shows
-        // up here as an extra seam call.
+        // What this pins: the handler consumes ONE getPage seam read per RPC
+        // and takes the reply's version pins from that PageRead. The seam
+        // SHAPE carries no second closure (Reads has no pageHeadVersionID
+        // member), so the two-read form is not expressible through Reads.
+        // The executor arm that feeds the production seam is pinned
+        // separately (DaemonStoreCommandExecutorTests
+        // .getPageArmTakesBothFactsFromTheOneCombinedRead), and the store's
+        // one-snapshot read by the StoreConcurrencyTests tripwire.
         #expect(Self.recordedGetPageReads.count == 1)
         #expect(reply.page.versionID.value == Self.fixtureHeadVersionID)
         #expect(reply.page.content.pageVersion.versionID.value == Self.fixtureHeadVersionID)
