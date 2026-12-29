@@ -168,6 +168,21 @@ public actor QueueEngine {
             DebugLog.store("QueueEngine.start: reset \(resetCount) running items to queued")
         }
 
+        // Crash recovery for the cancel lifecycle and the resolve republish:
+        // `recoverInterruptedJobs` closes CANCELLING jobs with the same
+        // proof ladder the live settle uses (CANCELLED, proven-committed
+        // SUCCEEDED, NEEDS_REVIEW without proof — never RUNNING again) and
+        // reclaims worker-less QUEUED/RUNNING jobs (the crashed resolve
+        // republish) the same way.
+        do {
+            let closed = try store.recoverInterruptedJobs()
+            if closed > 0 {
+                DebugLog.store("QueueEngine.start: closed \(closed) interrupted job(s) at recovery")
+            }
+        } catch {
+            DebugLog.store("QueueEngine.start: interrupted-job recovery failed: \(error)")
+        }
+
         // Re-sync in-memory state after the reset. `resetRunningToQueued` flips
         // leftover `.running` items back to `.queued` in the database, but the
         // in-memory `providerActiveCounts` / `activeIngestionWikis` still
@@ -1296,6 +1311,17 @@ public actor QueueEngine {
             }
         }
 
+        // A cancel recorded against this running attempt mirrored the job to
+        // CANCELLING (contract § Cancellation), and nothing else will close
+        // it: the item is already terminal and every queue mirror skips a
+        // CANCELLING job. The worker has RETURNED above — no further commit
+        // from this attempt is possible — so THIS settlement is the point
+        // where the job provably ends: SUCCEEDED when the attempt finished
+        // (a clean ingestion return lies past the merge commit) or a
+        // publication row proves the publication committed, CANCELLED when
+        // it stopped with no publication record.
+        await closeCancellingJobIfRecorded(for: item, result: result)
+
         // Settlement-owned bookkeeping: exactly once per dispatch, on every
         // path (success, failure, user cancellation, halt, orphan). A halt's
         // rebuild may have already rebuilt this dispatch's attribution away —
@@ -1328,6 +1354,30 @@ public actor QueueEngine {
         decrementProviderCount(for: item)
         if item.queue == .ingestion {
             activeIngestionWikis.remove(item.wikiID)
+        }
+    }
+
+    /// Close the job of a settled attempt whose cancel was recorded while it
+    /// ran (the job sits in `CANCELLING`, contract § Cancellation). The store
+    /// call decides and writes in ONE transaction; a failure leaves the job
+    /// in `CANCELLING` for the engine-start recovery
+    /// (`QueueStore.recoverInterruptedJobs`), never reopened as RUNNING.
+    private func closeCancellingJobIfRecorded(
+        for item: QueueItem, result: Result<Void, Error>
+    ) async {
+        do {
+            guard let job = try store.job(forQueueItemID: item.id),
+                job.state == .cancelling else { return }
+            let attemptSucceeded: Bool
+            if case .success = result { attemptSucceeded = true } else { attemptSucceeded = false }
+            if let closed = try store.settleCancellingJob(
+                jobID: job.id, attemptSucceeded: attemptSucceeded) {
+                DebugLog.store(
+                    "QueueEngine: job \(job.id.rawValue) closed from CANCELLING as \(closed.rawValue)")
+            }
+        } catch {
+            DebugLog.store(
+                "QueueEngine: CANCELLING close failed for \(item.id.rawValue): \(error)")
         }
     }
 

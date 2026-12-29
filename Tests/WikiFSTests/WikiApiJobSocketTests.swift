@@ -80,6 +80,29 @@ struct WikiApiJobSocketTests {
         }
     }
 
+    /// The conflict-seam invocations the fixture engine saw, so a test can
+    /// prove WHICH seam a resolution arm drove: KeepCurrent withdraws, the
+    /// other arms resolve with a body.
+    final class ConflictSeamLog: @unchecked Sendable {
+        struct Invocation: Equatable {
+            var withdrew: Bool
+            var workspaceID: String
+            var pageID: String?
+            var body: String?
+        }
+
+        private let lock = NSLock()
+        private var invocations: [Invocation] = []
+
+        func record(_ invocation: Invocation) {
+            lock.withLock { invocations.append(invocation) }
+        }
+
+        var all: [Invocation] {
+            lock.withLock { invocations }
+        }
+    }
+
     // MARK: - Harness
 
     private struct Harness {
@@ -90,6 +113,7 @@ struct WikiApiJobSocketTests {
         let jobEventHub: WikiApiJobEventHub
         let sources: SourceBox
         let caller: CallerBox
+        let conflictSeams: ConflictSeamLog
 
         static func make() async throws -> Harness {
             let suffix = String(format: "%08llx", UInt64.random(in: 0 ..< UInt64.max))
@@ -101,6 +125,7 @@ struct WikiApiJobSocketTests {
                 databaseURL: base.appendingPathComponent("queue.sqlite", isDirectory: false))
             let sources = SourceBox()
             let uploadSessions = WikiApiUploadSessions()
+            let conflictSeams = ConflictSeamLog()
 
             let engine = WikiApiJobEngine(
                 enqueue: { _, request, dedupeKey in
@@ -124,16 +149,27 @@ struct WikiApiJobSocketTests {
                     sources.setBytes(command.bytes, for: id)
                     return id
                 },
-                resolveWorkspaceConflict: { _, _, _, _, _ in
+                resolveWorkspaceConflict: { _, _, workspaceID, pageID, body in
                     // The fixture's resolve: the decision commits in the
                     // ledger; no real workspace stands behind this harness.
+                    conflictSeams.record(.init(
+                        withdrew: false, workspaceID: workspaceID.rawValue,
+                        pageID: pageID?.rawValue, body: body))
+                },
+                withdrawConflict: { _, _, workspaceID, pageID in
+                    // The fixture's KeepCurrent arm: the proposal is
+                    // withdrawn — no body is staged for it.
+                    conflictSeams.record(.init(
+                        withdrew: true, workspaceID: workspaceID.rawValue,
+                        pageID: pageID?.rawValue, body: nil))
                 },
                 retryMerge: { _, _, _ in
                     // The fixture's republish: no pages merge; the job still
-                    // leaves AWAITING_INPUT and settles SUCCEEDED.
-                    []
-                },
-                mainIndexVersion: { _ in 7 })
+                    // leaves AWAITING_INPUT and settles SUCCEEDED. An empty
+                    // commit set is the contract's clean zero-page
+                    // publication.
+                    WorkspaceMergeOutcome(pageCommits: [], indexVersion: nil)
+                })
 
             // The watch hub: the same in-memory log the production mount
             // serves, fed by the store's post-commit job-change observer.
@@ -170,7 +206,7 @@ struct WikiApiJobSocketTests {
             return Harness(
                 container: base, listener: listener, store: store,
                 queueStore: queueStore, jobEventHub: jobEventHub,
-                sources: sources, caller: callerBox)
+                sources: sources, caller: callerBox, conflictSeams: conflictSeams)
         }
 
         /// Bounded wait until `count` watch streams have registered on the
@@ -964,6 +1000,174 @@ struct WikiApiJobSocketTests {
         #expect(again.job.state == .cancelled)
     }
 
+    @Test("CancelJob on a RUNNING job records CANCELLING, refuses a second cancel, then settles")
+    func cancelRunningRecordsCancellingRefusesSecondCancelThenSettles() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-cancel-running")
+
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000014",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = submitted.job.jobID.value
+        let jobIDTyped = JobID(rawValue: jobID)
+
+        // The fixture engine claims the item (the job mirrors RUNNING), then
+        // the cancel arrives while the attempt's worker is in flight.
+        let item = try #require(try harness.queueStore.item(forJobID: jobIDTyped))
+        try harness.queueStore.markRunning(
+            id: item.id, providerID: ProviderID(rawValue: "fixture-engine"))
+
+        // The cancel write records CANCELLING — never CANCELLED while the
+        // worker may still commit — and CANCELLING permits no actions.
+        let cancelling = try await client.cancelJob(jobID, bearer: bearer)
+        #expect(cancelling.job.state == .cancelling)
+        #expect(cancelling.job.permittedActions.isEmpty)
+        #expect(try harness.queueStore.job(for: jobIDTyped)?.state == .cancelling)
+        #expect(try harness.queueStore.getItem(item.id)?.state == .cancelled)
+
+        // A second cancel on a CANCELLING job is the contract's typed
+        // refusal: FAILED_PRECONDITION / ACTION_NOT_PERMITTED naming the
+        // state and its (empty) permitted actions. The ledger is untouched.
+        do {
+            _ = try await client.cancelJob(jobID, bearer: bearer)
+            Issue.record("a second cancel of a CANCELLING job must fail")
+        } catch {
+            let detail = try Self.requireDetail(
+                error, code: .failedPrecondition, reason: .actionNotPermitted)
+            guard case .notPermitted(let context) = detail.context else {
+                Issue.record("the detail must carry not_permitted, got \(detail.context)")
+                return
+            }
+            #expect(context.state == .cancelling)
+            #expect(context.permitted.isEmpty)
+        }
+        #expect(try harness.queueStore.job(for: jobIDTyped)?.state == .cancelling)
+
+        // The worker settles without a publication: the attempt is provably
+        // stopped (the settlement close runs at the worker's return) and no
+        // publication row exists → the job ends CANCELLED.
+        let closed = try #require(
+            try harness.queueStore.settleCancellingJob(
+                jobID: jobIDTyped, attemptSucceeded: false))
+        #expect(closed == .cancelled)
+        let settled = try await client.getJob(jobID, bearer: bearer)
+        #expect(settled.job.state == .cancelled)
+        #expect(settled.job.hasFinishedAt)
+        // The lifecycle is visible in the change log through the same store.
+        let changes = try harness.queueStore.jobChanges(jobID: jobIDTyped)
+        #expect(changes.map(\.state) == [.queued, .running, .cancelling, .cancelled])
+    }
+
+    @Test("CancelJob during a resolve republish returns the job instead of throwing on the un-cancellable item")
+    func cancelDuringRepublishReturnsJobInsteadOfThrowing() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-cancel-republish")
+
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000016",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = submitted.job.jobID.value
+        let jobIDTyped = JobID(rawValue: jobID)
+
+        // Build the resolve-republish window: the item FAILED under the
+        // conflict hook with the job AWAITING_INPUT, and the resolve path
+        // forces the JOB back through QUEUED to RUNNING for its inline
+        // republish while the item stays FAILED — no cancellable worker
+        // stands behind the job.
+        let item = try #require(try harness.queueStore.item(forJobID: jobIDTyped))
+        try harness.queueStore.markRunning(
+            id: item.id, providerID: ProviderID(rawValue: "fixture-engine"))
+        _ = try harness.queueStore.recordJobConflicts(
+            jobID: jobIDTyped,
+            workspaceID: WorkspaceID(rawValue: "01HWORKSPACE0000000000"),
+            conflicts: [.init(
+                targetPageID: PageID(rawValue: ULID.generate()), title: nil,
+                baseText: nil, currentText: "c", proposedText: "p")])
+        _ = try harness.queueStore.setJobState(jobIDTyped, to: .awaitingInput)
+        try harness.queueStore.markFailed(id: item.id, error: "conflicts")
+        _ = try harness.queueStore.setJobState(jobIDTyped, to: .queued)
+        _ = try harness.queueStore.setJobState(jobIDTyped, to: .running)
+        #expect(try harness.queueStore.job(for: jobIDTyped)?.state == .running)
+        #expect(try harness.queueStore.item(forJobID: jobIDTyped)?.state == .failed)
+
+        // CancelJob is always safe to call. The item cannot take a cancel,
+        // so the handler must NOT drive the seam (its compare-and-set would
+        // throw) — it returns the job as it is, records no CANCELLING (no
+        // settle driver would close it), and lets the republish that forced
+        // RUNNING settle the job itself.
+        let cancelled = try await client.cancelJob(jobID, bearer: bearer)
+        #expect(cancelled.job.state == .running)
+        #expect(try harness.queueStore.job(for: jobIDTyped)?.state == .running)
+        #expect(try harness.queueStore.item(forJobID: jobIDTyped)?.state == .failed)
+    }
+
+    @Test("A CANCELLING job whose publication committed settles SUCCEEDED with the committed versions in ListJobChanges")
+    func cancellingJobWithCommittedPublicationSettlesSucceededWithVersions() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-cancel-published")
+
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000015",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = submitted.job.jobID.value
+        let jobIDTyped = JobID(rawValue: jobID)
+        let item = try #require(try harness.queueStore.item(forJobID: jobIDTyped))
+        try harness.queueStore.markRunning(
+            id: item.id, providerID: ProviderID(rawValue: "fixture-engine"))
+
+        let cancelling = try await client.cancelJob(jobID, bearer: bearer)
+        #expect(cancelling.job.state == .cancelling)
+
+        // The attempt raced the cancel and the publication committed after
+        // it: the worker's publication row is the ledger's commit record,
+        // carrying the page versions the merge committed (the same write the
+        // daemon's ingestion provider makes right after its merge).
+        let pageID = PageID(rawValue: ULID.generate())
+        let committedVersion = PageID(rawValue: ULID.generate())
+        try harness.queueStore.recordJobPublication(jobID: jobIDTyped, changes: [
+            .page(pageID: pageID, versionID: committedVersion),
+            .index(version: 41),
+        ])
+
+        // The settlement close reads the proof: publication committed →
+        // SUCCEEDED (a cancel cannot unwrite committed pages).
+        let closed = try #require(
+            try harness.queueStore.settleCancellingJob(
+                jobID: jobIDTyped, attemptSucceeded: false))
+        #expect(closed == .succeeded)
+        let settled = try await client.getJob(jobID, bearer: bearer)
+        #expect(settled.job.state == .succeeded)
+
+        // ListJobChanges returns the committed versions: the page target
+        // names the version the publication committed, the index target the
+        // version it wrote.
+        let changes = try await client.listJobChanges(jobID, bearer: bearer)
+        #expect(changes.changes.count == 2)
+        let pageChange = try #require(changes.changes.first {
+            if case .page = $0.target { return true } else { return false }
+        })
+        if case .page(let pageRef) = pageChange.target {
+            #expect(pageRef.value == pageID.rawValue)
+        }
+        #expect(pageChange.hasPageVersion)
+        #expect(pageChange.pageVersion.value == committedVersion.rawValue)
+        let indexChange = try #require(changes.changes.first {
+            if case .wikiIndex = $0.target { return true } else { return false }
+        })
+        #expect(!indexChange.hasPageVersion)
+        #expect(indexChange.hasIndexContent)
+        #expect(indexChange.indexContent.wikiIndexVersion.version == 41)
+    }
+
     @Test("RetryJob creates a NEW retry_of job from FAILED; other states refuse")
     func retryCreatesNewJobAndRefusesOtherStates() async throws {
         let harness = try await Harness.make()
@@ -1434,6 +1638,15 @@ struct WikiApiJobSocketTests {
             jobID: jobID, pageID: pageID.rawValue, revision: revision,
             keepCurrent: true, bearer: bearer)
         #expect(replay.job.state == .succeeded)
+
+        // The KeepCurrent arm drove the WITHDRAW seam — the proposal is
+        // dropped, so the republish never touches that target and commits
+        // no version for it — and nothing drove the body-writing resolve.
+        let seams = harness.conflictSeams.all
+        #expect(seams.count == 1)
+        #expect(seams[0].withdrew)
+        #expect(seams[0].pageID == pageID.rawValue)
+        #expect(seams[0].body == nil)
 
         // The same revision with a DIFFERENT choice is REASON_INVALID_REQUEST.
         do {

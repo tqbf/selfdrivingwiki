@@ -109,10 +109,27 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         }
 
         let queueItemID = attemptID.itemID
+        // The CANCELLING close's stop-fact (contract § Cancellation:
+        // "CANCELLED once the attempt is provably stopped"). Any failure
+        // BEFORE this run's merge commits is durable proof the attempt
+        // committed nothing. The flag flips the moment a merge commits —
+        // including a resumed prior-merged workspace — so a failure after a
+        // commit never writes the stop-fact; there the settle's publication
+        // row (or, if its best-effort write failed, no proof at all)
+        // decides: SUCCEEDED or NEEDS_REVIEW, never CANCELLED over
+        // committed pages.
+        var mergeCommitted = false
+        defer {
+            if !mergeCommitted {
+                Self.recordStoppedBeforePublication(
+                    queueStore: queueStore, queueItemID: queueItemID)
+            }
+        }
         let prior = try store.ingestionWorkspace(for: queueItemID)
         if let prior {
             switch prior.status {
             case .merged:
+                mergeCommitted = true
                 let staged = Dictionary(prior.sources.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
                 onReport?(QueueIngestionReporting.stagingMutation(requested: sourceIDs.map { id in
                     (id, staged[id].map { .staged(name: $0) } ?? .bytesUnavailable)
@@ -214,11 +231,12 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         // Validate FIRST: an unsuccessful agent end leaves the report at its
         // running phase with the job lifecycle carrying the failure — the
         // report never claims a completion that validate rejected.
-        let mergedPageIDs: [String]
+        let mergeOutcome: WorkspaceMergeOutcome
         do {
-            mergedPageIDs = try Self.publishIngestion(in: store, workspaceID: workspaceID) {
+            mergeOutcome = try Self.publishIngestion(in: store, workspaceID: workspaceID) {
                 try validateLauncherResults(results)
             }
+            mergeCommitted = true
         } catch {
             // A publication conflict is not a failure for the JOB: record
             // the conflicts and move the job to AWAITING_INPUT before the
@@ -233,7 +251,7 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         }
         Self.recordIngestionPublication(
             store: store, queueStore: queueStore, queueItemID: queueItemID,
-            mergedPageIDs: mergedPageIDs)
+            outcome: mergeOutcome)
         DarwinNotifier.postChange()
         try finishIngestion(store: store, staged: stagedSources, sourceIDs: sourceIDs, usage: results.usage, onReport: onReport)
     }
@@ -423,12 +441,12 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
 
     static func publishIngestion(
         in store: GRDBWikiStore, workspaceID: WorkspaceID, validate: () throws -> Void
-    ) throws -> [String] {
-        var mergedPageIDs: [String] = []
+    ) throws -> WorkspaceMergeOutcome {
+        var outcome: WorkspaceMergeOutcome = WorkspaceMergeOutcome(pageCommits: [], indexVersion: nil)
         do {
             try validate()
             try Task.checkCancellation()
-            mergedPageIDs = try store.workspaceMerge(workspaceID: workspaceID)
+            outcome = try store.workspaceMergeRecordingVersions(workspaceID: workspaceID)
         } catch {
             do {
                 if Task.isCancelled {
@@ -441,11 +459,11 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
             }
             throw error
         }
-        // A clean no-op and a conflict both return an empty list. Keep conflicts for resolution.
+        // A clean no-op and a conflict both leave an empty commit set. Keep conflicts for resolution.
         guard try store.workspaceSummary(id: workspaceID)?.status == .merged else {
             throw WikiStoreError.unexpected("Ingestion workspace \(workspaceID.rawValue) did not merge. Check for conflicts.")
         }
-        return mergedPageIDs
+        return outcome
     }
 
     /// The publication hit merge conflicts: a conflict is not (yet) a
@@ -479,22 +497,61 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         }
     }
 
-    /// A clean publication: record what committed on the job's change log
-    /// (contract § Publication — the whole page set; KeepCurrent targets
-    /// never appear because they resolve before this path). Best-effort, the
-    /// same as the conflict hook.
-    static func recordIngestionPublication(
-        store: GRDBWikiStore, queueStore: QueueStore, queueItemID: QueueItem.ID,
-        mergedPageIDs: [String]
+    /// Record the attempt's durable stop-fact: this run failed BEFORE its
+    /// merge committed, so the workspace's staged (or rolled-back) state is
+    /// final and nothing was published. The `CANCELLING` settle reads this
+    /// fact (``QueueStore.stoppedBeforePublicationOutcome``) to close the
+    /// job `CANCELLED` — without it a failed attempt with no publication row
+    /// is "without proof" (`NEEDS_REVIEW`), never `CANCELLED` over pages
+    /// that may have committed. Idempotent (the attempt row is an upsert).
+    /// Best-effort: a ledger failure here must not mask the run's own error.
+    static func recordStoppedBeforePublication(
+        queueStore: QueueStore, queueItemID: QueueItem.ID
     ) {
         do {
             guard let job = try queueStore.job(forQueueItemID: queueItemID),
-                  !mergedPageIDs.isEmpty else { return }
-            var targets: [JobPublicationTarget] = mergedPageIDs.sorted().map {
-                JobPublicationTarget.page(pageID: PageID(rawValue: $0), versionID: nil)
+                let item = try queueStore.getItem(queueItemID) else {
+                return
             }
-            let index = try store.getWikiIndex()
-            targets.append(.index(version: Int64(index.version)))
+            try queueStore.recordJobAttempt(
+                jobID: job.id, attempt: item.attempt, queueItemID: queueItemID,
+                startedAt: nil,
+                finishedAt: Int64(Date().timeIntervalSince1970 * 1000),
+                outcome: QueueStore.stoppedBeforePublicationOutcome)
+        } catch {
+            DebugLog.ingest(
+                "Could not record the stopped-before-publication fact for \(queueItemID.rawValue): \(error)")
+        }
+    }
+
+    /// A clean publication: record what committed on the job's change log
+    /// (contract § Publication — the whole page set; KeepCurrent targets
+    /// never appear because they resolve before this path). The page versions
+    /// and the index version come from the merge's own commit record
+    /// (``WorkspaceMergeOutcome`` — captured inside the merge transaction),
+    /// never from a later head read. Best-effort, the same as the conflict
+    /// hook.
+    static func recordIngestionPublication(
+        store: GRDBWikiStore, queueStore: QueueStore, queueItemID: QueueItem.ID,
+        outcome: WorkspaceMergeOutcome
+    ) {
+        do {
+            guard let job = try queueStore.job(forQueueItemID: queueItemID),
+                  !outcome.pageCommits.isEmpty || outcome.indexVersion != nil else {
+                return
+            }
+            // The merge's committed version IS the page-version id. The
+            // ledger's JSON record carries it as a page id string until the
+            // ledger grows its own page-version namespace (the raw ULID is
+            // the compatibility contract).
+            var targets: [JobPublicationTarget] = outcome.pageCommits.map {
+                .page(
+                    pageID: $0.pageID,
+                    versionID: PageID(rawValue: $0.versionID.rawValue))
+            }
+            if let indexVersion = outcome.indexVersion {
+                targets.append(.index(version: indexVersion))
+            }
             try queueStore.recordJobPublication(jobID: job.id, changes: targets)
         } catch {
             DebugLog.ingest(

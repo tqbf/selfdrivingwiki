@@ -12,6 +12,40 @@ internal import GRDB
 
 // pattern: Imperative Shell
 
+/// One page a workspace publication committed to main, with the page
+/// version the merge left as the page's head: a fast-forward commits the
+/// staged workspace version; a diff3 merge or a created page commits the
+/// version the merge itself minted. This record is captured INSIDE the
+/// merge transaction — the publication's own commit record, which the job
+/// ledger's publication rows must carry (never a later head read, which a
+/// concurrent publication could skew).
+public struct WorkspaceMergePageCommit: Hashable, Sendable {
+    public let pageID: PageID
+    public let versionID: PageVersionID
+
+    public init(pageID: PageID, versionID: PageVersionID) {
+        self.pageID = pageID
+        self.versionID = versionID
+    }
+}
+
+/// What one workspace publication committed: the committed pages with their
+/// versions (sorted by page id, the ledger's canonical order), and the
+/// wiki-index version the merge wrote — nil when the index did not merge.
+public struct WorkspaceMergeOutcome: Sendable {
+    public let pageCommits: [WorkspaceMergePageCommit]
+    public let indexVersion: Int64?
+
+    public init(pageCommits: [WorkspaceMergePageCommit], indexVersion: Int64?) {
+        self.pageCommits = pageCommits
+        self.indexVersion = indexVersion
+    }
+
+    /// The committed page ids (the shape `GRDBWikiStore.workspaceMerge(
+    /// workspaceID:)` has always returned).
+    public var pageIDs: [String] { pageCommits.map(\.pageID.rawValue) }
+}
+
 /// A row returned by SQLite's real `PRAGMA foreign_key_check`.
 struct ForeignKeyCheckViolation: Equatable, Sendable {
     let table: String
@@ -9535,15 +9569,38 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
 
 
     public func workspaceMerge(workspaceID: WorkspaceID) throws -> [String] {
+        try mergeWorkspace(workspaceID: workspaceID, from: .open).pageIDs
+    }
+
+    /// Merge a workspace into main AND return the publication's own commit
+    /// record — the same merge as ``workspaceMerge(workspaceID:)`` with the
+    /// committed page versions and the committed index version (§
+    /// Publication). The job ledger's publication rows take their versions
+    /// from here.
+    public func workspaceMergeRecordingVersions(workspaceID: WorkspaceID) throws
+        -> WorkspaceMergeOutcome {
         try mergeWorkspace(workspaceID: workspaceID, from: .open)
     }
 
-    private func mergeWorkspace(workspaceID: WorkspaceID, from status: WorkspaceStatus) throws -> [String] {
+    /// Re-merge a conflicted workspace after its resolutions AND return the
+    /// publication's own commit record — the same merge as
+    /// ``workspaceRetryMergeReturningIDs(workspaceID:)`` with committed
+    /// versions.
+    public func workspaceRetryMergeRecordingVersions(workspaceID: WorkspaceID) throws
+        -> WorkspaceMergeOutcome {
+        try mergeWorkspace(workspaceID: workspaceID, from: .conflicted)
+    }
+
+    private func mergeWorkspace(workspaceID: WorkspaceID, from status: WorkspaceStatus) throws -> WorkspaceMergeOutcome {
         var conflicts: [(pageID: String, base: PageVersionID?, workspaceTarget: WorkspaceConflict.Target, mainVersion: PageVersionID?)] = []
         var hasWikiIndexConflict = false
         var mergedPageIDs: [String] = []
+        // The publication's own commit record, captured inside the merge
+        // transaction: one entry per merged page, in merge order.
+        var mergedCommits: [WorkspaceMergePageCommit] = []
         var createdPageIDs: Set<String> = []
         var didMergeIndex = false
+        var mergedIndexVersion: Int64?
         try mutateBatch(events: { _ in
             var events = mergedPageIDs.map {
                 self.localEvent(.page, id: $0, change: createdPageIDs.contains($0) ? .created : .updated)
@@ -9604,7 +9661,11 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                             conflicts.append((pageIDStr, nil, .stagedBlob(stagedHash), mainHead))
                             continue
                         }
-                        try self.mintCreatedPage(db: db, workspaceID: workspaceID, pageID: pageID, blobHash: stagedHash, title: title ?? "")
+                        let minted = try self.mintCreatedPage(
+                            db: db, workspaceID: workspaceID, pageID: pageID,
+                            blobHash: stagedHash, title: title ?? "")
+                        mergedCommits.append(
+                            WorkspaceMergePageCommit(pageID: pageID, versionID: minted))
                         createdPageIDs.insert(pageIDStr)
                         mergedPageIDs.append(pageIDStr)
                     } else if base == nil {
@@ -9619,13 +9680,19 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                             conflicts.append((pageIDStr, base, .pageVersion(wsVersion), mainHead))
                             continue
                         }
-                        try self.fastForwardPage(db: db, pageID: pageID, versionID: wsVersion)
+                        let committed = try self.fastForwardPage(
+                            db: db, pageID: pageID, versionID: wsVersion)
+                        mergedCommits.append(
+                            WorkspaceMergePageCommit(pageID: pageID, versionID: committed))
                         mergedPageIDs.append(pageIDStr)
                     } else if mainHead == base {
                         guard let wsVersion else {
                             throw WikiStoreError.unexpected("workspaceMerge: missing workspace version for \(pageIDStr)")
                         }
-                        try self.fastForwardPage(db: db, pageID: pageID, versionID: wsVersion)
+                        let committed = try self.fastForwardPage(
+                            db: db, pageID: pageID, versionID: wsVersion)
+                        mergedCommits.append(
+                            WorkspaceMergePageCommit(pageID: pageID, versionID: committed))
                         mergedPageIDs.append(pageIDStr)
                     } else {
                         // Divergence — attempt diff3 merge (W2).
@@ -9636,7 +9703,9 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                             db: db, pageID: pageID, baseVersionID: base,
                             mainVersionID: mainHead, wsVersionID: wsVersion)
                         switch mergeResult {
-                        case .merged:
+                        case .merged(let minted):
+                            mergedCommits.append(
+                                WorkspaceMergePageCommit(pageID: pageID, versionID: minted))
                             mergedPageIDs.append(pageIDStr)
                         case .conflict:
                             conflicts.append((pageIDStr, base, .pageVersion(wsVersion), mainHead))
@@ -9672,6 +9741,12 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
                                 version = wiki_index.version + 1;
                             """, arguments: [mergedText, Date().timeIntervalSince1970])
                             didMergeIndex = true
+                            // The index version the publication committed —
+                            // read INSIDE the merge transaction, not from a
+                            // later head read (§ Publication: the change row
+                            // names the version this publication wrote).
+                            mergedIndexVersion = try Int64.fetchOne(
+                                db, sql: "SELECT version FROM wiki_index WHERE id = 1;")
                         case .conflict:
                             hasWikiIndexConflict = true
                         }
@@ -9703,7 +9778,9 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             }
             if !conflicts.isEmpty || hasWikiIndexConflict {
                 mergedPageIDs.removeAll()
+                mergedCommits.removeAll()
                 didMergeIndex = false
+                mergedIndexVersion = nil
                 if status == .open {
                     try self.transitionWorkspace(on: db, id: workspaceID, to: .conflicted, allowedFrom: [.open])
                 }
@@ -9740,7 +9817,11 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             DebugLog.trying("mergeWorkspace log", operation: { try appendLog(kind: .ingest, title: "Workspace merge completed", note: note) })
         }
 
-        return mergedPageIDs
+        // The canonical ledger order: pages by page id ascending (the index
+        // rides alongside as its own field).
+        return WorkspaceMergeOutcome(
+            pageCommits: mergedCommits.sorted { $0.pageID.rawValue < $1.pageID.rawValue },
+            indexVersion: mergedIndexVersion)
     }
 
 
@@ -10030,13 +10111,58 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         _ = try mergeWorkspace(workspaceID: workspaceID, from: .conflicted)
     }
 
+    /// Withdraw one conflict target from a workspace — the contract's
+    /// KeepCurrent resolution (§ Publication: "A target resolved with
+    /// `KeepCurrent` commits no version and is absent"). The PROPOSAL is
+    /// dropped: the staged page ref (and for the index, the staged body) is
+    /// removed, so the merge never touches that target — it commits no
+    /// version and is absent from the merged set. Same revalidation as the
+    /// resolve write: the review token must still match, so an edit on main
+    /// between review and withdraw fails instead of withdrawing.
+    ///
+    /// No event: withdrawals only update the workspace; main changes (never,
+    /// for a withdrawn target) at merge — the same convention as the resolve
+    /// write.
+    public func workspaceWithdrawConflict(
+        workspaceID: WorkspaceID, pageID: PageID?, revision: String
+    ) throws {
+        try mutate(event: { _ in nil }) { db in
+            guard let review = try self.workspaceConflictReview(
+                on: db, workspaceID: workspaceID, pageID: pageID) else {
+                throw WikiStoreError.unexpected("Workspace conflict no longer exists")
+            }
+            guard review.revision == revision else {
+                throw WikiStoreError.unexpected(
+                    "Workspace conflict changed; review it again before withdrawing")
+            }
+            if let pageID {
+                try db.execute(
+                    sql: "DELETE FROM workspace_conflicts WHERE workspace_id = ? AND page_id = ?;",
+                    arguments: [workspaceID.rawValue, pageID.rawValue])
+                try db.execute(
+                    sql: "DELETE FROM workspace_refs WHERE workspace_id = ? AND owner_id = ?;",
+                    arguments: [workspaceID.rawValue, pageID.rawValue])
+            } else {
+                try db.execute(
+                    sql: """
+                    UPDATE workspaces SET index_body = NULL, index_base_version = NULL, updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    arguments: [Date().timeIntervalSince1970, workspaceID.rawValue])
+                try db.execute(
+                    sql: "DELETE FROM workspace_index_conflicts WHERE workspace_id = ?;",
+                    arguments: [workspaceID.rawValue])
+            }
+        }
+    }
+
     /// Re-merge a conflicted workspace after its resolutions (the
     /// `wiki.api.v1` ResolveJobConflict republish — no new agent run) and
     /// return the ids of the pages the merge committed. The SAME merge path
     /// as ``workspaceRetryMerge``; the returned set is what the job's
     /// publication record lists.
     public func workspaceRetryMergeReturningIDs(workspaceID: WorkspaceID) throws -> [String] {
-        try mergeWorkspace(workspaceID: workspaceID, from: .conflicted)
+        try mergeWorkspace(workspaceID: workspaceID, from: .conflicted).pageIDs
     }
 
 
@@ -13995,7 +14121,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
     /// workspace's version + update the pages mirror from the version's blob.
     private func fastForwardPage(
         db: Database, pageID: PageID, versionID: PageVersionID
-    ) throws {
+    ) throws -> PageVersionID {
         guard let row = try Row.fetchOne(db, sql: """
         SELECT pv.blob_hash, pv.title, b.content
         FROM page_versions pv
@@ -14028,19 +14154,17 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             generation = generation + 1,
             updated_at = excluded.updated_at;
         """, arguments: [pageID.rawValue, versionID.rawValue, now])
+        // The version this fast-forward committed (the staged workspace
+        // version — the publication's own commit record).
+        return versionID
     }
 
     /// Mint a created page at merge time (v35 staged-page path). Creates the
     /// pages row, a root page_versions row from the staged blob, and a
-    /// page-content ref pointing at it.
-
-
-    /// Mint a created page at merge time (v35 staged-page path). Creates the
-    /// pages row, a root page_versions row from the staged blob, and a
-    /// page-content ref pointing at it.
+    /// page-content ref pointing at it. Returns the committed root version.
     private func mintCreatedPage(
         db: Database, workspaceID: WorkspaceID, pageID: PageID, blobHash: String, title: String
-    ) throws {
+    ) throws -> PageVersionID {
         // Fetch the staged body from the blob.
         guard let blobRow = try Row.fetchOne(
             db, sql: "SELECT content FROM blobs WHERE hash = ?;",
@@ -14066,21 +14190,21 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         let agentID = try self.workspaceVersionAgentID(db: db, pageID: pageID)
         let sources = try self.workspaceRefSourceInputs(
             workspaceID: workspaceID, pageID: pageID, on: db)
-        _ = try self.createPageVersionWithProvenance(on: db, request: .init(
+        let committed = try self.createPageVersionWithProvenance(on: db, request: .init(
             pageID: pageID, head: nil, mergeParentID: nil, title: title,
             body: body, bodyData: bodyData, hash: blobHash,
             activityAgent: .existingAgentID(agentID), activityKind: "edit",
             now: date, nowTS: now, provenance: sources,
             publication: .main(slug: slug, mirrorMutation: .seed)
         ))
+        return committed.versionID
     }
 
-    /// The result of a diff3 merge attempt for a single page.
-
-
-    /// The result of a diff3 merge attempt for a single page.
+    /// The result of a diff3 merge attempt for a single page. `.merged`
+    /// carries the version the merge minted and committed (the publication's
+    /// own commit record for that page).
     private enum Diff3MergeResult {
-        case merged
+        case merged(PageVersionID)
         case conflict
     }
 
@@ -14131,7 +14255,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         let existingAuthor = try String.fetchOne(
             db, sql: "SELECT last_edited_by FROM pages WHERE id = ?;",
             arguments: [pageID.rawValue])
-        _ = try self.createPageVersionWithProvenance(on: db, request: .init(
+        let committed = try self.createPageVersionWithProvenance(on: db, request: .init(
             pageID: pageID, head: mainVersionID, mergeParentID: wsVersionID,
             title: sanitizedTitle, body: mergedText, bodyData: mergedData, hash: hash,
             activityAgent: .existingAgentID(agentID, mirrorAuthor: existingAuthor),
@@ -14164,7 +14288,7 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
             DebugLog.store("diff3MergePage: link replacement failed for page \(pageID.rawValue): \(error)")
         }
 
-        return .merged
+        return .merged(committed.versionID)
     }
 
     // MARK: - File Provider read-projection helpers
