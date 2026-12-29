@@ -22,7 +22,7 @@ point (`QueueEngine.handleWorkerFinished` →
 `SUCCEEDED` when the attempt finished or a publication change row proves
 the publication committed, `CANCELLED` when it stopped with no
 publication record. `QueueEngine.start` runs
-`QueueStore.recoverCancellingJobs` next to the RUNNING reset for the
+`QueueStore.recoverInterruptedJobs` next to the RUNNING reset for the
 restart row: `CANCELLED`, proven-committed `SUCCEEDED`, `NEEDS_REVIEW`
 without proof; the job is never `RUNNING` again. `CancelJob` on a job
 already `CANCELLING` refuses with the contract's typed
@@ -67,6 +67,17 @@ by a real QueueEngine test (`b820eee8`). Deferred: the restart row's
 "ingestion is marked complete" needs a daemon-level cross-store recovery
 seam the ledger does not have.
 
+**Boost round 2 review fixes.** Restart recovery now closes on the SAME
+proof ladder the live settle uses — a settled attempt with no
+publication row and no stop-fact recovers `NEEDS_REVIEW`, never
+`CANCELLED` over pages that may have committed — and a new leg reclaims
+worker-less `QUEUED`/`RUNNING` jobs (the crashed resolve republish's
+forced-RUNNING window): proven committed → `SUCCEEDED`, otherwise
+`NEEDS_REVIEW` without proof (`recoverInterruptedJobs`). The stale
+"known deviation" comment on the publication record is corrected —
+KeepCurrent withdraws the proposal and is absent, as the contract row
+states. Deferred from round 1: the "ingestion is marked complete" seam.
+
 ## Verification
 
 - `make build` — passes (BUILD_EXIT=0).
@@ -98,3 +109,10 @@ suites; the serialized socket split passes, 65 tests in 6 suites;
 NEEDS_REVIEW, convert → CANCELLED); `WorkspaceMergeCompletenessTests`
 8/8 (withdrawn target absent, head unchanged); the engine settle-hook
 test passes; swiftlint clean on every commit.
+
+Boost round 2 re-verification: `make build` passes (BUILD_EXIT=0);
+`make test` passes, 4912 tests in 518 suites; `JobLedgerTests` 24/24
+including the six-input recovery table (stop-fact CANCELLED, proven-
+committed SUCCEEDED, unsettled and unproven NEEDS_REVIEW, crashed
+republish zombie NEEDS_REVIEW, republished-crash SUCCEEDED) and
+recovery idempotence; swiftlint clean on every commit.
