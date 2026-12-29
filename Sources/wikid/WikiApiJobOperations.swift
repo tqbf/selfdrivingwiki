@@ -959,11 +959,9 @@ public enum WikiApiJobOperations {
     /// concurrent publication could skew). `page_version` is nil for NO
     /// publication target: every `.page` target here names the version the
     /// merge committed, and the index target names the version the merge
-    /// wrote. Known deviation (pre-existing resolve semantics, unchanged
-    /// here): a KeepCurrent resolution commits the kept text as the
-    /// conflict's resolve version and the republish fast-forwards main to
-    /// it, so such a target appears with the version that actually
-    /// committed rather than being absent as the contract's row describes.
+    /// wrote. A KeepCurrent resolution never appears: it withdraws the
+    /// proposal, so the republish never touches that target and it commits
+    /// no version (§ Publication: "commits no version and is absent").
     static func recordPublication(
         jobID: JobID, merged: WorkspaceMergeOutcome, queueStore: QueueStore
     ) throws {
