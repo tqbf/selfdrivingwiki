@@ -1026,6 +1026,52 @@ struct WikiApiJobSocketTests {
         #expect(changes.map(\.state) == [.queued, .running, .cancelling, .cancelled])
     }
 
+    @Test("CancelJob during a resolve republish returns the job instead of throwing on the un-cancellable item")
+    func cancelDuringRepublishReturnsJobInsteadOfThrowing() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-cancel-republish")
+
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000016",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = submitted.job.jobID.value
+        let jobIDTyped = JobID(rawValue: jobID)
+
+        // Build the resolve-republish window: the item FAILED under the
+        // conflict hook with the job AWAITING_INPUT, and the resolve path
+        // forces the JOB back through QUEUED to RUNNING for its inline
+        // republish while the item stays FAILED — no cancellable worker
+        // stands behind the job.
+        let item = try #require(try harness.queueStore.item(forJobID: jobIDTyped))
+        try harness.queueStore.markRunning(
+            id: item.id, providerID: ProviderID(rawValue: "fixture-engine"))
+        _ = try harness.queueStore.recordJobConflicts(
+            jobID: jobIDTyped,
+            workspaceID: WorkspaceID(rawValue: "01HWORKSPACE0000000000"),
+            conflicts: [.init(
+                targetPageID: PageID(rawValue: ULID.generate()), title: nil,
+                baseText: nil, currentText: "c", proposedText: "p")])
+        _ = try harness.queueStore.setJobState(jobIDTyped, to: .awaitingInput)
+        try harness.queueStore.markFailed(id: item.id, error: "conflicts")
+        _ = try harness.queueStore.setJobState(jobIDTyped, to: .queued)
+        _ = try harness.queueStore.setJobState(jobIDTyped, to: .running)
+        #expect(try harness.queueStore.job(for: jobIDTyped)?.state == .running)
+        #expect(try harness.queueStore.item(forJobID: jobIDTyped)?.state == .failed)
+
+        // CancelJob is always safe to call. The item cannot take a cancel,
+        // so the handler must NOT drive the seam (its compare-and-set would
+        // throw) — it returns the job as it is, records no CANCELLING (no
+        // settle driver would close it), and lets the republish that forced
+        // RUNNING settle the job itself.
+        let cancelled = try await client.cancelJob(jobID, bearer: bearer)
+        #expect(cancelled.job.state == .running)
+        #expect(try harness.queueStore.job(for: jobIDTyped)?.state == .running)
+        #expect(try harness.queueStore.item(forJobID: jobIDTyped)?.state == .failed)
+    }
+
     @Test("A CANCELLING job whose publication committed settles SUCCEEDED with the committed versions in ListJobChanges")
     func cancellingJobWithCommittedPublicationSettlesSucceededWithVersions() async throws {
         let harness = try await Harness.make()

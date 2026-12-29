@@ -484,15 +484,22 @@ public enum WikiApiJobOperations {
         guard let state = JobState(rawValue: job.state) else { return job }
         switch state {
         case .queued, .running:
-            // Drive the queue item's cancel seam; the mirror in the same
+            // Drive the queue item's cancel seam ONLY when the item can take
+            // the cancel. An item in any other state — e.g. FAILED under the
+            // resolve republish's forced-RUNNING job — has no cancellable
+            // worker: the seam's compare-and-set would refuse it and throw
+            // out of CancelJob, violating "always safe to call". There the
+            // job is returned as it is: the republish that forced RUNNING
+            // settles the job itself (§ Publication: if publication wins,
+            // the job is SUCCEEDED), and no CANCELLING is recorded that no
+            // settle driver would close. Otherwise the mirror in the same
             // store write records the job's transition: straight CANCELLED
             // for a QUEUED job, CANCELLING for a RUNNING one (contract §
-            // Cancellation). A RUNNING job's settle — CANCELLED when the
-            // attempt stops without a publication, SUCCEEDED when the
-            // publication wins — lands later, at the worker's settlement
-            // close; the reply here returns the job as it is recorded.
+            // Cancellation); a RUNNING job settles later, at the worker's
+            // settlement close.
             let jobID = JobID(rawValue: job.id)
-            if let item = try queueStore.item(forJobID: jobID) {
+            if let item = try queueStore.item(forJobID: jobID),
+                item.state == .queued || item.state == .running {
                 try await engine.cancel(session, item.id)
             }
             // reRead re-resolves the receipt, so the record is complete.
