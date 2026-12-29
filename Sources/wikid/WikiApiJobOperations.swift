@@ -1092,6 +1092,26 @@ public enum WikiApiJobOperations {
                 _ = try queueStore.setJobState(jobID, to: .running)
                 let merged = try await engine.retryMerge(
                     session, command.wikiID, workspaceID)
+                if !merged.reConflicts.isEmpty {
+                    // The republish conflicted again: record the fresh
+                    // generation per target (a new token even for identical
+                    // texts) and return the job to AWAITING_INPUT (contract
+                    // § Flow and guarantees #6). The triggering resolution's
+                    // receipt is already durable, so an old-token replay
+                    // still answers with the current job; the cleanly
+                    // resolved targets keep their decisions and publish at
+                    // the next republish.
+                    _ = try queueStore.recordJobConflicts(
+                        jobID: jobID, workspaceID: workspaceID,
+                        conflicts: merged.reConflicts.map { review in
+                            .init(
+                                targetPageID: review.pageID, title: nil,
+                                baseText: review.base, currentText: review.main,
+                                proposedText: review.proposed)
+                        })
+                    _ = try queueStore.setJobState(jobID, to: .awaitingInput)
+                    return try reRead(jobID, queueStore: queueStore)
+                }
                 try Self.recordPublication(
                     jobID: jobID, merged: merged, queueStore: queueStore)
                 _ = try queueStore.setJobState(jobID, to: .succeeded)
