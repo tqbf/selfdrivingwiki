@@ -73,15 +73,13 @@ public struct WikiApiJobEngine: Sendable {
             async throws -> Void
 
     /// Re-merge a conflicted workspace after its resolutions — the contract's
-    /// republish without a new agent run. Returns the merged page ids.
+    /// republish without a new agent run. Returns the merge's own commit
+    /// record (``GRDBWikiStore.WorkspaceMergeOutcome``): the committed page
+    /// versions and the committed index version, captured inside the merge
+    /// transaction — never a later head read.
     public var retryMerge:
         @Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID) async throws
-            -> [String]
-
-    /// The numbered version of the wiki index right now (nil when the store
-    /// cannot resolve it — the change row then records a page set only).
-    public var mainIndexVersion:
-        @Sendable (String) async throws -> Int64?
+            -> WorkspaceMergeOutcome
 
     public init(
         enqueue: @escaping @Sendable (DaemonSessionStore.SessionContext, QueueItemRequest,
@@ -97,12 +95,11 @@ public struct WikiApiJobEngine: Sendable {
                     message: "resolveWorkspaceConflict is not wired", retryable: true)
             },
         retryMerge: @escaping @Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID)
-            async throws -> [String] = { _, _, _ in
+            async throws -> WorkspaceMergeOutcome = { _, _, _ in
                 throw WikiApiFailure(
                     code: .unavailable, reason: .unavailable,
                     message: "retryMerge is not wired", retryable: true)
-            },
-        mainIndexVersion: @escaping @Sendable (String) async throws -> Int64? = { _ in nil }
+            }
     ) {
         self.enqueue = enqueue
         self.cancel = cancel
@@ -110,7 +107,6 @@ public struct WikiApiJobEngine: Sendable {
         self.createSource = createSource
         self.resolveWorkspaceConflict = resolveWorkspaceConflict
         self.retryMerge = retryMerge
-        self.mainIndexVersion = mainIndexVersion
     }
 }
 
@@ -902,11 +898,10 @@ public enum WikiApiJobOperations {
             _ = try queueStore.setJobState(jobID, to: .queued)
             do {
                 _ = try queueStore.setJobState(jobID, to: .running)
-                let mergedPageIDs = try await engine.retryMerge(
+                let merged = try await engine.retryMerge(
                     session, command.wikiID, workspaceID)
-                try await Self.recordPublication(
-                    jobID: jobID, wikiID: command.wikiID, mergedPageIDs: mergedPageIDs,
-                    queueStore: queueStore, engine: engine)
+                try Self.recordPublication(
+                    jobID: jobID, merged: merged, queueStore: queueStore)
                 _ = try queueStore.setJobState(jobID, to: .succeeded)
             } catch let failure as WikiApiFailure {
                 throw failure
@@ -925,20 +920,31 @@ public enum WikiApiJobOperations {
         return try reRead(jobID, queueStore: queueStore)
     }
 
-    /// Record what the publication committed (contract § Publication): the
-    /// merged pages (page versions when resolvable — absence is this
-    /// build's documented "version id not resolvable" signal), the numbered
-    /// index version when the index changed, and — never — a KeepCurrent
-    /// target, whose committed body equals the conflict's current text and
-    /// is therefore absent.
+    /// Record what the publication committed (contract § Publication): one
+    /// change row whose targets are the merge's own commit record — the
+    /// committed page versions and the committed index version, captured
+    /// inside the merge transaction (never a later head read, which a
+    /// concurrent publication could skew). `page_version` is nil for NO
+    /// publication target: every `.page` target here names the version the
+    /// merge committed, and the index target names the version the merge
+    /// wrote. Known deviation (pre-existing resolve semantics, unchanged
+    /// here): a KeepCurrent resolution commits the kept text as the
+    /// conflict's resolve version and the republish fast-forwards main to
+    /// it, so such a target appears with the version that actually
+    /// committed rather than being absent as the contract's row describes.
     static func recordPublication(
-        jobID: JobID, wikiID: String, mergedPageIDs: [String],
-        queueStore: QueueStore, engine: WikiApiJobEngine
-    ) async throws {
-        var targets: [JobPublicationTarget] = mergedPageIDs.sorted().map {
-            .page(pageID: PageID(rawValue: $0), versionID: nil)
+        jobID: JobID, merged: WorkspaceMergeOutcome, queueStore: QueueStore
+    ) throws {
+        // The merge's committed version IS the page-version id. The ledger's
+        // JSON record carries it as a page id string until the ledger grows
+        // its own page-version namespace (the raw ULID is the compatibility
+        // contract).
+        var targets: [JobPublicationTarget] = merged.pageCommits.map {
+            .page(
+                pageID: $0.pageID,
+                versionID: PageID(rawValue: $0.versionID.rawValue))
         }
-        if let indexVersion = try await engine.mainIndexVersion(wikiID) {
+        if let indexVersion = merged.indexVersion {
             targets.append(.index(version: indexVersion))
         }
         try queueStore.recordJobPublication(jobID: jobID, changes: targets)
@@ -1113,7 +1119,7 @@ extension WikiApiJobOperations {
     /// path for byte inputs. `storeResolver` wires the conflict operations
     /// to the daemon's OWN per-wiki store — the SAME `GRDBWikiStore`
     /// workspace paths `wikictl workspace resolve` drives
-    /// (`workspaceResolveConflict`, `workspaceRetryMerge`, `getWikiIndex`).
+    /// (`workspaceResolveConflict`, `workspaceRetryMergeRecordingVersions`).
     public static func productionEngine(
         handlers: AppDaemonServiceProvider.Handlers,
         storeResolver: (@Sendable (WikiID) -> GRDBWikiStore?)? = nil,
@@ -1167,18 +1173,10 @@ extension WikiApiJobOperations {
                         message: "The wiki's store is not open for the republish",
                         retryable: true)
                 }
-                return try store.workspaceRetryMergeReturningIDs(workspaceID: workspaceID)
-            },
-            mainIndexVersion: { wikiID in
-                guard let store = storeResolver?(WikiID(rawValue: wikiID)) else {
-                    return nil
-                }
-                do {
-                    return Int64(try store.getWikiIndex().version)
-                } catch {
-                    DebugLog.store("mainIndexVersion read failed: \(error)")
-                    return nil
-                }
+                // The merge's own commit record: committed page versions and
+                // the committed index version, read inside the merge
+                // transaction (§ Publication).
+                return try store.workspaceRetryMergeRecordingVersions(workspaceID: workspaceID)
             })
     }
 

@@ -130,10 +130,11 @@ struct WikiApiJobSocketTests {
                 },
                 retryMerge: { _, _, _ in
                     // The fixture's republish: no pages merge; the job still
-                    // leaves AWAITING_INPUT and settles SUCCEEDED.
-                    []
-                },
-                mainIndexVersion: { _ in 7 })
+                    // leaves AWAITING_INPUT and settles SUCCEEDED. An empty
+                    // commit set is the contract's clean zero-page
+                    // publication.
+                    WorkspaceMergeOutcome(pageCommits: [], indexVersion: nil)
+                })
 
             // The watch hub: the same in-memory log the production mount
             // serves, fed by the store's post-commit job-change observer.
@@ -1023,6 +1024,67 @@ struct WikiApiJobSocketTests {
         // The lifecycle is visible in the change log through the same store.
         let changes = try harness.queueStore.jobChanges(jobID: jobIDTyped)
         #expect(changes.map(\.state) == [.queued, .running, .cancelling, .cancelled])
+    }
+
+    @Test("A CANCELLING job whose publication committed settles SUCCEEDED with the committed versions in ListJobChanges")
+    func cancellingJobWithCommittedPublicationSettlesSucceededWithVersions() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-cancel-published")
+
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000015",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = submitted.job.jobID.value
+        let jobIDTyped = JobID(rawValue: jobID)
+        let item = try #require(try harness.queueStore.item(forJobID: jobIDTyped))
+        try harness.queueStore.markRunning(
+            id: item.id, providerID: ProviderID(rawValue: "fixture-engine"))
+
+        let cancelling = try await client.cancelJob(jobID, bearer: bearer)
+        #expect(cancelling.job.state == .cancelling)
+
+        // The attempt raced the cancel and the publication committed after
+        // it: the worker's publication row is the ledger's commit record,
+        // carrying the page versions the merge committed (the same write the
+        // daemon's ingestion provider makes right after its merge).
+        let pageID = PageID(rawValue: ULID.generate())
+        let committedVersion = PageID(rawValue: ULID.generate())
+        try harness.queueStore.recordJobPublication(jobID: jobIDTyped, changes: [
+            .page(pageID: pageID, versionID: committedVersion),
+            .index(version: 41),
+        ])
+
+        // The settlement close reads the proof: publication committed →
+        // SUCCEEDED (a cancel cannot unwrite committed pages).
+        let closed = try #require(
+            try harness.queueStore.settleCancellingJob(
+                jobID: jobIDTyped, attemptSucceeded: false))
+        #expect(closed == .succeeded)
+        let settled = try await client.getJob(jobID, bearer: bearer)
+        #expect(settled.job.state == .succeeded)
+
+        // ListJobChanges returns the committed versions: the page target
+        // names the version the publication committed, the index target the
+        // version it wrote.
+        let changes = try await client.listJobChanges(jobID, bearer: bearer)
+        #expect(changes.changes.count == 2)
+        let pageChange = try #require(changes.changes.first {
+            if case .page = $0.target { return true } else { return false }
+        })
+        if case .page(let pageRef) = pageChange.target {
+            #expect(pageRef.value == pageID.rawValue)
+        }
+        #expect(pageChange.hasPageVersion)
+        #expect(pageChange.pageVersion.value == committedVersion.rawValue)
+        let indexChange = try #require(changes.changes.first {
+            if case .wikiIndex = $0.target { return true } else { return false }
+        })
+        #expect(!indexChange.hasPageVersion)
+        #expect(indexChange.hasIndexContent)
+        #expect(indexChange.indexContent.wikiIndexVersion.version == 41)
     }
 
     @Test("RetryJob creates a NEW retry_of job from FAILED; other states refuse")

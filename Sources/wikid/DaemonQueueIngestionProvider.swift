@@ -214,9 +214,9 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         // Validate FIRST: an unsuccessful agent end leaves the report at its
         // running phase with the job lifecycle carrying the failure — the
         // report never claims a completion that validate rejected.
-        let mergedPageIDs: [String]
+        let mergeOutcome: WorkspaceMergeOutcome
         do {
-            mergedPageIDs = try Self.publishIngestion(in: store, workspaceID: workspaceID) {
+            mergeOutcome = try Self.publishIngestion(in: store, workspaceID: workspaceID) {
                 try validateLauncherResults(results)
             }
         } catch {
@@ -233,7 +233,7 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         }
         Self.recordIngestionPublication(
             store: store, queueStore: queueStore, queueItemID: queueItemID,
-            mergedPageIDs: mergedPageIDs)
+            outcome: mergeOutcome)
         DarwinNotifier.postChange()
         try finishIngestion(store: store, staged: stagedSources, sourceIDs: sourceIDs, usage: results.usage, onReport: onReport)
     }
@@ -423,12 +423,12 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
 
     static func publishIngestion(
         in store: GRDBWikiStore, workspaceID: WorkspaceID, validate: () throws -> Void
-    ) throws -> [String] {
-        var mergedPageIDs: [String] = []
+    ) throws -> WorkspaceMergeOutcome {
+        var outcome: WorkspaceMergeOutcome = WorkspaceMergeOutcome(pageCommits: [], indexVersion: nil)
         do {
             try validate()
             try Task.checkCancellation()
-            mergedPageIDs = try store.workspaceMerge(workspaceID: workspaceID)
+            outcome = try store.workspaceMergeRecordingVersions(workspaceID: workspaceID)
         } catch {
             do {
                 if Task.isCancelled {
@@ -441,11 +441,11 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
             }
             throw error
         }
-        // A clean no-op and a conflict both return an empty list. Keep conflicts for resolution.
+        // A clean no-op and a conflict both leave an empty commit set. Keep conflicts for resolution.
         guard try store.workspaceSummary(id: workspaceID)?.status == .merged else {
             throw WikiStoreError.unexpected("Ingestion workspace \(workspaceID.rawValue) did not merge. Check for conflicts.")
         }
-        return mergedPageIDs
+        return outcome
     }
 
     /// The publication hit merge conflicts: a conflict is not (yet) a
@@ -481,20 +481,32 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
 
     /// A clean publication: record what committed on the job's change log
     /// (contract § Publication — the whole page set; KeepCurrent targets
-    /// never appear because they resolve before this path). Best-effort, the
-    /// same as the conflict hook.
+    /// never appear because they resolve before this path). The page versions
+    /// and the index version come from the merge's own commit record
+    /// (``WorkspaceMergeOutcome`` — captured inside the merge transaction),
+    /// never from a later head read. Best-effort, the same as the conflict
+    /// hook.
     static func recordIngestionPublication(
         store: GRDBWikiStore, queueStore: QueueStore, queueItemID: QueueItem.ID,
-        mergedPageIDs: [String]
+        outcome: WorkspaceMergeOutcome
     ) {
         do {
             guard let job = try queueStore.job(forQueueItemID: queueItemID),
-                  !mergedPageIDs.isEmpty else { return }
-            var targets: [JobPublicationTarget] = mergedPageIDs.sorted().map {
-                JobPublicationTarget.page(pageID: PageID(rawValue: $0), versionID: nil)
+                  !outcome.pageCommits.isEmpty || outcome.indexVersion != nil else {
+                return
             }
-            let index = try store.getWikiIndex()
-            targets.append(.index(version: Int64(index.version)))
+            // The merge's committed version IS the page-version id. The
+            // ledger's JSON record carries it as a page id string until the
+            // ledger grows its own page-version namespace (the raw ULID is
+            // the compatibility contract).
+            var targets: [JobPublicationTarget] = outcome.pageCommits.map {
+                .page(
+                    pageID: $0.pageID,
+                    versionID: PageID(rawValue: $0.versionID.rawValue))
+            }
+            if let indexVersion = outcome.indexVersion {
+                targets.append(.index(version: indexVersion))
+            }
             try queueStore.recordJobPublication(jobID: job.id, changes: targets)
         } catch {
             DebugLog.ingest(

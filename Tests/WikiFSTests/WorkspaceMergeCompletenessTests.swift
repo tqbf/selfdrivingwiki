@@ -59,6 +59,88 @@ struct WorkspaceMergeCompletenessTests {
         #expect(page.bodyMarkdown == body)
     }
 
+    /// The publication's own commit record (J2): every merged page's
+    /// committed version equals the head the merge left on the page, for all
+    /// three merge arms — fast-forward (the staged version commits), a
+    /// diff3 merge (the merge-minted version commits), a created page (the
+    /// minted root commits) — and the index version is the version the merge
+    /// wrote, read inside the merge transaction.
+    @Test func mergeRecordsCommittedVersionsForEveryMergeArm() throws {
+        let store = try tempStore()
+
+        // Fast-forward arm: a main page the workspace edits while main
+        // stands still.
+        let ffPage = try store.createPage(title: "FF Page")
+        _ = try store.appendPageVersion(
+            pageID: ffPage.id, title: "FF Page", body: "ff v1",
+            expectedHeadVersionID: nil)
+        // Diff3 arm: stage against the current head, then move main on a
+        // DISJOINT line so the merge runs and mints its own version.
+        let mergePage = try store.createPage(title: "Merge Page")
+        _ = try store.appendPageVersion(
+            pageID: mergePage.id, title: "Merge Page", body: "a\nb\nc",
+            expectedHeadVersionID: nil)
+
+        let wsID = try store.createWorkspace(name: nil, activityID: nil)
+        _ = try store.workspaceWritePage(
+            workspaceID: wsID, pageID: ffPage.id, title: "FF Page",
+            body: "ff v2 from workspace")
+        _ = try store.workspaceWritePage(
+            workspaceID: wsID, pageID: mergePage.id, title: "Merge Page",
+            body: "a\nb\nc-ws")
+        _ = try store.appendPageVersion(
+            pageID: mergePage.id, title: "Merge Page", body: "a\nB-main\nc",
+            expectedHeadVersionID: nil)
+
+        // Created-page arm + the index (a clean line merge writes a new
+        // index version).
+        let createdPageID = PageID(rawValue: ULID.generate())
+        _ = try store.workspaceWritePage(
+            workspaceID: wsID, pageID: createdPageID, title: "Created Page",
+            body: "created body")
+        let indexBefore = try store.getWikiIndex()
+        try store.setWorkspaceIndexBody(
+            workspaceID: wsID, indexBody: "\(indexBefore.body)\n- created",
+            indexBaseVersion: indexBefore.body)
+
+        let outcome = try store.workspaceMergeRecordingVersions(workspaceID: wsID)
+
+        // Canonical order: pages by page id ascending.
+        let ids = outcome.pageCommits.map(\.pageID.rawValue)
+        #expect(ids == ids.sorted())
+        #expect(Set(ids) == Set([ffPage.id.rawValue, mergePage.id.rawValue, createdPageID.rawValue]))
+
+        // Fast-forward: the staged workspace version IS the committed
+        // version (now the page's head).
+        let ffCommit = try #require(outcome.pageCommits.first { $0.pageID == ffPage.id })
+        let ffHead = try store.pageHeadVersionID(pageID: ffPage.id)
+        #expect(ffCommit.versionID == ffHead)
+        #expect(try store.getPage(id: ffPage.id).bodyMarkdown == "ff v2 from workspace")
+
+        // Diff3: the merge minted a NEW version and that minted version is
+        // the committed one (== the page's head, != the staged version).
+        let mergeCommit = try #require(outcome.pageCommits.first { $0.pageID == mergePage.id })
+        let mergeHead = try store.pageHeadVersionID(pageID: mergePage.id)
+        #expect(mergeCommit.versionID == mergeHead)
+        // Both disjoint edits survived the three-way merge (main's line and
+        // the workspace's line).
+        let mergedBody = try store.getPage(id: mergePage.id).bodyMarkdown
+        #expect(mergedBody.contains("B-main"))
+        #expect(mergedBody.contains("c-ws"))
+
+        // Created page: the minted root version is the committed one.
+        let createdCommit = try #require(outcome.pageCommits.first { $0.pageID == createdPageID })
+        let createdHead = try store.pageHeadVersionID(pageID: createdPageID)
+        #expect(createdCommit.versionID == createdHead)
+
+        // The index version comes from inside the merge transaction — the
+        // version the publication wrote, not a later head read.
+        let indexAfter = try store.getWikiIndex()
+        #expect(indexAfter.version == indexBefore.version + 1)
+        let recordedIndexVersion = try #require(outcome.indexVersion)
+        #expect(recordedIndexVersion == indexAfter.version)
+    }
+
     @Test func mergeAppendsIngestCompletionLogEntry() throws {
         let store = try tempStore()
         let page = try store.createPage(title: "Log Page")
