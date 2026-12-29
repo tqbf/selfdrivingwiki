@@ -143,6 +143,17 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
             case .conflicted:
                 throw WikiStoreError.unexpected("Resolve the conflicts in ingestion workspace \(prior.id.rawValue) before retrying.")
             case .abandoned, .merging:
+                // Restart rows 2/6: this stage started without a proven
+                // checkpoint (an abandoned or mid-merge workspace at or after
+                // the current attempt cannot be resumed), so the server
+                // cannot prove what the interrupted step did. Record the
+                // job's NEEDS_REVIEW BEFORE the run fails: the engine's
+                // mirror cannot overwrite it (NEEDS_REVIEW → FAILED is not a
+                // legal transition), so the ledger composes the recovery
+                // verdict with the item's failed settlement. Best-effort: a
+                // ledger failure is logged and must not mask the run's error.
+                Self.recordNeedsReviewWithoutCheckpoint(
+                    queueStore: queueStore, queueItemID: queueItemID)
                 throw WikiStoreError.unexpected("Cannot resume ingestion workspace \(prior.id.rawValue) (\(prior.status.rawValue)).")
             }
         }
@@ -521,6 +532,28 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         } catch {
             DebugLog.ingest(
                 "Could not record the stopped-before-publication fact for \(queueItemID.rawValue): \(error)")
+        }
+    }
+
+    /// Record the job's `NEEDS_REVIEW` for a stage that started without a
+    /// proven checkpoint (restart rows 2/6): the ledger's verdict an
+    /// unresumable prior workspace must compose with the item's failed
+    /// settlement. `RUNNING → NEEDS_REVIEW` is a legal transition; the
+    /// engine's later mirror write (`.failed`) is not legal FROM
+    /// `NEEDS_REVIEW` and no-ops, so the verdict survives the settlement.
+    /// Best-effort, the same as the other ledger hooks: a failure is logged
+    /// and must not mask the run's own error.
+    static func recordNeedsReviewWithoutCheckpoint(
+        queueStore: QueueStore, queueItemID: QueueItem.ID
+    ) {
+        do {
+            guard let job = try queueStore.job(forQueueItemID: queueItemID) else {
+                return
+            }
+            _ = try queueStore.setJobState(job.id, to: .needsReview)
+        } catch {
+            DebugLog.ingest(
+                "Could not record NEEDS_REVIEW without a proven checkpoint for \(queueItemID.rawValue): \(error)")
         }
     }
 
