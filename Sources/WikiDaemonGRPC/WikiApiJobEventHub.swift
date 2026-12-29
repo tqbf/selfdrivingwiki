@@ -202,6 +202,39 @@ import WikiDaemonGRPCContract
         hook?()
     }
 
+    /// TEST SEAM for a stream that delivers and then fails (contract §
+    /// Events: "a stream delivers one message, then fails"): when armed for
+    /// a wiki, the FIRST `eventsAfter` read that returns events delivers
+    /// them normally, and the stream's NEXT read reports `beyondRetention`
+    /// — the irrecoverable gap the provider answers with the typed
+    /// REASON_RESYNC_REQUIRED status, mid-stream, after that delivery. A
+    /// reader that keeps up with the log can otherwise never fall behind
+    /// retention, so the arm is the deterministic trigger for the one
+    /// delivery the scenario needs. One-shot per wiki; production never
+    /// arms it.
+    public func armStreamFailureAfterNextDelivery(wikiID: String) {
+        lock.withLock { _ = armedStreamFailures.insert(wikiID) }
+    }
+
+    private var armedStreamFailures: Set<String> = []
+    private var armedStreamFailuresDelivered: Set<String> = []
+
+    /// The eventsAfter read the arm answers with the gap. Called under the
+    /// hub lock from ``eventsAfter(stream:after:)``. First armed read that
+    /// returns events delivers them and marks the stream; the next read
+    /// reports the gap.
+    private func takingArmedStreamFailure(wikiID: String, delivered: Bool) -> Bool {
+        if armedStreamFailuresDelivered.contains(wikiID) {
+            armedStreamFailuresDelivered.remove(wikiID)
+            armedStreamFailures.remove(wikiID)
+            return true
+        }
+        if delivered, armedStreamFailures.contains(wikiID) {
+            armedStreamFailuresDelivered.insert(wikiID)
+        }
+        return false
+    }
+
     public func openStream(
         callerLogin: String, wikiID: String, resumeCursor: Position?
     ) throws -> (
@@ -228,7 +261,15 @@ import WikiDaemonGRPCContract
                         code: .failedPrecondition, reason: .resyncRequired,
                         message: "The job event log changed epoch; resync from ListJobs")
                 }
-                guard resume.sequence >= (log.events.first?.sequence ?? end + 1) else {
+                // The floor is the position immediately BEFORE the oldest
+                // retained event: a client parked there has lost nothing —
+                // the first event it needs is still retained. Anything
+                // older than that is behind retention. (A listing taken on
+                // an empty wiki snapshots sequence 0; its watch must
+                // deliver the first event, not resync.)
+                let floor = max(
+                    (log.events.first?.sequence ?? end + 1) - 1, 0)
+                guard resume.sequence >= floor else {
                     throw WikiApiFailure(
                         code: .failedPrecondition, reason: .resyncRequired,
                         message: "The resume cursor is older than the retained job event window")
@@ -269,9 +310,11 @@ import WikiDaemonGRPCContract
         lock.withLock {
             let log = logs[stream.wikiID] ?? WikiLog()
             let oldest = log.events.first?.sequence ?? (log.nextSequence)
-            let beyond = after + 1 < oldest
-            let events = beyond ? [] : log.events.filter { $0.sequence > after }
-            return (events, beyond)
+            let events = after + 1 < oldest ? [] : log.events.filter { $0.sequence > after }
+            // The stream-failure test seam (see the arm's docs): the read
+            // after a delivered batch reports the irrecoverable gap.
+            let armedGap = takingArmedStreamFailure(wikiID: stream.wikiID, delivered: !events.isEmpty)
+            return (armedGap ? [] : events, armedGap || after + 1 < oldest)
         }
     }
 

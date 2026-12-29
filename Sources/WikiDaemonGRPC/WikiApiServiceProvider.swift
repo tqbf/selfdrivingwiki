@@ -1280,7 +1280,10 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         guard let hub = jobs.eventHub else {
             // A server without the job_watch feature fails typed
             // UNIMPLEMENTED (contract § Events); polling ListJobs works.
+            // Thrown before the stream opens, so the rich status carries
+            // the detail the client decodes.
             throw Self.unimplemented("WatchJobs")
+                .googleRPCStatus(serverInstanceID: serverInstanceID)
         }
         let message = request.message
         guard !message.wikiID.value.isEmpty else {
