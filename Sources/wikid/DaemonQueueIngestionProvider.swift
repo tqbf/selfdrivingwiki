@@ -109,10 +109,27 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         }
 
         let queueItemID = attemptID.itemID
+        // The CANCELLING close's stop-fact (contract § Cancellation:
+        // "CANCELLED once the attempt is provably stopped"). Any failure
+        // BEFORE this run's merge commits is durable proof the attempt
+        // committed nothing. The flag flips the moment a merge commits —
+        // including a resumed prior-merged workspace — so a failure after a
+        // commit never writes the stop-fact; there the settle's publication
+        // row (or, if its best-effort write failed, no proof at all)
+        // decides: SUCCEEDED or NEEDS_REVIEW, never CANCELLED over
+        // committed pages.
+        var mergeCommitted = false
+        defer {
+            if !mergeCommitted {
+                Self.recordStoppedBeforePublication(
+                    queueStore: queueStore, queueItemID: queueItemID)
+            }
+        }
         let prior = try store.ingestionWorkspace(for: queueItemID)
         if let prior {
             switch prior.status {
             case .merged:
+                mergeCommitted = true
                 let staged = Dictionary(prior.sources.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
                 onReport?(QueueIngestionReporting.stagingMutation(requested: sourceIDs.map { id in
                     (id, staged[id].map { .staged(name: $0) } ?? .bytesUnavailable)
@@ -219,6 +236,7 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
             mergeOutcome = try Self.publishIngestion(in: store, workspaceID: workspaceID) {
                 try validateLauncherResults(results)
             }
+            mergeCommitted = true
         } catch {
             // A publication conflict is not a failure for the JOB: record
             // the conflicts and move the job to AWAITING_INPUT before the
@@ -476,6 +494,33 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         } catch {
             DebugLog.ingest(
                 "Could not record ingestion conflicts on the job ledger: \(error)")
+        }
+    }
+
+    /// Record the attempt's durable stop-fact: this run failed BEFORE its
+    /// merge committed, so the workspace's staged (or rolled-back) state is
+    /// final and nothing was published. The `CANCELLING` settle reads this
+    /// fact (``QueueStore.stoppedBeforePublicationOutcome``) to close the
+    /// job `CANCELLED` — without it a failed attempt with no publication row
+    /// is "without proof" (`NEEDS_REVIEW`), never `CANCELLED` over pages
+    /// that may have committed. Idempotent (the attempt row is an upsert).
+    /// Best-effort: a ledger failure here must not mask the run's own error.
+    static func recordStoppedBeforePublication(
+        queueStore: QueueStore, queueItemID: QueueItem.ID
+    ) {
+        do {
+            guard let job = try queueStore.job(forQueueItemID: queueItemID),
+                let item = try queueStore.getItem(queueItemID) else {
+                return
+            }
+            try queueStore.recordJobAttempt(
+                jobID: job.id, attempt: item.attempt, queueItemID: queueItemID,
+                startedAt: nil,
+                finishedAt: Int64(Date().timeIntervalSince1970 * 1000),
+                outcome: QueueStore.stoppedBeforePublicationOutcome)
+        } catch {
+            DebugLog.ingest(
+                "Could not record the stopped-before-publication fact for \(queueItemID.rawValue): \(error)")
         }
     }
 

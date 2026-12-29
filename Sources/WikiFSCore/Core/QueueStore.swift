@@ -2066,22 +2066,26 @@ public final class QueueStore: @unchecked Sendable {
     /// worker has RETURNED and no further commit from the attempt is
     /// possible (contract § Cancellation + the restart row "A cancel is
     /// recorded on a running job, then a restart"). ONE transaction decides
-    /// and writes: `SUCCEEDED` when the attempt finished successfully (a
-    /// clean ingestion return lies past the merge commit) or a publication
-    /// change row proves the publication committed; `CANCELLED` when the
-    /// attempt stopped with no publication record. Returns the state
-    /// written, or nil when the job was not in `CANCELLING` (nothing to
-    /// close). The publication row is written by the worker immediately
-    /// after the merge transaction, so its presence is the durable
-    /// committed-proof; its absence together with a failed attempt is the
-    /// proven-not-committed case (the merge transaction rolls back or never
-    /// starts on every failure path before it).
+    /// and writes, in proof order:
     ///
-    /// Stated unobservable corner: a merge that committed while its
-    /// publication-row write ALSO failed (a degraded ledger) and the worker
-    /// then threw would close as `CANCELLED` without the row's proof. The
-    /// close write itself goes through the same degraded ledger, so the
-    /// state stays `CANCELLING` for the restart recovery in that world.
+    /// 1. The attempt finished successfully (a clean ingestion return lies
+    ///    past the merge commit) — `SUCCEEDED`.
+    /// 2. A publication change row proves the publication committed —
+    ///    `SUCCEEDED`.
+    /// 3. The job's intent is convert — no page publication exists for a
+    ///    conversion, so a stopped attempt is trivially proven not committed
+    ///    (source and Markdown commit separately and stay readable) —
+    ///    `CANCELLED`.
+    /// 4. The attempt's own stop-fact
+    ///    (``stoppedBeforePublicationOutcome``, recorded by the ingestion
+    ///    provider whenever it failed BEFORE its merge committed) proves the
+    ///    attempt not committed — `CANCELLED`.
+    /// 5. Otherwise there is no proof what the attempt did — a merge can
+    ///    commit while its best-effort publication-row write fails and the
+    ///    worker then throws — `NEEDS_REVIEW`.
+    ///
+    /// Returns the state written, or nil when the job was not in
+    /// `CANCELLING` (nothing to close).
     @discardableResult
     public func settleCancellingJob(jobID: JobID, attemptSucceeded: Bool) throws -> JobState? {
         var change: JobChangeNotification?
@@ -2089,31 +2093,65 @@ public final class QueueStore: @unchecked Sendable {
             let queue = try self.queue()
             return try queue.write { db -> JobState? in
                 guard let row = try Row.fetchOne(
-                    db, sql: "SELECT state FROM jobs WHERE id = ?;",
-                    arguments: [jobID.rawValue]),
-                    JobState(rawValue: row["state"] as String? ?? "") == .cancelling else {
+                    db,
+                    sql: "SELECT state, intent FROM jobs WHERE id = ?;",
+                    arguments: [jobID.rawValue]) else {
+                    return nil
+                }
+                guard JobState(rawValue: row["state"] as String? ?? "") == .cancelling else {
                     return nil
                 }
                 let publicationRow = try Int.fetchOne(
+                    db, sql: Self.publicationDetailRowExistsSQL,
+                    arguments: [jobID.rawValue, JobState.succeeded.rawValue])
+                let intent = row["intent"] as String?
+                if attemptSucceeded || publicationRow != nil {
+                    change = try Self.applyJobTransition(
+                        db, jobID: jobID, to: .succeeded, at: Self.nowMillis())
+                    return change?.state
+                }
+                let stopFact = try Int.fetchOne(
                     db,
                     sql: """
-                    SELECT 1 FROM job_changes
-                    WHERE job_id = ? AND detail IS NOT NULL LIMIT 1;
+                    SELECT 1 FROM job_attempts
+                    WHERE job_id = ?
+                      AND attempt = (SELECT attempt FROM queue_items WHERE job_id = ? LIMIT 1)
+                      AND outcome = ?;
                     """,
-                    arguments: [jobID.rawValue])
-                let publicationCommitted = attemptSucceeded || publicationRow != nil
-                let target: JobState = publicationCommitted ? .succeeded : .cancelled
-                guard let notification = try Self.applyJobTransition(
-                    db, jobID: jobID, to: target, at: Self.nowMillis()) else {
-                    return nil
+                    arguments: [
+                        jobID.rawValue, jobID.rawValue,
+                        Self.stoppedBeforePublicationOutcome,
+                    ])
+                if intent == JobIntent.convert.rawValue || stopFact != nil {
+                    change = try Self.applyJobTransition(
+                        db, jobID: jobID, to: .cancelled, at: Self.nowMillis())
+                    return change?.state
                 }
-                change = notification
-                return target
+                change = try Self.applyJobTransition(
+                    db, jobID: jobID, to: .needsReview, at: Self.nowMillis())
+                return change?.state
             }
         }
         notifyJobChange(change)
         return decided
     }
+
+    /// The outcome string the ingestion provider records on its own attempt
+    /// row whenever it fails BEFORE its merge committed — the durable proof
+    /// a `CANCELLING` close needs to write `CANCELLED` rather than
+    /// `NEEDS_REVIEW`. A named constant, not a bare literal: the settle's
+    /// proof query and the provider's write must agree.
+    public static let stoppedBeforePublicationOutcome = "stopped-before-publication"
+
+    /// The publication-commit proof query: exactly the rows
+    /// ``recordJobPublication(jobID:changes:)`` writes — a detail row on the
+    /// SUCCEEDED publication row. Both the CANCELLING settle and the restart
+    /// recovery use it; a future writer of detail rows on other states must
+    /// not read as commit proof.
+    static let publicationDetailRowExistsSQL = """
+    SELECT 1 FROM job_changes
+    WHERE job_id = ? AND state = ? AND detail IS NOT NULL LIMIT 1;
+    """
 
     /// Restart recovery for jobs recorded in `CANCELLING` (contract restart
     /// row: "A cancel is recorded on a running job, then a restart. … The
@@ -2141,15 +2179,12 @@ public final class QueueStore: @unchecked Sendable {
                 var closed = 0
                 for row in rows {
                     let jobID = JobID(rawValue: row["id"] as String? ?? "")
-                    let publicationCommitted = try Int.fetchOne(
+                    let publicationRow = try Int.fetchOne(
                         db,
-                        sql: """
-                        SELECT 1 FROM job_changes
-                        WHERE job_id = ? AND detail IS NOT NULL LIMIT 1;
-                        """,
-                        arguments: [jobID.rawValue]) != nil
+                        sql: Self.publicationDetailRowExistsSQL,
+                        arguments: [jobID.rawValue, JobState.succeeded.rawValue])
                     let target: JobState
-                    if publicationCommitted {
+                    if publicationRow != nil {
                         target = .succeeded
                     } else {
                         let itemState = try String.fetchOne(

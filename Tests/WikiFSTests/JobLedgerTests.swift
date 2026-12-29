@@ -138,8 +138,16 @@ struct JobLedgerTests {
         let cancelling = try #require(try store.job(for: jobID))
         #expect(cancelling.state == .cancelling)
 
+        // The provider's durable stop-fact: the attempt failed BEFORE its
+        // merge committed (the ingestion provider records this on every
+        // pre-merge failure path).
+        try store.recordJobAttempt(
+            jobID: jobID, attempt: try #require(try store.getItem(item.id)).attempt,
+            queueItemID: item.id, startedAt: nil, finishedAt: nil,
+            outcome: QueueStore.stoppedBeforePublicationOutcome)
+
         // The worker settles without a publication: the attempt is provably
-        // stopped and no publication row exists → CANCELLED.
+        // stopped AND proven not committed (stop-fact present) → CANCELLED.
         let closed = try #require(
             try store.settleCancellingJob(jobID: jobID, attemptSucceeded: false))
         #expect(closed == .cancelled)
@@ -149,6 +157,51 @@ struct JobLedgerTests {
         #expect(changes.map(\.state) == [.queued, .running, .cancelling, .cancelled])
         #expect(changes.map(\.sequence) == [1, 2, 3, 4])
         #expect(changes.suffix(2).allSatisfy { $0.detail == nil })
+    }
+
+    @Test func cancellingIngestionJobWithoutProofClosesNeedsReview() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JCANCELNRWIKI00000000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        try store.markRunning(id: item.id, providerID: ProviderID(rawValue: "worker"))
+        try store.markCancelled(id: item.id)
+
+        // The worker settled as a failure with NO commit proof: no
+        // publication row (the best-effort record can fail after the merge
+        // committed) and no stop-fact (the attempt's provider state is
+        // unknown to the ledger). "Without proof" is NEEDS_REVIEW — never
+        // CANCELLED, which claims "nothing published".
+        let closed = try #require(
+            try store.settleCancellingJob(jobID: jobID, attemptSucceeded: false))
+        #expect(closed == .needsReview)
+        #expect(try store.job(for: jobID)?.state == .needsReview)
+        // Still one logged transition per write (CANCELLING → NEEDS_REVIEW
+        // is a contract transition).
+        #expect(try store.jobChanges(jobID: jobID).map(\.state) ==
+            [.queued, .running, .cancelling, .needsReview])
+    }
+
+    @Test func cancellingConvertJobSettlesCancelledWithoutAStopFact() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JCANCELCVWIKI00000000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .extraction, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        try store.markRunning(id: item.id, providerID: ProviderID(rawValue: "worker"))
+        try store.markCancelled(id: item.id)
+        // A conversion publishes no pages: any stopped attempt is trivially
+        // proven not committed (source and Markdown commit separately and
+        // stay readable), so CANCELLED needs no stop-fact.
+        let closed = try #require(
+            try store.settleCancellingJob(jobID: jobID, attemptSucceeded: false))
+        #expect(closed == .cancelled)
+        #expect(try store.job(for: jobID)?.state == .cancelled)
     }
 
     @Test func cancellingJobSettlesSucceededWhenPublicationRowProvesCommit() throws {
