@@ -2112,12 +2112,7 @@ public final class QueueStore: @unchecked Sendable {
                 }
                 let stopFact = try Int.fetchOne(
                     db,
-                    sql: """
-                    SELECT 1 FROM job_attempts
-                    WHERE job_id = ?
-                      AND attempt = (SELECT attempt FROM queue_items WHERE job_id = ? LIMIT 1)
-                      AND outcome = ?;
-                    """,
+                    sql: Self.stopFactExistsSQL,
                     arguments: [
                         jobID.rawValue, jobID.rawValue,
                         Self.stoppedBeforePublicationOutcome,
@@ -2145,40 +2140,65 @@ public final class QueueStore: @unchecked Sendable {
 
     /// The publication-commit proof query: exactly the rows
     /// ``recordJobPublication(jobID:changes:)`` writes — a detail row on the
-    /// SUCCEEDED publication row. Both the CANCELLING settle and the restart
-    /// recovery use it; a future writer of detail rows on other states must
-    /// not read as commit proof.
+    /// SUCCEEDED publication row. The CANCELLING settle and the restart
+    /// recovery both use it; a future writer of detail rows on other states
+    /// must not read as commit proof.
     static let publicationDetailRowExistsSQL = """
     SELECT 1 FROM job_changes
     WHERE job_id = ? AND state = ? AND detail IS NOT NULL LIMIT 1;
     """
 
-    /// Restart recovery for jobs recorded in `CANCELLING` (contract restart
-    /// row: "A cancel is recorded on a running job, then a restart. … The
-    /// job is never `RUNNING` again."): one transaction closes every such
-    /// job. `SUCCEEDED` when a publication row proves the publication
-    /// committed; `NEEDS_REVIEW` when its attempt is still unsettled — an
-    /// item still queued or running gives no proof what the interrupted step
-    /// did; `CANCELLED` otherwise (no unsettled attempt — the cancel write
-    /// settles the item with the state — or the attempt is proven not
-    /// committed). A pruned item row means the attempt settled long before
-    /// the restart (only terminal items are pruned), so it recovers
-    /// `CANCELLED`. Runs at engine start next to ``resetRunningToQueued()``.
+    /// The stop-fact proof query: the CURRENT attempt of the job's item
+    /// recorded `stoppedBeforePublicationOutcome`. Keyed to the item's live
+    /// attempt so a stale fact from an earlier attempt (pre-retry) cannot
+    /// prove a later one. The CANCELLING settle and the restart recovery
+    /// both use it.
+    static let stopFactExistsSQL = """
+    SELECT 1 FROM job_attempts
+    WHERE job_id = ?
+      AND attempt = (SELECT attempt FROM queue_items WHERE job_id = ? LIMIT 1)
+      AND outcome = ?;
+    """
+
+    /// Restart recovery for interrupted job lifecycles — ONE transaction, at
+    /// engine start next to ``resetRunningToQueued()``, two legs:
+    ///
+    /// Leg 1 — jobs recorded in `CANCELLING` (restart row "A cancel is
+    /// recorded on a running job, then a restart. … The job is never
+    /// `RUNNING` again"), closed with the SAME proof ladder the live settle
+    /// (``settleCancellingJob(jobID:attemptSucceeded:)``) uses, so identical
+    /// ledger facts close identically live and at restart: a publication row
+    /// proves committed → `SUCCEEDED` (row 2's proven-committed leg fires
+    /// even while the attempt is unsettled); an attempt still unsettled (its
+    /// item queued or running) gives no proof → `NEEDS_REVIEW`; convert
+    /// intent (no page publication exists) or the attempt's own stop-fact
+    /// proves not committed → `CANCELLED`; anything else is without proof →
+    /// `NEEDS_REVIEW`. A pruned item row keys no stop-fact, so it recovers
+    /// through the ladder's no-proof leg.
+    ///
+    /// Leg 2 — worker-less publishing jobs: a job in `QUEUED` or `RUNNING`
+    /// whose linked item is terminal (or missing) has no live worker and no
+    /// settle driver — the resolve republish that forced the state died
+    /// mid-flight at the crash. A publication row proves committed →
+    /// `SUCCEEDED`; otherwise `NEEDS_REVIEW` without proof (the workspace's
+    /// merge state is invisible to the ledger; recovery from NEEDS_REVIEW is
+    /// cancel, then a new submission, per contract).
+    ///
     /// Returns the number of jobs closed.
     @discardableResult
-    public func recoverCancellingJobs() throws -> Int {
+    public func recoverInterruptedJobs() throws -> Int {
         try Self.wrap {
             let queue = try self.queue()
             return try queue.write { db in
-                let rows = try Row.fetchAll(
-                    db,
-                    sql: "SELECT id FROM jobs WHERE state = ?;",
-                    arguments: [JobState.cancelling.rawValue])
-                guard !rows.isEmpty else { return 0 }
                 let now = Self.nowMillis()
                 var closed = 0
-                for row in rows {
+                let cancellingRows = try Row.fetchAll(
+                    db,
+                    sql: "SELECT id, intent FROM jobs WHERE state = ?;",
+                    arguments: [JobState.cancelling.rawValue])
+                for row in cancellingRows {
                     let jobID = JobID(rawValue: row["id"] as String? ?? "")
+                    let intent = row["intent"] as String?
                     let publicationRow = try Int.fetchOne(
                         db,
                         sql: Self.publicationDetailRowExistsSQL,
@@ -2189,16 +2209,53 @@ public final class QueueStore: @unchecked Sendable {
                     } else {
                         let itemState = try String.fetchOne(
                             db,
-                            sql: """
-                            SELECT state FROM queue_items WHERE job_id = ?
-                            ORDER BY created_at DESC LIMIT 1;
-                            """,
+                            sql: "SELECT state FROM queue_items WHERE job_id = ? LIMIT 1;",
                             arguments: [jobID.rawValue])
                         let attemptUnsettled =
                             itemState == QueueItemState.queued.rawValue
                             || itemState == QueueItemState.running.rawValue
-                        target = attemptUnsettled ? .needsReview : .cancelled
+                        if attemptUnsettled {
+                            target = .needsReview
+                        } else {
+                            let stopFact = try Int.fetchOne(
+                                db,
+                                sql: Self.stopFactExistsSQL,
+                                arguments: [
+                                    jobID.rawValue, jobID.rawValue,
+                                    Self.stoppedBeforePublicationOutcome,
+                                ])
+                            target =
+                                (intent == JobIntent.convert.rawValue || stopFact != nil)
+                                ? .cancelled : .needsReview
+                        }
                     }
+                    if try Self.applyJobTransition(
+                        db, jobID: jobID, to: target, at: now) != nil {
+                        closed += 1
+                    }
+                }
+
+                // Leg 2: worker-less QUEUED/RUNNING jobs (no item queued or
+                // running behind them — including a missing item row).
+                let workerlessRows = try Row.fetchAll(
+                    db,
+                    sql: """
+                    SELECT id FROM jobs
+                    WHERE state IN (?, ?)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM queue_items
+                          WHERE job_id = jobs.id AND state IN ('queued', 'running'));
+                    """,
+                    arguments: [
+                        JobState.queued.rawValue, JobState.running.rawValue,
+                    ])
+                for row in workerlessRows {
+                    let jobID = JobID(rawValue: row["id"] as String? ?? "")
+                    let publicationRow = try Int.fetchOne(
+                        db,
+                        sql: Self.publicationDetailRowExistsSQL,
+                        arguments: [jobID.rawValue, JobState.succeeded.rawValue])
+                    let target: JobState = publicationRow != nil ? .succeeded : .needsReview
                     if try Self.applyJobTransition(
                         db, jobID: jobID, to: target, at: now) != nil {
                         closed += 1

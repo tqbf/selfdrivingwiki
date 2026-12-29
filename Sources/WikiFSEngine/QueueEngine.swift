@@ -168,20 +168,19 @@ public actor QueueEngine {
             DebugLog.store("QueueEngine.start: reset \(resetCount) running items to queued")
         }
 
-        // Crash recovery for the cancel lifecycle: a cancellation recorded
-        // against a running attempt leaves the job in CANCELLING (the cancel
-        // write settles the item in the same transaction), and the
-        // settlement close may never have run before the crash. The
-        // contract's restart row closes those jobs here — CANCELLED,
-        // SUCCEEDED when the publication is proven committed, NEEDS_REVIEW
-        // without proof — and never reopens them as RUNNING.
+        // Crash recovery for the cancel lifecycle and the resolve republish:
+        // `recoverInterruptedJobs` closes CANCELLING jobs with the same
+        // proof ladder the live settle uses (CANCELLED, proven-committed
+        // SUCCEEDED, NEEDS_REVIEW without proof — never RUNNING again) and
+        // reclaims worker-less QUEUED/RUNNING jobs (the crashed resolve
+        // republish) the same way.
         do {
-            let closed = try store.recoverCancellingJobs()
+            let closed = try store.recoverInterruptedJobs()
             if closed > 0 {
-                DebugLog.store("QueueEngine.start: closed \(closed) CANCELLING job(s) at recovery")
+                DebugLog.store("QueueEngine.start: closed \(closed) interrupted job(s) at recovery")
             }
         } catch {
-            DebugLog.store("QueueEngine.start: CANCELLING recovery failed: \(error)")
+            DebugLog.store("QueueEngine.start: interrupted-job recovery failed: \(error)")
         }
 
         // Re-sync in-memory state after the reset. `resetRunningToQueued` flips
@@ -1362,7 +1361,7 @@ public actor QueueEngine {
     /// ran (the job sits in `CANCELLING`, contract § Cancellation). The store
     /// call decides and writes in ONE transaction; a failure leaves the job
     /// in `CANCELLING` for the engine-start recovery
-    /// (`QueueStore.recoverCancellingJobs`), never reopened as RUNNING.
+    /// (`QueueStore.recoverInterruptedJobs`), never reopened as RUNNING.
     private func closeCancellingJobIfRecorded(
         for item: QueueItem, result: Result<Void, Error>
     ) async {

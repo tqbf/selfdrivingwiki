@@ -278,18 +278,23 @@ struct JobLedgerTests {
         #expect(try store.jobChanges(jobID: jobID).map(\.state) == [.queued, .cancelled])
     }
 
-    @Test func restartRecoveryClosesCancellingJobsPerContractTable() throws {
+    @Test func restartRecoveryClosesInterruptedJobsPerContractTable() throws {
         let url = tempDatabaseURL()
         let store = try QueueStore(databaseURL: url)
         defer { store.close() }
         let wiki = WikiID(rawValue: "01JRECOVRWIKI000000000")
 
-        // (a) Cancel recorded, attempt settled, nothing published → CANCELLED.
+        // (a) Cancel recorded, attempt settled AND proven not committed
+        // (the provider's stop-fact) → CANCELLED.
         let settled = try store.enqueue(QueueItemRequest(
             queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
         let settledJobID = try #require(settled.jobID)
         try store.markRunning(id: settled.id, providerID: ProviderID(rawValue: "worker"))
         try store.markCancelled(id: settled.id)
+        try store.recordJobAttempt(
+            jobID: settledJobID, attempt: try #require(try store.getItem(settled.id)).attempt,
+            queueItemID: settled.id, startedAt: nil, finishedAt: nil,
+            outcome: QueueStore.stoppedBeforePublicationOutcome)
 
         // (b) Publication proven committed before the crash → SUCCEEDED.
         let published = try store.enqueue(QueueItemRequest(
@@ -318,21 +323,72 @@ struct JobLedgerTests {
             "UPDATE queue_items SET state = 'running' WHERE id = '\(unsettled.id.rawValue)';",
         ])
 
-        let closed = try store.recoverCancellingJobs()
-        #expect(closed == 3)
+        // (d) Settled attempt with NO proof at all — no publication row (the
+        // best-effort record can fail after the merge committed) and no
+        // stop-fact — recovers NEEDS_REVIEW, the same verdict the live
+        // settle writes for the identical ledger facts. Never CANCELLED
+        // over pages that may have committed.
+        let unproven = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let unprovenJobID = try #require(unproven.jobID)
+        try store.markRunning(id: unproven.id, providerID: ProviderID(rawValue: "worker"))
+        try store.markCancelled(id: unproven.id)
+
+        // (e) The crashed resolve republish: a worker-less RUNNING job (its
+        // item FAILED under the conflict hook) — no publication row, no
+        // proof → NEEDS_REVIEW instead of a permanent zombie. The real
+        // hook's order: conflicts recorded and the job AWAITING_INPUT
+        // BEFORE the item fails (the mirror cannot downgrade the job).
+        let republish = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let republishJobID = try #require(republish.jobID)
+        try store.markRunning(id: republish.id, providerID: ProviderID(rawValue: "worker"))
+        _ = try store.recordJobConflicts(
+            jobID: republishJobID,
+            workspaceID: WorkspaceID(rawValue: "01JRECOVRWS00000000000"),
+            conflicts: [.init(
+                targetPageID: PageID(rawValue: "01JRECOVRPG2000000000"),
+                title: nil, baseText: nil, currentText: "c", proposedText: "p")])
+        _ = try store.setJobState(republishJobID, to: .awaitingInput)
+        try store.markFailed(id: republish.id, error: "conflicts")
+        _ = try store.setJobState(republishJobID, to: .queued)
+        _ = try store.setJobState(republishJobID, to: .running)
+
+        // (f) The crashed republish whose publication DID land → SUCCEEDED.
+        let republished = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let republishedJobID = try #require(republished.jobID)
+        try store.markRunning(id: republished.id, providerID: ProviderID(rawValue: "worker"))
+        _ = try store.setJobState(republishedJobID, to: .awaitingInput)
+        try store.markFailed(id: republished.id, error: "conflicts")
+        _ = try store.setJobState(republishedJobID, to: .queued)
+        _ = try store.setJobState(republishedJobID, to: .running)
+        try store.recordJobPublication(jobID: republishedJobID, changes: [
+            .page(
+                pageID: PageID(rawValue: "01JRECOVRPG3000000000"),
+                versionID: PageID(rawValue: "01JRECOVRV3000000000")),
+            .index(version: 11),
+        ])
+
+        let closed = try store.recoverInterruptedJobs()
+        #expect(closed == 6)
         #expect(try store.job(for: settledJobID)?.state == .cancelled)
         #expect(try store.job(for: publishedJobID)?.state == .succeeded)
         #expect(try store.job(for: unsettledJobID)?.state == .needsReview)
+        #expect(try store.job(for: unprovenJobID)?.state == .needsReview)
+        #expect(try store.job(for: republishJobID)?.state == .needsReview)
+        #expect(try store.job(for: republishedJobID)?.state == .succeeded)
         // The job is never RUNNING again: every job's last recorded state is
         // its recovery outcome, not a reopens-as-RUNNING row.
-        for jobID in [settledJobID, publishedJobID, unsettledJobID] {
+        for jobID in [settledJobID, publishedJobID, unsettledJobID, unprovenJobID,
+                      republishJobID, republishedJobID] {
             let changes = try store.jobChanges(jobID: jobID)
             #expect(changes.last?.state != .running)
             #expect(changes.last?.state != .cancelling)
             #expect(try store.job(for: jobID)?.state == changes.last?.state)
         }
         // Recovery is idempotent: nothing is left to close.
-        #expect(try store.recoverCancellingJobs() == 0)
+        #expect(try store.recoverInterruptedJobs() == 0)
     }
 
     @Test func publicationChangeRowCarriesCommittedPageVersionsInCanonicalOrder() throws {
