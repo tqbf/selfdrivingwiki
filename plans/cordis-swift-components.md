@@ -467,7 +467,7 @@ After daemon invalidation, the controller marks ownership unresolved. It creates
 
 Every queue RPC reply uses `QueueRPCEnvelope<Payload>` in JSON `Data`. The envelope carries its version, ownership epoch, host state, payload, or typed error.
 
-Unsupported versions and ownership transitions throw typed errors. `DaemonWorkloadClient`, `XPCQueueEngineProxy`, `QueueEngineHotSwap`, and UI consumers do not convert these failures to zero, false, empty data, or normal completion.
+Unsupported versions and ownership transitions throw typed errors. `DaemonWorkloadClient`, `GRPCQueueEngineProxy`, `QueueEngineHotSwap`, and UI consumers do not convert these failures to zero, false, empty data, or normal completion.
 
 The app treats XPC interruption as sink re-registration. Invalidation and health failure do not imply ownership relinquishment.
 

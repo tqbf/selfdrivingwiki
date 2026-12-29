@@ -19,7 +19,7 @@ This slice of [`plans/single-application-api.md`](../plans/single-application-ap
 
 **App.** `GRPCChatCommands` routes the three through the gRPC session and no longer takes an XPC workload client. The interruption fallback in `DaemonTransportAppCoordinator` rebuilds chat on a gRPC session only.
 
-**Integration.** A later commit on this branch removes the XPC workload client that `XPCQueueEngineProxy` stored but no longer read once this slice and the two sibling slices landed together.
+**Integration.** A later commit on this branch removes the XPC workload client that `GRPCQueueEngineProxy` stored but no longer read once this slice and the two sibling slices landed together.
 
 ## Verification
 

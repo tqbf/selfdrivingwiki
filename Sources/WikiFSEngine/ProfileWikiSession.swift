@@ -95,7 +95,7 @@ public final class ProfileWikiSession: WikiSessionProtocol {
     /// enqueue extraction + await completion during ingest.
     ///
     /// Widened to `any QueueEngineClient` (Phase 0) so the source can flip
-    /// from in-process `QueueEngine` to an `XPCQueueEngineProxy` without
+    /// from in-process `QueueEngine` to a `GRPCQueueEngineProxy` without
     /// rewriting call sites. See `plans/daemon-workloads.md` Phase 0 §4.
     public let queueEngine: any QueueEngineClient
 

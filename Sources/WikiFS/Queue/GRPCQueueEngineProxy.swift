@@ -5,7 +5,7 @@ import WikiCtlCore
 import WikiFSEngine
 
 /// A `QueueEngineClient` that proxies ALL 15 methods to the daemon's
-/// `QueueEngine` via XPC. This is the Phase A+B pure pass-through — the app
+/// `QueueEngine` via gRPC. This is the Phase A+B pure pass-through — the app
 /// no longer constructs its own `QueueEngine`. One DB, one engine, one owner
 /// (the daemon).
 ///
@@ -20,12 +20,12 @@ import WikiFSEngine
 /// RC4: all XPC calls go through `DaemonWorkloadClient` which adds a 30s
 /// timeout + error envelope.
 ///
-/// Error visibility: no call swallows XPC failures silently. Every `try?`
+/// Error visibility: no call swallows gRPC failures silently. Every `try?`
 /// that previously fell back to an empty/default value is now a `do/catch`
 /// that logs the failure via `DebugLog.ingest` before returning the fallback,
 /// so a daemon-side error (timeout, connection drop, decode failure) is always
 /// visible in Console.app instead of looking like an empty queue (#867).
-final class XPCQueueEngineProxy: QueueEngineClient {
+final class GRPCQueueEngineProxy: QueueEngineClient {
     private let eventSink: DaemonQueueEventSink
     private let queueCommands: GRPCQueueCommandClient
     /// The observable bound of one completion wait (see ``waitForCompletion(of:)``).
@@ -49,7 +49,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
         do {
             try await queueCommands.cancelItem(id)
         } catch {
-            DebugLog.ingest("XPCQueueEngineProxy.cancelItem failed for \(id.rawValue): \(error.localizedDescription)")
+            DebugLog.ingest("GRPCQueueEngineProxy.cancelItem failed for \(id.rawValue): \(error.localizedDescription)")
             throw error
         }
     }
@@ -61,7 +61,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
             // the wire defines as every running item in every lane and wiki.
             return try await queueCommands.cancelAllInFlight()
         } catch {
-            DebugLog.ingest("XPCQueueEngineProxy.cancelAllInFlight failed: \(error.localizedDescription)")
+            DebugLog.ingest("GRPCQueueEngineProxy.cancelAllInFlight failed: \(error.localizedDescription)")
             throw error
         }
     }
@@ -70,7 +70,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
         do {
             try await queueCommands.retryItem(id)
         } catch {
-            DebugLog.ingest("XPCQueueEngineProxy.retryItem failed for \(id.rawValue): \(error.localizedDescription)")
+            DebugLog.ingest("GRPCQueueEngineProxy.retryItem failed for \(id.rawValue): \(error.localizedDescription)")
             throw error
         }
     }
@@ -79,7 +79,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
         do {
             try await queueCommands.pause(queue)
         } catch {
-            DebugLog.ingest("XPCQueueEngineProxy.pause(\(queue)) failed: \(error.localizedDescription)")
+            DebugLog.ingest("GRPCQueueEngineProxy.pause(\(queue)) failed: \(error.localizedDescription)")
             throw error
         }
     }
@@ -88,7 +88,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
         do {
             try await queueCommands.resume(queue)
         } catch {
-            DebugLog.ingest("XPCQueueEngineProxy.resume(\(queue)) failed: \(error.localizedDescription)")
+            DebugLog.ingest("GRPCQueueEngineProxy.resume(\(queue)) failed: \(error.localizedDescription)")
             throw error
         }
     }
@@ -97,7 +97,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
         do {
             try await queueCommands.halt(queue)
         } catch {
-            DebugLog.ingest("XPCQueueEngineProxy.halt(\(queue)) failed: \(error.localizedDescription)")
+            DebugLog.ingest("GRPCQueueEngineProxy.halt(\(queue)) failed: \(error.localizedDescription)")
             throw error
         }
     }
@@ -106,7 +106,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
         do {
             try await queueCommands.reorderItem(id: id, beforeItemID: beforeItemID)
         } catch {
-            DebugLog.ingest("XPCQueueEngineProxy.reorderItem failed for \(id.rawValue): \(error.localizedDescription)")
+            DebugLog.ingest("GRPCQueueEngineProxy.reorderItem failed for \(id.rawValue): \(error.localizedDescription)")
             throw error
         }
     }
@@ -115,7 +115,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
         do {
             return try await queueCommands.snapshot()
         } catch {
-            DebugLog.ingest("XPCQueueEngineProxy.snapshot failed: \(error.localizedDescription)")
+            DebugLog.ingest("GRPCQueueEngineProxy.snapshot failed: \(error.localizedDescription)")
             throw error
         }
     }
@@ -124,7 +124,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
         do {
             return try await queueCommands.hasActiveWork(for: wikiID)
         } catch {
-            DebugLog.ingest("XPCQueueEngineProxy.hasActiveWork failed for \(wikiID): \(error.localizedDescription)")
+            DebugLog.ingest("GRPCQueueEngineProxy.hasActiveWork failed for \(wikiID): \(error.localizedDescription)")
             throw error
         }
     }
@@ -185,7 +185,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
                 return outcome
             }
         } catch let error as DaemonXPCError {
-            DebugLog.ingest("XPCQueueEngineProxy.waitForCompletion transport failed for \(id.rawValue): \(error.localizedDescription)")
+            DebugLog.ingest("GRPCQueueEngineProxy.waitForCompletion transport failed for \(id.rawValue): \(error.localizedDescription)")
             throw error
         }
     }
@@ -274,7 +274,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
         do {
             return try await queueCommands.loadTranscript(for: itemID)
         } catch {
-            DebugLog.ingest("XPCQueueEngineProxy.loadTranscript failed for \(itemID.rawValue): \(error.localizedDescription)")
+            DebugLog.ingest("GRPCQueueEngineProxy.loadTranscript failed for \(itemID.rawValue): \(error.localizedDescription)")
             throw error
         }
     }
@@ -283,7 +283,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
         do {
             return try await queueCommands.loadAllActivitySnapshots()
         } catch {
-            DebugLog.ingest("XPCQueueEngineProxy.loadAllActivitySnapshots failed: \(error.localizedDescription)")
+            DebugLog.ingest("GRPCQueueEngineProxy.loadAllActivitySnapshots failed: \(error.localizedDescription)")
             throw error
         }
     }
@@ -292,14 +292,14 @@ final class XPCQueueEngineProxy: QueueEngineClient {
 
     /// Report loading fails SOFTLY at the process boundary: a transport
     /// failure (including an older daemon without the reporting selectors,
-    /// which surfaces as the 30s XPC timeout) becomes an explicit
+    /// which surfaces as the 30s transport timeout) becomes an explicit
     /// `.unavailable` result — never a thrown error — so consumers keep
     /// lifecycle rows and label report-backed search unavailable.
     func loadQueueReport(for itemID: QueueItem.ID) async -> QueueReportLoadResult {
         do {
             return try await queueCommands.loadQueueReport(for: itemID)
         } catch {
-            DebugLog.ingest("XPCQueueEngineProxy.loadQueueReport unavailable for \(itemID.rawValue): \(error.localizedDescription)")
+            DebugLog.ingest("GRPCQueueEngineProxy.loadQueueReport unavailable for \(itemID.rawValue): \(error.localizedDescription)")
             return .unavailable(reason: error.localizedDescription)
         }
     }
@@ -308,7 +308,7 @@ final class XPCQueueEngineProxy: QueueEngineClient {
         do {
             return try await queueCommands.loadQueueReportSummaries(for: itemIDs)
         } catch {
-            DebugLog.ingest("XPCQueueEngineProxy.loadQueueReportSummaries unavailable for \(itemIDs.count) item(s): \(error.localizedDescription)")
+            DebugLog.ingest("GRPCQueueEngineProxy.loadQueueReportSummaries unavailable for \(itemIDs.count) item(s): \(error.localizedDescription)")
             return .unavailable(reason: error.localizedDescription)
         }
     }

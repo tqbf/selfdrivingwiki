@@ -346,7 +346,7 @@ The cutover includes:
 - `QueueEngineClient`
 - `QueueEngine`
 - `QueueEngineHotSwap`
-- `XPCQueueEngineProxy`
+- `GRPCQueueEngineProxy`
 - `UnavailableQueueEngine`
 - `DaemonWorkloadClient`
 - `WikiDaemonProtocol`

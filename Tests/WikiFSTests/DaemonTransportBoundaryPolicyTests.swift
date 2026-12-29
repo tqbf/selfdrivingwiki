@@ -15,7 +15,7 @@ struct DaemonTransportBoundaryPolicyTests {
         ]
         let forbidden = [
             "WikiDaemonConnection", "NSXPCConnection", "WikiDaemonProtocol",
-            "WikiDaemonEventSink", "DaemonWorkloadClient", "XPCQueueEngineProxy",
+            "WikiDaemonEventSink", "DaemonWorkloadClient", "GRPCQueueEngineProxy",
             "QueueStore", "WikiStore", "WikiStoreModel", "ProfileWikiSession", "SessionManager",
             "SwiftUI", "AppKit",
         ]

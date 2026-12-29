@@ -4,7 +4,7 @@ import WikiFSCore
 // MARK: - QueueEngineClient
 
 /// The queue-engine surface the app consumes. The concrete ``QueueEngine``
-/// actor conforms; a future `XPCQueueEngineProxy` (Phase A) will conform
+/// actor conforms; a future `GRPCQueueEngineProxy` (Phase A) will conform
 /// too, letting the source flip from in-process to daemon-hosted without
 /// rewriting call sites.
 ///
@@ -14,7 +14,7 @@ import WikiFSCore
 ///
 /// **`events` resolution (C4):** the protocol declares `events` as
 /// `AsyncStream<QueueEvent>`. The concrete ``QueueEngine`` returns a
-/// broadcaster-backed stream. The future `XPCQueueEngineProxy` will return
+/// broadcaster-backed stream. The future `GRPCQueueEngineProxy` will return
 /// a stream fed by `WikiDaemonEventSink.deliverEvent` — so consumers
 /// (`QueueActivityTracker`, `OperationNotifier`, `MenuBarItemController`)
 /// keep the same `for await event in engine.events { … }` loop unchanged.

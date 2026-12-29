@@ -87,7 +87,7 @@ public final class SessionManager {
 
     /// Shared, app-wide queue engine. One instance serves every session.
     /// Widened to `any QueueEngineClient` (Phase 0) so the source can flip
-    /// from in-process `QueueEngine` to an `XPCQueueEngineProxy` without
+    /// from in-process `QueueEngine` to a `GRPCQueueEngineProxy` without
     /// rewriting call sites.
     public let queueEngine: any QueueEngineClient
 

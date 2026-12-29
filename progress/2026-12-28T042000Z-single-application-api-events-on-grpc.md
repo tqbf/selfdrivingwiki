@@ -15,7 +15,7 @@ This slice of [`plans/single-application-api.md`](../plans/single-application-ap
 
 **The app consumes gRPC.** `GRPCQueueEventFeed` in `Sources/WikiCtlCore/GRPCQueueEventFeed.swift` consumes the queue and chat families with a bounded reconnect backoff, and it re-admits the session after a stream rejection. `DaemonQueueEventSink` attaches to that feed. `DaemonStoreEventRouter` consumes the registry family through `startRegistryEvents`. Its store leg is unchanged: store-commit events already rode the gRPC store stream. The two `registerEventSink` call sites are gone.
 
-**The completion wait.** `waitForCompletion` in `XPCQueueEngineProxy` subscribes to the sink before it reads the snapshot, so a fast completion cannot be missed. It maps terminal events the way the XPC path did, keeps the 30-second bound, and propagates cancellation. Its callers did not change.
+**The completion wait.** `waitForCompletion` in `GRPCQueueEngineProxy` subscribes to the sink before it reads the snapshot, so a fast completion cannot be missed. It maps terminal events the way the XPC path did, keeps the 30-second bound, and propagates cancellation. Its callers did not change.
 
 **Rust peer and corpus.** The Rust conformance peer serves and verifies the three non-store families in both roles. The corpus gains a queue-completed case and a chat sync-update case.
 
