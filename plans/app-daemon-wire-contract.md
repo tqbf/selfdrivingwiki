@@ -31,8 +31,9 @@ deliberate, operator-approved breaking change to the internal contract.
 `service.proto` declares 48 RPCs, none tagged `pending-public`; the
 request/reply messages stay because the daemon's own job and read
 operations call the handler functions internally, and only the RPC
-surface and the client wrappers went (`ResolveWiki` carries the interop
-tier's workload read). The wire baseline was refreshed for the removal;
+surface and the client wrappers went (the schema-only `ResolveWiki`
+keeps the corpus's workload-read case). The wire baseline was refreshed
+for the removal;
 the schema-edit controls still reject the breaking control.
 [`plans/single-application-api.md`](single-application-api.md)
 owns the remaining convergence and the family status. See
@@ -40,12 +41,14 @@ owns the remaining convergence and the family status. See
 
 ## What this is
 
-The language-neutral contract between the app and the bundled `wikid`
-daemon: Protocol Buffers schemas under `Protocol/app-daemon/proto`, served
-by the daemon over a Unix domain socket with gRPC (gRPC Swift 2 + its POSIX
-HTTP/2 transport), consumed by the app through typed session adapters, and
-proven language-neutral by a Rust peer (tonic/prost) that speaks the same
-schemas in both roles.
+The contract between the app and the bundled `wikid` daemon: Protocol
+Buffers schemas under `Protocol/app-daemon/proto`, served by the daemon
+over a Unix domain socket with gRPC (gRPC Swift 2 + its POSIX
+HTTP/2 transport), and consumed by the app through typed session
+adapters. This is internal plumbing shipped only with the app; the
+former Rust conformance peer was retired on 2026-12-28 (see the
+verification section below), so the Swift suites and the shared corpus
+carry the contract verification on their own.
 
 Design decisions and review gates live in the approved plan; this doc maps
 them onto the code. The language-neutral semantic rules and transport
@@ -74,9 +77,6 @@ boundaries are stated next to the schemas in
   `Sources/WikiCtlCore/DaemonGRPCSession.swift`: bootstrap → capabilities
   gate → typed calls; explicit per-call deadlines; client-side 4 MiB
   bound; no auto-retries.
-- **Rust peer** `tools/app-daemon-interop/`: `serve` (fixture server for
-  the Swift client) and `probe` (validates the Swift server), both driven
-  by the shared corpus `Protocol/app-daemon/fixtures/corpus.json`.
 
 ## Verification (all local, all green)
 
@@ -84,12 +84,17 @@ boundaries are stated next to the schemas in
 |---|---|
 | Session store semantics + typed-failure mapping | `swift test --filter AppDaemonSessionStoreContractTests` |
 | Live socket: ownership, stale recovery, round trip, revocation | `make test-app-daemon-grpc` |
-| Rust↔Swift both roles over the corpus | `make test-app-daemon-interop` |
 | Schema drift / lint / breaking / negative breaking edit | `make check-app-daemon-proto` |
 | Bootstrap-only XPC surface + schema coverage | `swift test --filter 'AppDaemonProtoCoverageTests|AppDaemonBootstrapOnlyContractTests'` |
 
-`make test-app-daemon-interop` fails when the peer binary is missing for
-the selected tier — build it first with `make app-daemon-interop`.
+**Retired tier.** The Rust conformance peer (a second implementation of
+the contract that drove the corpus in both roles) was removed on
+2026-12-28. The app–daemon contract is internal plumbing shipped only
+with the app: the workload contract is gRPC only (#1545) and the
+remaining surface has no public-facing RPC (#1547), so language-neutral
+conformance no longer paid for a second implementation to maintain on
+every schema change. The shared corpus and the Swift-side contract
+tests remain the contract evidence.
 
 ## Store cutover
 
@@ -107,9 +112,7 @@ On a quiet Mac, `make benchmark-app-daemon-grpc` runs the paired benchmark.
 
 `Protocol/app-daemon/tools.lock.json` pins protoc 36.2, Buf 1.75.0,
 swift-protobuf 1.41.0, grpc-swift-protobuf 2.5.0 with SHA-256 digests;
-`make app-daemon-tools` installs and verifies them. The Rust toolchain is
-pinned by `tools/app-daemon-interop/rust-toolchain.toml` (1.96.0) and
-crate versions by the committed `Cargo.lock` (`cargo build --locked`).
+`make app-daemon-tools` installs and verifies them.
 The baseline descriptor image `Protocol/app-daemon/baseline/image.binpb`
 is the breaking-check gate — regenerate only after compatibility review.
 
@@ -149,11 +152,11 @@ negative or event fixtures listed here.
 
 | Family | XPC selector | v1 RPC / message | Corpus coverage | Ledger key |
 |---|---|---|---|---|
-| Registry | `listWikis` | *retired 2026-12-28 (D4): the app reads the registry through `wiki.api.v1` `ListWikis`; the interop read carrier is `ResolveWiki`* | — | `registry.listWikis` |
+| Registry | `listWikis` | *retired 2026-12-28 (D4): the app reads the registry through `wiki.api.v1` `ListWikis`; the schema-only `ResolveWiki` keeps the corpus's read case* | — | `registry.listWikis` |
 | Registry | `createWiki` | `CreateWiki` | Assigned descriptor, default name, created event, failure | `registry.createWiki` |
 | Registry | `deleteWiki` | `DeleteWiki` | Removed identity, deleted event without name, missing wiki | `registry.deleteWiki` |
 | Registry | `renameWiki` | `RenameWiki` | Same identity, renamed event, missing wiki | `registry.renameWiki` |
-| Registry | `resolveWiki` | `ResolveWiki` | Descriptor value + presence (`resolve-wiki-basic`), typed `WIKI_NOT_FOUND` injection, oversize bound — the interop workload read | `registry.resolveWiki` |
+| Registry | `resolveWiki` | `ResolveWiki` | Descriptor value + presence (`resolve-wiki-basic`), typed `WIKI_NOT_FOUND` injection, oversize bound — the corpus's workload-read case | `registry.resolveWiki` |
 | Lifecycle | `openStore` | `OpenStore` | First and repeated open, missing wiki, open failure | `lifecycle.openStore` |
 | Lifecycle | `closeStore` | `CloseStore` | Release without forcing an in-use store closed | `lifecycle.closeStore` |
 | Lifecycle | `changeToken` | `GetStoreChangeToken` | Present token vs unavailable token | `lifecycle.changeToken` |
@@ -655,17 +658,18 @@ enum/oneof tags, ordering, bounds, and session binding. Use multi-call
 fixtures for staging and outcome resolution. Corpus JSON is fixture
 notation only, not a workload payload or dispatch format.
 
-Use the **same case IDs and expectations in both roles**. In role A,
-Rust `serve` validates the request from the production Swift client and
-serves the expected reply, error, or events. In role B, Rust `probe`
-drives the production Swift listener/provider and checks request
-handling and the same outcomes. Inject deterministic domain operations
+The corpus's case IDs and expectations are shared notation: whatever
+drives a case reads the same fixture values. The two-role Rust
+validation — a fixture server in front of the production Swift client,
+and a probe driving the production Swift listener — was retired with
+the Rust peer on 2026-12-28; the Swift-side contract suites (admission,
+session store, proto coverage) now carry this coverage on their own.
+Inject deterministic domain operations
 behind the provider, not a second provider or transport. Compare decoded
 known values, presence, and variant tags, never re-encoded bytes. This
-extends the roles at
-`Tests/WikiFSAppTests/AppDaemonRustInteropTests.swift` and the corpus
-rule at `Protocol/app-daemon/fixtures/corpus.json:2–3`. Missing peer
-binaries, unknown fixture IDs, or unexecuted role cases fail the gate.
+follows the corpus
+rule at `Protocol/app-daemon/fixtures/corpus.json:2–3`. Unknown fixture
+IDs or unexecuted cases fail the gate.
 Step 3 wires live adapter parity and subscription recovery tests.
 Isolated schema/event fixtures do not claim that parity.
 
@@ -683,10 +687,10 @@ It must still resolve to a dedicated method or a named subscription
 replacement.
 
 For every mapped operation, assert its generated request/reply
-descriptors and any arm numbers, at least one matching fixture ID, and
-executed handling in both interop roles. Pin success, status, and event
+descriptors and any arm numbers, and at least one matching fixture ID.
+Pin success, status, and event
 coverage separately. Check both directions: each corpus ID resolves to a
-known ledger entry and both role runners account for it, and each
+known ledger entry, and each
 production workload entry has corpus evidence. An explicit step-3
 subscription dependency can defer live recovery evidence, not erase the
 payload row. Admission and exclusions have their own assertions. In

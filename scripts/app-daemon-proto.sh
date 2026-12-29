@@ -20,12 +20,10 @@
 #   update-baseline  regenerate <module>/baseline/image.binpb (and, for
 #                    wiki-api, baseline/image.json)
 #                    (compatibility review REQUIRED before committing)
-#   interop-build    build the Rust interop peer with `cargo build --locked`
-#                    (app-daemon module only)
 #
 # Ordinary `swift build` never needs this script: the generated Swift is
-# committed. CI runs `tools`, `check`, and `interop-build` before the Swift
-# jobs that need them.
+# committed. CI runs `tools` and `check` before the Swift jobs that need
+# them.
 
 set -uo pipefail
 
@@ -565,20 +563,6 @@ cmd_update_baseline() {
   log "REQUIREMENT: commit this only after a compatibility review ($CONTRACT_DOC)"
 }
 
-# --- interop -----------------------------------------------------------
-
-cmd_interop_build() {
-  # The Rust peer consumes the app–daemon schemas only.
-  [ "$PROTO_MODULE" = "app-daemon" ] \
-    || fail "interop-build requires PROTO_MODULE=app-daemon (got '$PROTO_MODULE')"
-  local crate="$REPO_ROOT/tools/app-daemon-interop"
-  export PROTOC="$TOOLS_DIR/bin/protoc"
-  export PROTOC_INCLUDE="$TOOLS_DIR/protoc-dist/include"
-  (cd "$crate" && cargo build --locked) \
-    || fail "cargo build --locked failed (run 'cargo update' ONLY with a deliberate crate bump)"
-  log "interop peer built: $crate/target/debug/app-daemon-interop"
-}
-
 # --- dispatch ----------------------------------------------------------
 
 case "${1:-}" in
@@ -586,6 +570,5 @@ case "${1:-}" in
   generate) cmd_generate ;;
   check) cmd_check ;;
   update-baseline) cmd_update_baseline ;;
-  interop-build) cmd_interop_build ;;
-  *) fail "unknown subcommand '${1:-}' (expected: tools|generate|check|update-baseline|interop-build)" ;;
+  *) fail "unknown subcommand '${1:-}' (expected: tools|generate|check|update-baseline)" ;;
 esac

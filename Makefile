@@ -146,10 +146,9 @@ all: build
 # these — the generated Swift is committed.
 
 APP_DAEMON_PROTO := scripts/app-daemon-proto.sh
-APP_DAEMON_PEER := tools/app-daemon-interop/target/debug/app-daemon-interop
 
 .PHONY: app-daemon-tools generate-app-daemon-proto check-app-daemon-proto \
-	update-app-daemon-proto-baseline app-daemon-interop test-app-daemon-interop \
+	update-app-daemon-proto-baseline \
 	test-app-daemon-grpc benchmark-app-daemon-grpc test-signed-app-daemon-grpc
 
 # Install + verify the pinned codegen tools (protoc, buf, Swift plugins).
@@ -191,22 +190,6 @@ check-wiki-api-proto: app-daemon-tools
 update-wiki-api-proto-baseline: app-daemon-tools
 	PROTO_MODULE=wiki-api $(APP_DAEMON_PROTO) update-baseline
 
-# Build the Rust interop peer (tonic/prost) from the same schemas, locked.
-app-daemon-interop: app-daemon-tools
-	$(APP_DAEMON_PROTO) interop-build
-
-# Rust↔Swift conformance: both roles over the shared corpus
-# (AppDaemonRustInteropTests in WikiFSAppTests). Fails if the peer is
-# missing for the selected tier.
-test-app-daemon-interop: app-daemon-interop
-	SHELL="$(SWIFT_TEST_SHELL)" \
-	SWIFT_TEST_NUM_WORKERS=1 \
-	WIKIFS_APP_TESTS=1 \
-	WIKIFS_INTEROP_PEER=$(APP_DAEMON_PEER) \
-	scripts/test-optin-app-tests-reconciled.sh \
-		--expect 'role A: typed error carries the versioned details|role B: rust probe verifies the typed error' \
-		--filter 'AppDaemonRustInteropTests'
-
 # Opt-in Swift gRPC suites (admission, session store contract). Run on a
 # developer Mac; CI runs the same filters in the required job.
 test-app-daemon-grpc:
@@ -214,7 +197,7 @@ test-app-daemon-grpc:
 	SWIFT_TEST_NUM_WORKERS=1 \
 	WIKIFS_APP_TESTS=1 \
 	scripts/test-optin-app-tests-reconciled.sh \
-		--expect 'App Daemon admission (live)' \
+		--expect 'App Daemon admission' \
 		--filter 'AppDaemonAdmissionTests|AppDaemonSessionStoreContractTests'
 
 # Local paired benchmark (XPC vs gRPC budget). NOT a hosted-CI gate: run on

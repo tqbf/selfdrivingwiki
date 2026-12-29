@@ -900,7 +900,7 @@ let package = Package(
             dependencies: [
                 "WikiFSCore", "WikiCtlCore", "WikiDaemonContract", "WikiFSTestSupport",
                 "WikiFSCodeHighlighting",
-                // gRPC wire-contract suites (admission, interop, parity —
+                // gRPC wire-contract suites (admission, parity —
                 // plans/app-daemon-wire-contract.md). macOS-only edges; this
                 // test target is already filtered out on Linux.
                 .target(name: "WikiDaemonGRPC", condition: .when(platforms: [.macOS])),

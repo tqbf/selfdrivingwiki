@@ -29,9 +29,5 @@
         "binary": "bin/protoc-gen-grpc-swift-2"
       }
     }
-  },
-  "rust_toolchain": {
-    "pin_file": "tools/app-daemon-interop/rust-toolchain.toml",
-    "comment": "The Rust toolchain is pinned by rust-toolchain.toml and installed by rustup at first cargo invocation; Cargo.lock pins crate versions."
   }
 }

@@ -1,8 +1,7 @@
 # App–daemon wire contract (gRPC)
 
 Language-neutral contract between the Swift app and the bundled `wikid`
-daemon, served over a local Unix domain socket with gRPC. A Rust peer uses
-the same schemas to prove the contract is language-neutral.
+daemon, served over a local Unix domain socket with gRPC.
 
 ## Layout
 
