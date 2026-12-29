@@ -640,13 +640,13 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
 
     /// The schema-bootstrap entry point — the GRDB equivalent of
     /// `SQLiteWikiStore.bootstrapSchema`. Reads `PRAGMA user_version` and:
-    /// - **Fresh DB (version == 0):** runs `createFreshSchema(on:)` (the v37
-    ///   end-state in one consolidated block) and stamps
+    /// - **Fresh DB (version == 0):** runs `createFreshSchema(on:)` (the
+    ///   full current schema in one consolidated block) and stamps
     ///   `user_version = currentSchemaVersion`. The fresh path skips the
     ///   historical create→rename→drop churn of the ladder, exactly as
     ///   `createFreshSchemaV20()` does.
     /// - **Existing DB (version >= 1):** runs `migrate(from:in:)`, the proven
-    ///   37-step `if version < N` ladder translated to GRDB's API. Each step
+    ///   `if version < N` ladder translated to GRDB's API. Each step
     ///   is guarded so a re-open at the same version (the steady-state case
     ///   for a store that's already migrated) is a no-op; genuine upgrades run
     ///   only the steps they owe.
@@ -662,7 +662,7 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
         let version = try Int.fetchOne(db, sql: "PRAGMA user_version") ?? 0
         guard version < Self.currentSchemaVersion else { return }
         if version == 0 {
-            // Fresh DB: create the complete v38 schema in one block, then stamp.
+            // Fresh DB: create the complete current schema in one block, then stamp.
             try Self.createFreshSchema(on: db)
             try db.execute(sql: "PRAGMA user_version = \(Self.currentSchemaVersion);")
             return
@@ -1407,8 +1407,9 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
         // `currentSchemaVersion`, so once this constant is bumped it
         // short-circuits: it re-runs `dropFTS5TablesAndTriggers` (harmless —
         // `DROP … IF EXISTS`) and stamps `user_version`, executing NONE
-        // of any new step above it. Any new v40 migration work belongs INSIDE
-        // this block (before the fallback), not as a sibling after it.
+        // of any new step above it. Any new migration work belongs in its
+        // own guarded `if version < N { … }` rung above this block (before
+        // the fallback), never as an unguarded sibling after it.
         if version < 39 {
             try db.execute(sql: "PRAGMA user_version = 39;")
             version = 39
