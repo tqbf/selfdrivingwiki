@@ -149,16 +149,23 @@ struct WorkspaceConflictReviewTests {
         #expect(fresh.pragmaValue("user_version") == "62")
         #expect(fresh.scalarText(columnCount) == "1")
 
+        // A real v61 conflict row references a REAL workspace, so create it
+        // through the store's own API while the database is still at 62
+        // (a raw-connection insert would bypass the foreign key and could
+        // not happen on a truly migrating database).
+        let legacyWorkspaceID = try fresh.createWorkspace(name: nil, activityID: nil)
+
         // Demote to the real v61 shape: the column gone, the version stamp
         // moved back. The demotion IS the v61 shape — the only 61 → 62
         // delta is this column — and a real upgrade arrives with rows
-        // already parked, so insert one legacy row after demoting.
+        // already parked, so insert one legacy row after demoting, against
+        // the real workspace.
         try execute(
             """
             ALTER TABLE workspace_index_conflicts DROP COLUMN main_index_version;
             PRAGMA user_version = 61;
             INSERT INTO workspace_index_conflicts (workspace_id)
-            VALUES ('legacy-workspace');
+            VALUES ('\(legacyWorkspaceID.rawValue)');
             """,
             at: database)
 
@@ -171,7 +178,7 @@ struct WorkspaceConflictReviewTests {
         // closed under the resolution precheck until it is re-parked.
         #expect(migrated.scalarText("""
             SELECT COUNT(*) FROM workspace_index_conflicts
-            WHERE workspace_id = 'legacy-workspace' AND main_index_version IS NULL;
+            WHERE workspace_id = '\(legacyWorkspaceID.rawValue)' AND main_index_version IS NULL;
             """) == "1")
 
         // A fresh row inserted through the live merge arm HAS the recorded
