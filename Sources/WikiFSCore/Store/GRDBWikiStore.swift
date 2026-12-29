@@ -10029,6 +10029,35 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
         }
     }
 
+    /// Whether one page conflict's recorded main version is still main's
+    /// current head — the wire's stale-review precheck (contract § Outcomes:
+    /// a token mismatch "caused by an edit on main" between the client's
+    /// review and the commit is `REASON_CONFLICT_CHANGED`). False when main
+    /// moved, appeared, or was deleted after the conflict was recorded; true
+    /// when the target has no unresolved conflict (the caller surfaces its
+    /// own review-missing failure). The KeepCurrent arm deliberately skips
+    /// this check: dropping the proposal is safe however main moved, and
+    /// keep_current holds when current is absent (§ Resolving).
+    public func workspacePageConflictMatchesRecordedMain(
+        workspaceID: WorkspaceID, pageID: PageID
+    ) throws -> Bool {
+        try dbWriter.read { db in
+            let row = try Row.fetchOne(db, sql: """
+                SELECT c.main_version_id FROM workspace_conflicts c
+                JOIN workspaces w ON w.id = c.workspace_id AND w.status = 'conflicted'
+                WHERE c.workspace_id = ? AND c.page_id = ?;
+                """, arguments: [workspaceID.rawValue, pageID.rawValue])
+            guard let row else {
+                // No parked conflict for the target: let the caller surface
+                // its own review-missing failure.
+                return true
+            }
+            let recorded: String? = row["main_version_id"]
+            let current = try Self.pageHeadVersionIDLocked(pageID: pageID, on: db)?.rawValue
+            return recorded == current
+        }
+    }
+
     public func workspaceConflictReviews(workspaceID: WorkspaceID) throws -> [WorkspaceConflictReview] {
         try dbWriter.read { db in
             var reviews = try String.fetchAll(db, sql: """

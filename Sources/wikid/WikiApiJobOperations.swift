@@ -90,6 +90,18 @@ public struct WikiApiJobEngine: Sendable {
         @Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID) async throws
             -> WorkspaceMergeOutcome
 
+    /// Whether a page conflict's recorded main identity still matches main's
+    /// current state — the wire's stale-review precheck (contract §
+    /// Outcomes: a token mismatch "caused by an edit on main" between the
+    /// client's review and the commit is `REASON_CONFLICT_CHANGED`). The
+    /// resolve flow runs it BEFORE any resolution body is read or consumed,
+    /// so a refused resolution commits nothing and consumes no upload.
+    /// Optional: fixture engines whose scenarios never resolve against a
+    /// moved main may leave it unwired; the flow then skips the precheck.
+    public var conflictReviewIsCurrent:
+        (@Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID, PageID)
+            async throws -> Bool?)?
+
     public init(
         enqueue: @escaping @Sendable (DaemonSessionStore.SessionContext, QueueItemRequest,
                                       QueueItemDedupeKey) async throws -> QueueItemID,
@@ -114,7 +126,9 @@ public struct WikiApiJobEngine: Sendable {
                 throw WikiApiFailure(
                     code: .unavailable, reason: .unavailable,
                     message: "retryMerge is not wired", retryable: true)
-            }
+            },
+        conflictReviewIsCurrent: (@Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID, PageID)
+            async throws -> Bool?)? = nil
     ) {
         self.enqueue = enqueue
         self.cancel = cancel
@@ -123,6 +137,7 @@ public struct WikiApiJobEngine: Sendable {
         self.resolveWorkspaceConflict = resolveWorkspaceConflict
         self.withdrawConflict = withdrawConflict
         self.retryMerge = retryMerge
+        self.conflictReviewIsCurrent = conflictReviewIsCurrent
     }
 }
 
@@ -1067,6 +1082,25 @@ public enum WikiApiJobOperations {
             try await engine.withdrawConflict(
                 session, command.wikiID, workspaceID, targetPageID)
         case .acceptProposed, .mergedBody, .mergedBodyUpload:
+            // The wire's stale-review precheck (contract § Outcomes: a
+            // mismatch "caused by an edit on main" between the client's
+            // review and the commit is REASON_CONFLICT_CHANGED). The
+            // ledger's conflict row freezes what the client reviewed; the
+            // workspace's own review token is always recomputed against
+            // CURRENT main, so only this recorded-identity check can see
+            // the drift. It runs BEFORE the body is read or consumed, so a
+            // refused resolution commits nothing and consumes no upload.
+            // The KeepCurrent arm skips it: dropping the proposal is safe
+            // however main moved, and keep_current holds when current is
+            // absent because the page does not exist on main (§ Resolving).
+            if let pageID = targetPageID,
+               let conflictReviewIsCurrent = engine.conflictReviewIsCurrent,
+               try await conflictReviewIsCurrent(session, command.wikiID, workspaceID, pageID)
+                   == false {
+                throw WikiApiFailure(
+                    code: .failedPrecondition, reason: .conflictChanged,
+                    message: "The conflict changed; list it again and review the new revision")
+            }
             let body = try await resolutionBody(
                 command, conflict: conflict, uploadSessions: uploadSessions)
             try await engine.resolveWorkspaceConflict(
@@ -1431,6 +1465,21 @@ extension WikiApiJobOperations {
                 // the committed index version, read inside the merge
                 // transaction (§ Publication).
                 return try store.workspaceRetryMergeRecordingVersions(workspaceID: workspaceID)
+            },
+            conflictReviewIsCurrent: { _, wikiID, workspaceID, pageID in
+                guard let store = storeResolver?(WikiID(rawValue: wikiID)) else {
+                    throw WikiApiFailure(
+                        code: .unavailable, reason: .unavailable,
+                        message: "The wiki's store is not open for conflict resolution",
+                        retryable: true)
+                }
+                // The stale-review precheck: main must still be the version
+                // the conflict was recorded against. The wiki-index target
+                // never reaches this seam (the flow checks page targets
+                // only); its reviewed texts ride the ledger's own token
+                // check.
+                return try store.workspacePageConflictMatchesRecordedMain(
+                    workspaceID: workspaceID, pageID: pageID)
             })
     }
 
