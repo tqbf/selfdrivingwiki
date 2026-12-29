@@ -157,8 +157,65 @@ struct StoreConcurrencyTests {
         let snapshots = recorder.all
         #expect(!snapshots.isEmpty)
         for snapshot in snapshots {
-            #expect(titlesByID[snapshot.headID ?? PageVersionID(rawValue: "")] == snapshot.title)
+            #expect(titlesByID[snapshot.headID ?? PageVersionID(rawValue: "")] == snapshot.title,
+                    "pair skew: title=\(snapshot.title) headID=\(snapshot.headID?.rawValue ?? "nil")")
         }
+    }
+
+    /// A store whose `pageHeadVersionID` interposes a version write before
+    /// resolving the head. This turns the protocol DEFAULT composition's
+    /// two-read skew into a deterministic, observable event: the default
+    /// calls that method AFTER the metadata read, so the pair becomes
+    /// (pre-write metadata, post-write head id) and an extra version row
+    /// appears. The one-snapshot override never routes through
+    /// `pageHeadVersionID`, so nothing is interposed.
+    private final class HeadReadInterposingStore: GRDBWikiStore, @unchecked Sendable {
+        private var interposedWrites = 0
+
+        init(databaseURL: URL) throws {
+            try super.init(
+                databaseURL: databaseURL,
+                schemaV48MigrationHooks: .productionDefault,
+                schemaForeignKeyChecker: .productionDefault())
+        }
+
+        override func pageHeadVersionID(pageID: PageID) throws -> PageVersionID? {
+            interposedWrites += 1
+            _ = try appendPageVersion(
+                pageID: pageID, title: "Tripwire v\(interposedWrites + 1)",
+                body: "tripwire body \(interposedWrites)",
+                expectedHeadVersionID: nil,
+                lastEditedBy: "tripwire-\(interposedWrites)", provenance: [])
+            return try super.pageHeadVersionID(pageID: pageID)
+        }
+    }
+
+    /// Deterministic tripwire for the one-snapshot override. The protocol
+    /// DEFAULT composes `getPage` + `pageHeadVersionID` — the exact two-read
+    /// race this branch removed from GetPage — and deleting the
+    /// GRDBWikiStore override compiles cleanly (the default takes over).
+    /// The interposing subclass makes that regression fail deterministically:
+    /// under the default, `pageWithHeadVersion` writes an extra version row
+    /// (the interposed head read) and pairs pre-write metadata with the
+    /// post-write id; under the one-snapshot override, nothing is written
+    /// and the pair names v1 on both facts.
+    @Test func pageWithHeadVersionUsesTheOneSnapshotOverrideNotTheDefaultComposition() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeadReadInterposing-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = try HeadReadInterposingStore(
+            databaseURL: dir.appendingPathComponent("wiki.sqlite"))
+        let page = try store.createPage(title: "Tripwire v1", body: "v1")
+        let v1 = try store.pageVersionHistory(pageID: page.id).first?.id
+
+        let snapshot = try await store.pageWithHeadVersion(id: page.id)
+
+        let history = try store.pageVersionHistory(pageID: page.id)
+        #expect(history.count == 1)
+        #expect(history.first?.id == v1)
+        #expect(snapshot.page.version == 1)
+        #expect(snapshot.page.title == "Tripwire v1")
+        #expect(snapshot.headVersionID == v1)
     }
 
     // MARK: - Nested transactions (savepoints)

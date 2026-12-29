@@ -182,7 +182,7 @@ protocol LegacyRendererWikiEnablementCompatibility: AnyObject {
 /// mutator routes through the recursive-lock + savepoint discipline (see
 /// `plans/graph-model-and-versioning.md` §8 and the SQLite concurrency skill).
 // swiftlint:disable:next unchecked_sendable
-public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility, @unchecked Sendable {
+public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility, @unchecked Sendable {
 
     // MARK: - Stored properties
 
