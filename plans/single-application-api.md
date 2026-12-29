@@ -4,7 +4,11 @@ Status: **Phases 0, 1, 3, and 4 are implemented. Phase 2 is in progress.**
 Every operation of `wiki.api.v1` is served on the socket. The application
 server serves the reads behind the trusted proxy. The app reads pages,
 page lists, and wikis through `wiki.api.v1`, and submits, cancels, and
-retries jobs through it (2026-12-28). The six adopted app–daemon copies —
+retries jobs through it (2026-12-28). The 55 conformance scenarios of
+`plans/application-protocol-v1.md` ran against the local daemon on
+2026-12-29. 50 have a passing real-path test. Five need gRPC-Web, a
+browser, or a proxy, and wait for that transport. The six adopted
+app–daemon copies —
 `GetPage`, `ListPages`, `ListWikis`, `EnqueueItem`, `CancelItem`, and
 `RetryItem` — retired from the schema the same day (D4): no operation is
 served to the app twice anymore, and no RPC carries a `pending-public`
