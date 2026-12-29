@@ -651,7 +651,7 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
     ///   for a store that's already migrated) is a no-op; genuine upgrades run
     ///   only the steps they owe.
     ///
-    /// Both paths end at `user_version = currentSchemaVersion` (39), so the
+    /// Both paths end at `user_version = currentSchemaVersion`, so the
     /// File Provider's read-only handle to the same WAL file never sees a
     /// half-migrated schema.
     ///
@@ -1404,9 +1404,9 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
         //
         // ⚠ LOAD-BEARING ordering: this step MUST precede the catch-all
         // fallback immediately below. The fallback's guard is keyed on
-        // `currentSchemaVersion` (40 now), so once this constant is bumped it
+        // `currentSchemaVersion`, so once this constant is bumped it
         // short-circuits: it re-runs `dropFTS5TablesAndTriggers` (harmless —
-        // `DROP … IF EXISTS`) and stamps `user_version = 40`, executing NONE
+        // `DROP … IF EXISTS`) and stamps `user_version`, executing NONE
         // of any new step above it. Any new v40 migration work belongs INSIDE
         // this block (before the fallback), not as a sibling after it.
         if version < 39 {
@@ -1828,6 +1828,12 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
                               case .conflict = Diff3.merge(base: baseline, ours: main, theirs: proposed)
                         else { continue }
                     }
+                    // This row carries no recorded main index version on
+                    // purpose: a legacy conflict was never recorded against a
+                    // known main. A resolution of it therefore fails closed
+                    // with REASON_CONFLICT_CHANGED until a republish re-parks
+                    // it through the live merge arm, which writes the live
+                    // version. KeepCurrent still applies and needs no version.
                     try db.execute(sql: "INSERT INTO workspace_index_conflicts (workspace_id) VALUES (?);",
                                    arguments: [id])
                 }
