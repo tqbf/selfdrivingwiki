@@ -181,6 +181,27 @@ import WikiDaemonGRPCContract
         lock.withLock { postRegistrationHookStorage }
     }
 
+    /// TEST SEAM for the listing's snapshot window: the reader a ListJobs
+    /// listing invokes AFTER its snapshot position is taken and BEFORE its
+    /// first page is read. A test that appends an event through it
+    /// reproduces the exact interleaving contract § Events forbids losing —
+    /// a change landing between the `snapshot_cursor` and the first page,
+    /// which the watch from that cursor must still deliver. Set during test
+    /// setup, before the listing; read under the hub lock.
+    private var listSnapshotHookStorage: (@Sendable () -> Void)?
+
+    /// Set the listing-snapshot test seam (see the property docs above).
+    public func setListSnapshotHook(_ hook: (@Sendable () -> Void)?) {
+        lock.withLock { listSnapshotHookStorage = hook }
+    }
+
+    /// Run the listing-snapshot test seam if one is set (see the property
+    /// docs above). Production listings run with no hook set: a no-op.
+    public func runListSnapshotHook() {
+        let hook = lock.withLock { listSnapshotHookStorage }
+        hook?()
+    }
+
     public func openStream(
         callerLogin: String, wikiID: String, resumeCursor: Position?
     ) throws -> (
