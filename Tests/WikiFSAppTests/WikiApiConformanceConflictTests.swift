@@ -951,6 +951,54 @@ struct WikiApiConformanceConflictTests {
         #expect(Set(pageTargets(try publicationTargets(staged))) == Set([pageOne, pageTwo]))
     }
 
+    /// Rule 8 (contract § Flow and guarantees): the review token covers a
+    /// per-target conflict generation, so a conflict that recurs with
+    /// identical text gets a new token. The resolve path rebases the
+    /// proposal's base onto main, so identical text cannot recur through a
+    /// user resolution — this test parks the two generations at the ledger
+    /// directly, with base, current, and proposed IDENTICAL, which is
+    /// exactly the case where a text-derived token would collide. The
+    /// token comes from the real derivation the ledger computes at
+    /// record time (JobConflictToken over job, target, generation, and
+    /// the three texts); nothing is stubbed.
+    @Test func U49_tokenIsGenerationDerivedWhenTextsAreIdentical() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.cleanup() }
+        let source = try fixture.addSourceFile(
+            filename: "submission.md", data: Data("submission bytes".utf8))
+        let item = try fixture.queue.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: fixture.wikiID,
+            payload: QueueItemPayload(sourceIDs: [source.id])))
+        let job = try #require(try fixture.queue.job(forQueueItemID: item.id))
+
+        let identicalTexts = QueueStore.JobConflictInput(
+            targetPageID: nil, title: nil,
+            baseText: "base\ntext", currentText: "current\ntext",
+            proposedText: "proposed\ntext")
+        let firstGeneration = try fixture.queue.recordJobConflicts(
+            jobID: job.id, workspaceID: nil, conflicts: [identicalTexts])
+        let secondGeneration = try fixture.queue.recordJobConflicts(
+            jobID: job.id, workspaceID: nil, conflicts: [identicalTexts])
+
+        let generationOne = try #require(firstGeneration.first)
+        let generationTwo = try #require(secondGeneration.first)
+        // Clause: base, current, and proposed are IDENTICAL across the two
+        // generations — the case where a text-derived token would collide.
+        #expect(generationOne.baseText == generationTwo.baseText)
+        #expect(generationOne.currentText == generationTwo.currentText)
+        #expect(generationOne.proposedText == generationTwo.proposedText)
+        // Clause: the per-target generation advanced from 1 to 2.
+        #expect(generationOne.generation == 1)
+        #expect(generationTwo.generation == 2)
+        // Clause: the tokens differ — the generation alone makes the token
+        // new, and the guarantee holds for identical text.
+        #expect(generationOne.revision != generationTwo.revision)
+        // Both tokens are the real derivation of their own row (the
+        // recompute agrees), so the difference comes from the generation.
+        #expect(JobConflictToken.recompute(for: generationOne) == generationOne.revision)
+        #expect(JobConflictToken.recompute(for: generationTwo) == generationTwo.revision)
+    }
+
     // MARK: - U50: KeepCurrent on a deleted page and on the index
 
     /// U50 (:806) — keep the current text on a page deleted on main and on
