@@ -1092,5 +1092,78 @@ struct WikiApiConformanceConflictTests {
             caller: fixture.caller, wikiID: fixture.wikiID.rawValue,
             uploadID: upload.uploadID).bytes == Data("never committed\n".utf8))
     }
+
+    // MARK: - U52: the index target's drift refusal (schema v62)
+
+    /// U52 for the index target (contract § Outcomes, "including one caused
+    /// by an edit on main"): main's index moves after the review, and the
+    /// resolution of the index conflict is refused REASON_CONFLICT_CHANGED
+    /// even with the target's own valid token. The precheck runs before any
+    /// body read, so the upload is not consumed, no receipt lands, the job
+    /// is unchanged, and the moved index text is still main's text.
+    @Test func U52_indexEditBetweenReviewAndCommitRefusedBeforeAnyBodyRead() async throws {
+        let staged = try stageConflictedJob(
+            conflictPageBodies: [], agentOnlyPageBodies: [], indexMode: .conflict)
+        defer { staged.fixture.cleanup() }
+        let fixture = staged.fixture
+        let indexToken = try #require(staged.indexConflict?.revision)
+        #expect(try #require(try fixture.queue.job(for: staged.jobID)).state == .awaitingInput)
+
+        // An edit on main's index lands after the review: main's index
+        // version moves past the one the conflict was recorded against.
+        try fixture.store.updateWikiIndex(body: "index moved on main")
+        let upload = try sealUpload(staged, requestID: "req-u52-index", body: "never committed\n")
+
+        let driftFailure = try await resolveExpectingFailure(
+            staged, target: .index, revisionHex: indexToken,
+            resolution: .mergedBodyUpload(uploadID: upload.uploadID, sha256: upload.sha256))
+        // The typed failure names the drift.
+        #expect(driftFailure?.reason == .conflictChanged)
+        // The job is unchanged.
+        #expect(try #require(try fixture.queue.job(for: staged.jobID)).state == .awaitingInput)
+        // No receipt for the refused resolution.
+        #expect(try fixture.queue.resolutionReceipt(
+            jobID: staged.jobID, target: "",
+            reviewedRevision: indexToken) == nil)
+        // Nothing committed: the moved text is still main's index text.
+        #expect(try fixture.indexBody() == "index moved on main")
+        // The precheck ran before any body read: the upload is not consumed.
+        #expect(try fixture.uploads.sealedBytes(
+            caller: fixture.caller, wikiID: fixture.wikiID.rawValue,
+            uploadID: upload.uploadID).bytes == Data("never committed\n".utf8))
+    }
+
+    /// The KeepCurrent exemption is deliberate: dropping a proposal is safe
+    /// however main moved, and the contract's keep_current holds when the
+    /// page does not exist on main. A drifted index resolved with
+    /// KeepCurrent therefore still succeeds — the index publishes nothing
+    /// and the moved text stays.
+    @Test func U52_keepCurrentOnDriftedIndexStillSucceeds() async throws {
+        let staged = try stageConflictedJob(
+            conflictPageBodies: [], agentOnlyPageBodies: [], indexMode: .conflict)
+        defer { staged.fixture.cleanup() }
+        let fixture = staged.fixture
+        let indexToken = try #require(staged.indexConflict?.revision)
+
+        // Main's index moves after the review — drift that would refuse an
+        // accept/merge resolution.
+        try fixture.store.updateWikiIndex(body: "index moved on main")
+
+        let jobRecord = try await resolve(
+            staged, target: .index, revisionHex: indexToken, resolution: .keepCurrent)
+        // Clause: KeepCurrent on a drifted index still succeeds.
+        #expect(jobRecord.state == "SUCCEEDED")
+        // Nothing published for the index target: the moved text stays.
+        #expect(try fixture.indexBody() == "index moved on main")
+        // The served publication lists no targets at all — the withdrawn
+        // index commits no version and is absent.
+        let changes = try WikiApiJobOperations.listChanges(
+            .init(
+                caller: .init(login: fixture.caller, connectionID: "fixture-connection"),
+                wikiID: fixture.wikiID.rawValue, jobID: staged.jobID.rawValue,
+                pageSize: 50, cursor: nil),
+            queueStore: fixture.queue)
+        #expect(changes.changes.isEmpty)
+    }
 }
 #endif
