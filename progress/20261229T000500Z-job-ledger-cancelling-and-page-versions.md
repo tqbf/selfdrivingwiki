@@ -50,6 +50,23 @@ committed rather than being absent as the contract's row describes.
 
 `plans/single-application-api.md` states neither gap, so it is unchanged.
 
+**Boost round 1 review fixes.** Four commits closed the reviewer's
+findings: a cancel landing in the resolve republish's window (job forced
+RUNNING over a FAILED item) no longer drives the un-cancellable seam and
+throw out of CancelJob — it returns the job as it is (`25355b2e`); the
+`CANCELLING` settle now decides on proof — publication row → SUCCEEDED,
+convert intent or the provider's durable stop-fact → CANCELLED, and
+otherwise NEEDS_REVIEW without proof, because the best-effort
+publication row can fail after a merge commits (`bf5d2aa3`, with the
+stop-fact recorded by the provider on every pre-merge failure); a
+KeepCurrent resolution now WITHDRAWS the proposal
+(`GRDBWikiStore.workspaceWithdrawConflict`) so the republish commits no
+version and the target is absent, matching the contract's Publication
+row (`2facab5b`); and the worker settlement's CANCELLING close is proven
+by a real QueueEngine test (`b820eee8`). Deferred: the restart row's
+"ingestion is marked complete" needs a daemon-level cross-store recovery
+seam the ledger does not have.
+
 ## Verification
 
 - `make build` — passes (BUILD_EXIT=0).
@@ -73,3 +90,11 @@ committed rather than being absent as the contract's row describes.
 - Socket suite — the two new tests (running-job CANCELLING + typed
   refusal + settle; publication-committed settle with versions in
   `ListJobChanges`) pass in the serialized split.
+
+Boost round 1 re-verification (after the four fix commits): `make
+build` passes (BUILD_EXIT=0); `make test` passes, 4912 tests in 518
+suites; the serialized socket split passes, 65 tests in 6 suites;
+`JobLedgerTests` 24/24 (settle ladder: stop-fact → CANCELLED, no proof →
+NEEDS_REVIEW, convert → CANCELLED); `WorkspaceMergeCompletenessTests`
+8/8 (withdrawn target absent, head unchanged); the engine settle-hook
+test passes; swiftlint clean on every commit.
