@@ -214,11 +214,20 @@ public enum WikiApiJobOperations {
     /// The `Jobs` seam backed by one QueueStore and one engine wiring. When
     /// `eventHub` is given, the store's post-commit job-change notifications
     /// feed it (the `WatchJobs` stream) and the mount advertises `job_watch`.
+    ///
+    /// `listMessageBudget` is the byte budget a ListJobs / ListJobChanges
+    /// page's rows may consume (contract § Lists and reads: a page ends
+    /// before the row that would exceed the message bound). The default
+    /// arms the bound at the listener's message size minus the reply's
+    /// non-row envelope, so a server never emits an oversized list reply;
+    /// `nil` disables the ender.
     public static func jobs(
         queueStore: QueueStore,
         uploadSessions: WikiApiUploadSessions,
         engine: WikiApiJobEngine,
-        eventHub: WikiApiJobEventHub? = nil
+        eventHub: WikiApiJobEventHub? = nil,
+        listMessageBudget: UInt64? =
+            WikiApiServiceProvider.maxMessageBytes - Self.listReplyEnvelopeReserveBytes
     ) -> WikiApiServiceProvider.Jobs {
         if let eventHub {
             // ONE observer per store: a mount that feeds a hub owns the
@@ -242,7 +251,8 @@ public enum WikiApiJobOperations {
                 try await find(command, queueStore: queueStore)
             },
             list: { _, command in
-                try list(command, queueStore: queueStore)
+                try list(command, queueStore: queueStore, eventHub: eventHub,
+                         messageBudget: listMessageBudget)
             },
             get: { _, command in
                 try get(command, queueStore: queueStore)
@@ -254,7 +264,8 @@ public enum WikiApiJobOperations {
                 try await retry(session, command, queueStore: queueStore, engine: engine)
             },
             listChanges: { _, command in
-                try listChanges(command, queueStore: queueStore)
+                try listChanges(command, queueStore: queueStore,
+                                messageBudget: listMessageBudget)
             },
             listConflicts: { _, command in
                 try listConflicts(command, queueStore: queueStore)
@@ -421,16 +432,39 @@ public enum WikiApiJobOperations {
 
     // MARK: - ListJobs
 
+    /// The reply's non-row envelope (page cursor string, snapshot cursor,
+    /// field headers) a page's row budget must leave free. Rows are tens of
+    /// bytes and the bound is MiB, so a fixed generous reserve never bites
+    /// in production; it keeps a page honest even if row shapes grow.
+    public static let listReplyEnvelopeReserveBytes: UInt64 = 512
+
     static func list(
         _ command: WikiApiServiceProvider.Jobs.ListCommand,
-        queueStore: QueueStore
+        queueStore: QueueStore,
+        eventHub: WikiApiJobEventHub?,
+        messageBudget: UInt64?
     ) throws -> (jobs: [WikiApiServiceProvider.JobRecord], nextCursor: String?) {
+        // The listing's snapshot (contract § Events): the server takes it
+        // immediately before it reads the FIRST page — once per listing —
+        // and the list cursor binds it, so every page reports the identical
+        // cursor. A continuation page reuses the binding riding its
+        // incoming cursor; the first page takes the position and then runs
+        // the test seam, which reproduces a change landing inside the
+        // snapshot→first-page window the binding must not lose.
+        let boundary = try command.cursor.map(Self.Cursor.parse)
+        let snapshot: (epoch: UInt64, sequence: UInt64)?
+        if let epoch = boundary?.snapshotEpoch, let sequence = boundary?.snapshotSequence {
+            snapshot = (epoch, sequence)
+        } else {
+            let taken = eventHub?.currentPosition(wikiID: command.wikiID)
+            eventHub?.runListSnapshotHook()
+            snapshot = taken.map { ($0.epoch, $0.sequence) }
+        }
         var all = try queueStore.jobs(wikiID: WikiID(rawValue: command.wikiID))
         if !command.states.isEmpty {
             all = all.filter { command.states.contains($0.state.rawValue) }
         }
-        if let cursor = command.cursor {
-            let boundary = try Self.Cursor.parse(cursor)
+        if let boundary {
             all = all.filter { row in
                 row.createdAt < boundary.createdAtMs
                     || (row.createdAt == boundary.createdAtMs
@@ -438,46 +472,121 @@ public enum WikiApiJobOperations {
             }
         }
         let pageSize = Int(command.pageSize)
-        let page = Array(all.prefix(pageSize))
+        var page = Array(all.prefix(pageSize))
+        // The size-bound page ender (contract § Lists and reads): a page
+        // ends before the row whose encoded size would exceed the message
+        // budget; if even the first row cannot fit, the list fails
+        // REASON_TOO_LARGE — it never returns a page that makes no
+        // progress, and it never emits an oversized message.
+        if let budget = messageBudget.map(Int.init) {
+            var fitting: [JobRecord] = []
+            var used = 0
+            for row in page {
+                let size = Self.jobRowSizeBound(row)
+                guard used + size <= budget else {
+                    guard !fitting.isEmpty else {
+                        throw WikiApiFailure(
+                            code: .resourceExhausted, reason: .tooLarge,
+                            message: "A ListJobs row of \(size) bytes exceeds the "
+                                + "\(budget)-byte page budget")
+                    }
+                    break
+                }
+                used += size
+                fitting.append(row)
+            }
+            page = fitting
+        }
         let records = try page.map { row -> WikiApiServiceProvider.JobRecord in
             try record(row, receipt: try queueStore.submissionReceipt(forJobID: row.id),
                        queueStore: queueStore)
         }
-        // A short page is not the end; only an absent cursor is.
+        // A short page is not the end; only an absent cursor is. The cursor
+        // is the acceptance boundary of the last row SERVED — exactly the
+        // rows the page returned — carrying the listing's snapshot.
         let nextCursor: String? = page.count < all.count
-            ? Self.Cursor(createdAtMs: page.last?.createdAt ?? 0,
-                          jobID: page.last?.id.rawValue ?? "").encoded
+            ? Self.Cursor(
+                createdAtMs: page.last?.createdAt ?? 0,
+                jobID: page.last?.id.rawValue ?? "",
+                snapshotEpoch: snapshot?.epoch, snapshotSequence: snapshot?.sequence
+            ).encoded
             : nil
         return (records, nextCursor)
     }
 
+    /// A conservative UPPER bound on one job row's encoded size, for the
+    /// page ender. It measures the ledger row BEFORE its receipt join, so
+    /// the base covers the receipt's submission id too. The bound never
+    /// under-measures the wire encoding, so a page that fits the budget can
+    /// never exceed the message bound; ending a page a few bytes early is
+    /// contract-legal.
+    static func jobRowSizeBound(_ row: JobRecord) -> Int {
+        var size = 144
+        size += row.id.rawValue.utf8.count + 16
+        size += row.wikiID.rawValue.utf8.count + 16
+        if row.intent != nil {
+            size += 24
+        }
+        if let retryOf = row.retryOf {
+            size += retryOf.rawValue.utf8.count + 16
+        }
+        return size
+    }
+
     /// The opaque keyset continuation: the acceptance boundary of the last
     /// row served. It is bound to one wiki and sort by construction (the
-    /// listing is per-wiki, newest first).
+    /// listing is per-wiki, newest first). With `snapshotEpoch` present the
+    /// encoding is `v2` and carries the listing's snapshot cursor (contract
+    /// § Events: "the list cursor binds it").
     struct Cursor: Equatable {
         let createdAtMs: Int64
         let jobID: String
+        let snapshotEpoch: UInt64?
+        let snapshotSequence: UInt64?
 
-        init(createdAtMs: Int64, jobID: String) {
+        init(
+            createdAtMs: Int64, jobID: String,
+            snapshotEpoch: UInt64? = nil, snapshotSequence: UInt64? = nil
+        ) {
             self.createdAtMs = createdAtMs
             self.jobID = jobID
+            self.snapshotEpoch = snapshotEpoch
+            self.snapshotSequence = snapshotSequence
         }
 
         /// Parse a client-supplied cursor. Anything that is not this
-        /// build's exact encoding — wrong shape, wrong version tag, or an
-        /// unreadable boundary — is REASON_INVALID_REQUEST (the contract's
-        /// rule for an invalid or expired cursor), never a silent restart
-        /// of the listing.
+        /// build's encoding — wrong shape, wrong version tag, an unreadable
+        /// boundary, or a v2 cursor missing its snapshot tail — is
+        /// REASON_INVALID_REQUEST (the contract's rule for an invalid or
+        /// expired cursor), never a silent restart of the listing. The v1
+        /// encoding (no snapshot tail) stays parseable.
         static func parse(_ encoded: String) throws -> Cursor {
-            let parts = encoded.split(separator: ":", maxSplits: 2)
-            guard parts.count == 3, parts[0] == "v1", let ms = Int64(parts[1]) else {
+            let parts = encoded.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 3 || parts.count == 5,
+                  parts[0] == "v1" || parts[0] == "v2",
+                  let ms = Int64(parts[1])
+            else {
+                throw WikiApiFailure.invalidRequest("The page cursor is invalid or expired")
+            }
+            if parts.count == 5 {
+                guard let epoch = UInt64(parts[3]), let sequence = UInt64(parts[4]) else {
+                    throw WikiApiFailure.invalidRequest("The page cursor is invalid or expired")
+                }
+                return Cursor(
+                    createdAtMs: ms, jobID: String(parts[2]),
+                    snapshotEpoch: epoch, snapshotSequence: sequence)
+            }
+            guard parts[0] == "v1" else {
                 throw WikiApiFailure.invalidRequest("The page cursor is invalid or expired")
             }
             return Cursor(createdAtMs: ms, jobID: String(parts[2]))
         }
 
         var encoded: String {
-            "v1:\(createdAtMs):\(jobID)"
+            if let epoch = snapshotEpoch, let sequence = snapshotSequence {
+                return "v2:\(createdAtMs):\(jobID):\(epoch):\(sequence)"
+            }
+            return "v1:\(createdAtMs):\(jobID)"
         }
     }
 
@@ -665,7 +774,8 @@ public enum WikiApiJobOperations {
     /// the ListJobs cursor).
     static func listChanges(
         _ command: WikiApiServiceProvider.Jobs.ChangesCommand,
-        queueStore: QueueStore
+        queueStore: QueueStore,
+        messageBudget: UInt64? = nil
     ) throws -> (
         changes: [WikiApiServiceProvider.Jobs.CommittedChange], nextCursor: String?
     ) {
@@ -708,12 +818,44 @@ public enum WikiApiJobOperations {
             }
         }
         let pageSize = max(Int(command.pageSize), 1)
-        let page = Array(served.prefix(pageSize))
+        // The size-bound page ender (contract § Lists and reads): the page
+        // unit is one publication-commit ROW, so a page ends before the
+        // whole row whose changes would exceed the message budget — a
+        // publication is never split across pages; if even the first row
+        // cannot fit, the list fails REASON_TOO_LARGE.
+        var page: [(sequence: Int, changes: [WikiApiServiceProvider.Jobs.CommittedChange])] = []
+        var used = 0
+        for row in served.prefix(pageSize) {
+            let size = row.changes.reduce(0) { $0 + Self.changeRowSizeBound($1) }
+            guard messageBudget.map(Int.init).map({ used + size <= $0 }) ?? true else {
+                guard !page.isEmpty else {
+                    throw WikiApiFailure(
+                        code: .resourceExhausted, reason: .tooLarge,
+                        message: "A ListJobChanges row of \(size) bytes exceeds the page budget")
+                }
+                break
+            }
+            used += size
+            page.append(row)
+        }
         // A short page is not the end; only an absent cursor is.
         let nextCursor: String? = page.count < served.count
             ? "c1:\(page.last?.sequence ?? 0)"
             : nil
         return (page.flatMap(\.changes), nextCursor)
+    }
+
+    /// A conservative UPPER bound on one committed change's encoded size,
+    /// for the ListJobChanges page ender (see ``jobRowSizeBound``).
+    static func changeRowSizeBound(_ change: WikiApiServiceProvider.Jobs.CommittedChange) -> Int {
+        var size = 32
+        if let pageID = change.pageID {
+            size += pageID.utf8.count + 16
+        }
+        if let versionID = change.pageVersionID {
+            size += versionID.utf8.count + 16
+        }
+        return size
     }
 
     /// Parse a ListJobChanges cursor. Only this build's encoding is valid.

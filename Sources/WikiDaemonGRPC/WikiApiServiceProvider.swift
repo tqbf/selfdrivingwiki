@@ -956,10 +956,6 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             let pageSize = message.pageSize == 0
                 ? Self.defaultPageSize
                 : min(message.pageSize, Self.maxPageSize)
-            // The snapshot cursor is taken IMMEDIATELY before the first
-            // page is read (contract § Events), and only when the mount
-            // advertises job_watch.
-            let snapshot = jobs.eventHub?.currentPosition(wikiID: message.wikiID.value)
             let (records, nextCursor) = try await jobs.list(session, .init(
                 caller: caller(session), wikiID: message.wikiID.value,
                 // The guard above rejected the non-concrete values.
@@ -969,7 +965,18 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             let reply = WikiAPIListJobsReply.with {
                 $0.jobs = records.map(Self.wireJob)
                 if let nextCursor { $0.nextPageCursor = nextCursor }
-                if let snapshot {
+                // The listing's snapshot cursor (contract § Events): bound
+                // to the list cursor, so every page of the listing carries
+                // the identical cursor. A continuation page decodes the
+                // binding from the client's cursor; the first page decodes
+                // it from the cursor the seam just minted (the position was
+                // taken immediately before the first page's read); a
+                // single-page listing takes the position itself. Present
+                // only when the mount advertises job_watch.
+                if let snapshot = Self.listingSnapshot(
+                    nextCursor: nextCursor,
+                    pageCursor: message.hasPageCursor ? message.pageCursor : nil,
+                    hub: jobs.eventHub, wikiID: message.wikiID.value) {
                     $0.snapshotCursor = .with {
                         $0.epoch = snapshot.epoch
                         $0.sequence = snapshot.sequence
@@ -978,6 +985,37 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             }
             return GRPCCore.ServerResponse(message: reply)
         }
+    }
+
+    /// The snapshot cursor a ListJobs reply carries, decoded from the
+    /// listing's cursor binding (contract § Events: "the list cursor binds
+    /// it"). The seam's `v2` page cursors carry the listing's snapshot tail
+    /// `:<epoch>:<sequence>`; every page of the listing decodes the
+    /// identical binding from it.
+    static func snapshotBinding(
+        inPageCursor cursor: String
+    ) -> (epoch: UInt64, sequence: UInt64)? {
+        let parts = cursor.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 5, parts[0] == "v2",
+              let epoch = UInt64(parts[3]), let sequence = UInt64(parts[4])
+        else { return nil }
+        return (epoch, sequence)
+    }
+
+    /// The snapshot for one ListJobs reply: a continuation page reuses the
+    /// binding riding its incoming cursor; the first page uses the binding
+    /// the seam minted for its next cursor (when more pages follow); a
+    /// single-page listing takes the position itself. No hub means no
+    /// snapshot (the mount does not advertise `job_watch`).
+    private static func listingSnapshot(
+        nextCursor: String?, pageCursor: String?,
+        hub: WikiApiJobEventHub?, wikiID: String
+    ) -> (epoch: UInt64, sequence: UInt64)? {
+        if let pageCursor { return Self.snapshotBinding(inPageCursor: pageCursor) }
+        if let nextCursor { return Self.snapshotBinding(inPageCursor: nextCursor) }
+        guard let hub else { return nil }
+        let position = hub.currentPosition(wikiID: wikiID)
+        return (position.epoch, position.sequence)
     }
 
     public func getJob(
@@ -1242,7 +1280,10 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         guard let hub = jobs.eventHub else {
             // A server without the job_watch feature fails typed
             // UNIMPLEMENTED (contract § Events); polling ListJobs works.
+            // Thrown before the stream opens, so the rich status carries
+            // the detail the client decodes.
             throw Self.unimplemented("WatchJobs")
+                .googleRPCStatus(serverInstanceID: serverInstanceID)
         }
         let message = request.message
         guard !message.wikiID.value.isEmpty else {
