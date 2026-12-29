@@ -202,7 +202,7 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
     /// `PRAGMA user_version` up to 37, and this store must recognize them as
     /// already-migratable so the ladder is a no-op on re-open (the proven
     /// `if version < N`)
-    private static let currentSchemaVersion = 61
+    private static let currentSchemaVersion = 62
     /// The current schema version (mirrors the former
     /// `SQLiteWikiStore.currentSchemaVersion`). Public so tests can assert the
     /// migration ladder landed at the expected `user_version`.
@@ -1835,6 +1835,25 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
                 return .commit
             }
             version = 61
+        }
+
+        // Step 61 → 62: `workspace_index_conflicts` records main's index
+        // version at park time, so the resolution precheck can detect an
+        // index edit on main between the review and the commit. Additive
+        // and guarded by the version above: a database already at 62 never
+        // re-runs the `ALTER TABLE`.
+        if version < 62 {
+            try db.inTransaction(.immediate) {
+                if try Self.tableExists("workspace_index_conflicts", in: db),
+                   try !(Self.hasColumn(
+                       "main_index_version", on: "workspace_index_conflicts", in: db)) {
+                    try db.execute(
+                        sql: "ALTER TABLE workspace_index_conflicts ADD COLUMN main_index_version INTEGER;")
+                }
+                try db.execute(sql: "PRAGMA user_version = 62;")
+                return .commit
+            }
+            version = 62
         }
 
         // Catch-all fallback: any DB older than `currentSchemaVersion` whose
@@ -9237,7 +9256,8 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
     private static func createWorkspaceIndexConflicts(in db: Database) throws {
         try db.execute(sql: """
             CREATE TABLE IF NOT EXISTS workspace_index_conflicts (
-                workspace_id TEXT PRIMARY KEY NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE
+                workspace_id TEXT PRIMARY KEY NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                main_index_version INTEGER
             );
             """)
     }
@@ -9845,8 +9865,18 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
                                           conflict.mainVersion?.rawValue, conflict.workspaceTarget.rawValue, nowTS])
                 }
                 if hasWikiIndexConflict {
-                    try db.execute(sql: "INSERT INTO workspace_index_conflicts (workspace_id) VALUES (?);",
-                                   arguments: [workspaceID.rawValue])
+                    // Record main's index version at park time: the
+                    // resolution precheck compares it with main's CURRENT
+                    // index version, so an edit on main between the review
+                    // and the commit is drift (fail closed). NULL when main
+                    // has no index row; only NULL equals NULL.
+                    let recordedIndexVersion = try Self.workspaceMainIndex(on: db).version
+                    try db.execute(
+                        sql: """
+                        INSERT INTO workspace_index_conflicts (workspace_id, main_index_version)
+                        VALUES (?, ?);
+                        """,
+                        arguments: [workspaceID.rawValue, recordedIndexVersion])
                 }
             }
         }
@@ -10055,6 +10085,42 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
             let recorded: String? = row["main_version_id"]
             let current = try Self.pageHeadVersionIDLocked(pageID: pageID, on: db)?.rawValue
             return recorded == current
+        }
+    }
+
+    /// Whether the index conflict's recorded main index version is still
+    /// main's current `wiki_index.version` — the wire's stale-review precheck
+    /// for the index target (contract § Outcomes: a mismatch "caused by an
+    /// edit on main" between the client's review and the commit is
+    /// `REASON_CONFLICT_CHANGED`). Fail closed: only NULL equals NULL, so a
+    /// pre-v62 row (recorded NULL) against a main that has an index — or any
+    /// other inequality — is drift. True when the target has no parked index
+    /// conflict (the caller surfaces its own review-missing failure). The
+    /// KeepCurrent arm deliberately skips this check.
+    public func workspaceIndexConflictMatchesRecordedMain(
+        workspaceID: WorkspaceID
+    ) throws -> Bool {
+        try dbWriter.read { db in
+            let row = try Row.fetchOne(db, sql: """
+                SELECT c.main_index_version FROM workspace_index_conflicts c
+                JOIN workspaces w ON w.id = c.workspace_id AND w.status = 'conflicted'
+                WHERE c.workspace_id = ?;
+                """, arguments: [workspaceID.rawValue])
+            guard let row else {
+                // No parked index conflict for the target: let the caller
+                // surface its own review-missing failure.
+                return true
+            }
+            let recorded: Int64? = row["main_index_version"]
+            let current = try Self.workspaceMainIndex(on: db).version
+            switch (recorded, current) {
+            case (nil, nil):
+                return true
+            case (let recordedVersion?, let currentVersion?):
+                return recordedVersion == currentVersion
+            default:
+                return false
+            }
         }
     }
 

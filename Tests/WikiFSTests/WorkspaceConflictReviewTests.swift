@@ -1,5 +1,10 @@
 import Foundation
 import Testing
+#if canImport(CSQLite)
+import CSQLite
+#else
+import SQLite3
+#endif
 @testable import WikiFSCore
 @testable import WikiCtlCore
 
@@ -94,5 +99,73 @@ struct WorkspaceConflictReviewTests {
         try store.updateWikiIndex(body: "human")
         _ = try store.workspaceMerge(workspaceID: workspace)
         return workspace
+    }
+
+    // MARK: - Schema v62: the index conflict records main's index version
+
+    private func withRawDatabase<T>(at databaseURL: URL, _ body: (OpaquePointer?) throws -> T) throws -> T {
+        var database: OpaquePointer?
+        guard sqlite3_open(databaseURL.path, &database) == SQLITE_OK else {
+            throw WikiStoreError.open("could not open sqlite fixture")
+        }
+        defer { sqlite3_close(database) }
+        return try body(database)
+    }
+
+    private func execute(_ sql: String, at databaseURL: URL) throws {
+        try withRawDatabase(at: databaseURL) { database in
+            sqlite3_busy_timeout(database, 5000)
+            guard sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK else {
+                let message = database.flatMap { sqlite3_errmsg($0) }.map { String(cString: $0) } ?? "unknown"
+                throw WikiStoreError.sqlite(code: -1, message: message)
+            }
+        }
+    }
+
+    /// Schema v62: `workspace_index_conflicts` gains `main_index_version`.
+    /// A fresh database has the column from the start; a database demoted
+    /// to its v61 shape (the column dropped, `user_version` = 61) migrates
+    /// to 62 on the next open with the column present, and a further open
+    /// is idempotent (the ladder's version guard skips the `ALTER TABLE`).
+    @Test func indexConflictSchemaMigratesToV62AndIsIdempotent() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            // Best-effort fixture cleanup; a leftover temp dir cannot fail
+            // an assertion.
+            // swiftlint:disable:next silent_try_optional
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let database = directory.appendingPathComponent("wiki.sqlite")
+        let columnCount = """
+            SELECT COUNT(*) FROM pragma_table_info('workspace_index_conflicts')
+            WHERE name = 'main_index_version';
+            """
+
+        // A fresh database has the column from the start, at version 62.
+        let fresh = try GRDBWikiStore(databaseURL: database)
+        #expect(GRDBWikiStore.schemaVersion == 62)
+        #expect(fresh.pragmaValue("user_version") == "62")
+        #expect(fresh.scalarText(columnCount) == "1")
+
+        // Demote to the real v61 shape: the column gone, the version stamp
+        // moved back.
+        try execute(
+            """
+            ALTER TABLE workspace_index_conflicts DROP COLUMN main_index_version;
+            PRAGMA user_version = 61;
+            """,
+            at: database)
+
+        // The next open migrates 61 → 62 and restores the column.
+        let migrated = try GRDBWikiStore(databaseURL: database)
+        #expect(migrated.pragmaValue("user_version") == "62")
+        #expect(migrated.scalarText(columnCount) == "1")
+
+        // A further open is idempotent: the rung does not re-run.
+        let reopened = try GRDBWikiStore(databaseURL: database)
+        #expect(reopened.pragmaValue("user_version") == "62")
+        #expect(reopened.scalarText(columnCount) == "1")
     }
 }
