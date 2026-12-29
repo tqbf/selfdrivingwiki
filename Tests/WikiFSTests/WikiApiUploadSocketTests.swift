@@ -375,15 +375,21 @@ struct WikiApiUploadSocketTests {
             uploadID: uploadID, offset: 0, data: chunk, bearer: bearer)
         #expect(replay.committedOffset == UInt64(chunk.count))
 
-        // A replay whose bytes differ from the stored bytes is a mismatch.
+        // A replay whose bytes differ from the stored bytes is a mismatch
+        // naming the committed offset (unit 2's typed detail).
         do {
             _ = try await client.write(
                 uploadID: uploadID, offset: 0,
                 data: Data(repeating: 0x42, count: chunk.count), bearer: bearer)
             Issue.record("a differing replay must fail")
         } catch {
-            _ = try Self.requireDetail(
+            let detail = try Self.requireDetail(
                 error, code: .failedPrecondition, reason: .uploadOffsetMismatch)
+            guard case .uploadOffset(let context) = detail.context else {
+                Issue.record("the detail must carry upload_offset, got \(detail.context)")
+                return
+            }
+            #expect(context.committedOffset == UInt64(chunk.count))
         }
     }
 
