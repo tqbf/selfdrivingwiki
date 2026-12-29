@@ -66,6 +66,101 @@ struct StoreConcurrencyTests {
         #expect(pages.count == 20)
     }
 
+    // MARK: - One-snapshot page read (GetPage's store read)
+
+    /// `pageWithHeadVersion` is the ONE store read GetPage publishes from:
+    /// the page metadata and the head version id must pair. A new version
+    /// moves BOTH facts together; a two-read composition (metadata, then
+    /// head id) pairs the old metadata with the new id when a write lands
+    /// between the reads — one snapshot cannot.
+    @Test func pageWithHeadVersionPairsMetadataAndHeadVersionID() async throws {
+        let (store, _) = try makeStore()
+        let page = try store.createPage(title: "Atomic v1", body: "body v1")
+
+        let first = try await store.pageWithHeadVersion(id: page.id)
+        #expect(first.page.version == 1)
+        #expect(first.page.title == "Atomic v1")
+        let firstHeadNow = try store.pageHeadVersionID(pageID: page.id)
+        #expect(first.headVersionID == firstHeadNow)
+
+        _ = try store.appendPageVersion(
+            pageID: page.id, title: "Atomic v2", body: "body v2",
+            expectedHeadVersionID: nil, lastEditedBy: "w2", provenance: [])
+
+        let second = try await store.pageWithHeadVersion(id: page.id)
+        #expect(second.page.version == 2)
+        #expect(second.page.title == "Atomic v2")
+        #expect(second.headVersionID != first.headVersionID)
+        let secondHeadNow = try store.pageHeadVersionID(pageID: page.id)
+        #expect(second.headVersionID == secondHeadNow)
+    }
+
+    /// The one-snapshot property under real concurrency: a writer moves the
+    /// head while a reader takes `pageWithHeadVersion` snapshots. Every
+    /// observed pair must be internally consistent — the head version id's
+    /// version row names the SAME title the metadata carried. Version rows
+    /// are immutable once appended (distinct `lastEditedBy` actors defeat
+    /// autosave amendment, which rewrites the head version row in place),
+    /// so each recorded pair is verified against the final history.
+    @Test func pageWithHeadVersionPairsMetadataWithItsHeadVersionUnderConcurrentWrites() async throws {
+        let (store, _) = try makeStore()
+        let page = try store.createPage(title: "v0", body: "v0")
+
+        final class SnapshotRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var pairs: [(title: String, headID: PageVersionID?)] = []
+            func record(title: String, headID: PageVersionID?) {
+                lock.withLock { pairs.append((title, headID)) }
+            }
+            var all: [(title: String, headID: PageVersionID?)] {
+                lock.withLock { pairs }
+            }
+        }
+        final class WritesDone: @unchecked Sendable {
+            private let lock = NSLock()
+            private var done = false
+            func finish() { lock.withLock { done = true } }
+            var isDone: Bool { lock.withLock { done } }
+        }
+
+        let recorder = SnapshotRecorder()
+        let writesDone = WritesDone()
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                // Distinct actors per append: the autosave-amendment path
+                // rewrites the head version row in place, which would make
+                // version row titles mutable and the pairing unverifiable.
+                for i in 1...20 {
+                    _ = try? store.appendPageVersion(
+                        pageID: page.id, title: "v\(i)", body: "body v\(i)",
+                        expectedHeadVersionID: nil, lastEditedBy: "w\(i)", provenance: [])
+                }
+                writesDone.finish()
+            }
+            group.addTask {
+                while !writesDone.isDone {
+                    if let snapshot = try? await store.pageWithHeadVersion(id: page.id) {
+                        recorder.record(
+                            title: snapshot.page.title,
+                            headID: snapshot.headVersionID)
+                    }
+                }
+            }
+        }
+
+        let titlesByID = Dictionary(
+            uniqueKeysWithValues: try store.pageVersionHistory(pageID: page.id)
+                .map { ($0.id, $0.title) })
+        // Every append is a blind write with a distinct title: all 21
+        // version rows exist, and none of the recorded snapshot pairs skew.
+        #expect(titlesByID.count == 21)
+        let snapshots = recorder.all
+        #expect(!snapshots.isEmpty)
+        for snapshot in snapshots {
+            #expect(titlesByID[snapshot.headID ?? PageVersionID(rawValue: "")] == snapshot.title)
+        }
+    }
+
     // MARK: - Nested transactions (savepoints)
 
     @Test func nestedTransactionRollsBackOnlyItself() throws {

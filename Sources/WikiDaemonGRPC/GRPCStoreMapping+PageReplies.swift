@@ -9,6 +9,17 @@ extension GRPCStoreMapping {
     public static func getPageReply(
         _ result: Data, readBody: (DaemonPayloadHandle) throws -> Data
     ) throws -> AppDaemonGetPageReply {
+        try getPageReplyWithHeadVersion(result, readBody: readBody).reply
+    }
+
+    /// `getPageReply` plus the head version id the ONE store read resolved
+    /// (carried on the reply DTO). `GetPage` publishes the metadata and that
+    /// id together — both from the same snapshot — so consumers pin the body
+    /// read with the pair and never re-read the head afterwards. nil = the
+    /// page has no versions (the documented absence signal).
+    public static func getPageReplyWithHeadVersion(
+        _ result: Data, readBody: (DaemonPayloadHandle) throws -> Data
+    ) throws -> (reply: AppDaemonGetPageReply, headVersionID: String?) {
         let dto: DaemonGetPageReply
         do {
             dto = try JSONDecoder().decode(DaemonGetPageReply.self, from: result)
@@ -21,7 +32,7 @@ extension GRPCStoreMapping {
               let body = String(data: bytes, encoding: .utf8) else {
             throw AppDaemonFailure(code: .storeUnexpected, message: "Invalid staged page body")
         }
-        return .with {
+        let reply: AppDaemonGetPageReply = .with {
             $0.page = .with {
                 $0.pageID.value = dto.page.id
                 $0.title = dto.page.title
@@ -35,6 +46,7 @@ extension GRPCStoreMapping {
                 $0.updatedAt = Google_Protobuf_Timestamp(date: dto.page.updatedAt)
             }
         }
+        return (reply, dto.headVersionID)
     }
 
     public static func listPagesReply(_ result: Data) throws -> AppDaemonListPagesReply {

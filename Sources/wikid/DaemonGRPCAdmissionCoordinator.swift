@@ -206,7 +206,15 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
     ) -> WikiApiServiceProvider {
         var reads = WikiApiServiceProvider.Reads(
             listWikis: { _ in try await listWikisHandler() },
-            getPage: { session, request in try await handlers.getPage(session, request) },
+            // The default page read carries no head version id (the mount
+            // cannot resolve version ids — the documented absence signal);
+            // a mount's sourceReads override replaces it with the
+            // ONE-dispatch pair (see ``getPageRead``).
+            getPage: { session, request in
+                WikiApiServiceProvider.PageRead(
+                    reply: try await handlers.getPage(session, request),
+                    headVersionID: nil)
+            },
             listPages: { session, request in try await handlers.listPages(session, request) })
         sourceReads?(&reads)
         let authorizer: SessionAuthorizer

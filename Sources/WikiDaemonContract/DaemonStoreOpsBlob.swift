@@ -769,14 +769,20 @@ public struct DaemonGetPageReply: Codable, Equatable, Sendable {
     public let page: DaemonPageMetadata
     public let body: DaemonPayloadHandle
     public let bodyByteCount: Int
+    /// The active page-content version id, resolved by the SAME store read
+    /// that produced `page` (one snapshot). nil = the page has no versions.
+    /// Consumers that pin the body read pair this id with `page` and never
+    /// re-read the head afterwards.
+    public let headVersionID: String?
 
     public init(
         page: DaemonPageMetadata, body: DaemonPayloadHandle,
-        bodyByteCount: Int
+        bodyByteCount: Int, headVersionID: String? = nil
     ) {
         self.page = page
         self.body = body
         self.bodyByteCount = bodyByteCount
+        self.headVersionID = headVersionID
     }
 }
 

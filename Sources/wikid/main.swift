@@ -45,6 +45,45 @@ private func grpcStoreResult(
     return try GRPCStoreMapping.decodedResult(from: storeReply)
 }
 
+/// The GetPage read through the daemon's store dispatch, decoded to the
+/// reply AND the head version id the ONE store read resolved (the executor
+/// arm takes both facts from one store snapshot). The app–daemon GetPage
+/// RPC serves the reply; the WikiApi GetPage seam serves the pair — both
+/// from this one dispatch, so neither re-reads the head after the metadata.
+func getPageRead(
+    _ daemon: WikiDaemon,
+    session: DaemonSessionStore.SessionContext,
+    request: AppDaemonGetPageRequest
+) async throws -> (reply: AppDaemonGetPageReply, headVersionID: String?) {
+    let (wikiID, payload) = try GRPCStoreMapping.getPageRequest(request)
+    let result: Data
+    do {
+        result = try await grpcStoreResult(
+            daemon, session: session, wikiID: wikiID,
+            operation: DaemonStoreOperation.getPage.rawValue, payload: payload)
+    } catch let failure as AppDaemonFailure where failure.code == .pageNotFound {
+        return (AppDaemonGetPageReply(), nil)
+    }
+    let staging = daemon.storeCommandExecutor().payloadStaging
+    return try GRPCStoreMapping.getPageReplyWithHeadVersion(result) { handle in
+        do {
+            _ = try staging.resolve(id: handle.id, connectionID: session.connectionID)
+            let first = try staging.read(DaemonPayloadReadRequest(handleID: handle.id, chunkIndex: 0))
+            var bytes = first.bytes
+            for chunkIndex in 1..<first.chunkCount {
+                let chunk = try staging.read(
+                    DaemonPayloadReadRequest(handleID: handle.id, chunkIndex: chunkIndex))
+                bytes.append(chunk.bytes)
+            }
+            return bytes
+        } catch let error as DaemonStoreError {
+            throw AppDaemonFailure(
+                code: .storeUnexpected,
+                message: "Could not read staged page body: \(error.localizedDescription)")
+        }
+    }
+}
+
 func grpcBeginPayloadUpload(
     _ daemon: WikiDaemon, session: DaemonSessionStore.SessionContext,
     request: AppDaemonBeginPayloadUploadRequest
@@ -829,13 +868,15 @@ private func startApplicationAPIServer(
     }
 }
 
-/// The WikiApi socket source seams (GetSource, ReadContent source arms),
-/// routed through the daemon's prepared stores — the same store reads the
-/// projection serves. Page and registry reads are wired from the app–daemon
-/// handlers inside the coordinator. A read failure the store raises is
-/// logged and answered as nil (the typed not-found): a missing row IS the
-/// not-found case, and no production client holds a reference this build
-/// cannot resolve.
+/// The WikiApi socket source seams (GetPage, GetSource, ReadContent source
+/// arms), routed through the daemon's prepared stores and read handlers —
+/// the same reads the projection serves. The GetPage seam serves the
+/// ONE-dispatch pair (``getPageRead``), so the metadata and the head
+/// version id it publishes come from one store snapshot. Page and registry
+/// reads are wired from the app–daemon handlers inside the coordinator. A
+/// read failure the store raises is logged and answered as nil (the typed
+/// not-found): a missing row IS the not-found case, and no production
+/// client holds a reference this build cannot resolve.
 func makeWikiAPISourceReads(
     daemon: WikiDaemon
 ) -> ((inout WikiApiServiceProvider.Reads) -> Void) {
@@ -906,15 +947,17 @@ func makeWikiAPISourceReads(
             }
         }
 
-        // The head version id GetPage publishes: resolved from the same
-        // store the page read served. A page edited between the two reads
-        // yields the newer id — the reply is then self-consistent (page
-        // and content reference name that version) and the body read pins
-        // to it.
-        reads.pageHeadVersionID = { _, wikiID, pageID in
-            let store = try preparedStore(wikiID: wikiID)
-            return try store.pageHeadVersionID(
-                pageID: PageID(rawValue: pageID))?.rawValue
+        // GetPage's ONE read: the same dispatch the app–daemon GetPage RPC
+        // runs (``getPageRead``), decoded to the reply AND the head version
+        // id that store read resolved. Metadata and version id share one
+        // store snapshot, so a page edited concurrently cannot pair older
+        // metadata with a newer id — the removed two-read race; there is no
+        // second read to reintroduce it.
+        reads.getPage = { session, request in
+            let (reply, headVersionID) = try await getPageRead(
+                daemon, session: session, request: request)
+            return WikiApiServiceProvider.PageRead(
+                reply: reply, headVersionID: headVersionID)
         }
     }
 }
@@ -983,33 +1026,7 @@ func makeGRPCStoreHandlers(daemon: WikiDaemon) -> AppDaemonServiceProvider.Handl
                     return AppDaemonGetStoreChangeTokenReply()
                 },
                 getPage: { session, request in
-                    let (wikiID, payload) = try GRPCStoreMapping.getPageRequest(request)
-                    let result: Data
-                    do {
-                        result = try await grpcStoreResult(
-                            daemon, session: session, wikiID: wikiID,
-                            operation: DaemonStoreOperation.getPage.rawValue, payload: payload)
-                    } catch let failure as AppDaemonFailure where failure.code == .pageNotFound {
-                        return AppDaemonGetPageReply()
-                    }
-                    let staging = daemon.storeCommandExecutor().payloadStaging
-                    return try GRPCStoreMapping.getPageReply(result) { handle in
-                        do {
-                            _ = try staging.resolve(id: handle.id, connectionID: session.connectionID)
-                            let first = try staging.read(DaemonPayloadReadRequest(handleID: handle.id, chunkIndex: 0))
-                            var bytes = first.bytes
-                            for chunkIndex in 1..<first.chunkCount {
-                                let chunk = try staging.read(
-                                    DaemonPayloadReadRequest(handleID: handle.id, chunkIndex: chunkIndex))
-                                bytes.append(chunk.bytes)
-                            }
-                            return bytes
-                        } catch let error as DaemonStoreError {
-                            throw AppDaemonFailure(
-                                code: .storeUnexpected,
-                                message: "Could not read staged page body: \(error.localizedDescription)")
-                        }
-                    }
+                    try await getPageRead(daemon, session: session, request: request).reply
                 },
                 listPages: { session, request in
                     let (wikiID, payload) = try GRPCStoreMapping.listPagesRequest(request)

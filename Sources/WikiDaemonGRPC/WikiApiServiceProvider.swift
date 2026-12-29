@@ -138,6 +138,23 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         }
     }
 
+    /// One GetPage read: the app–daemon reply (metadata + staged body) AND
+    /// the head version id that SAME store read resolved. The pair is what
+    /// `GetPage` publishes — the version id on the page and on its content
+    /// reference — so both pins name the version the metadata read saw. A
+    /// separate head read after the metadata would let a concurrent edit
+    /// pair older metadata with a newer version id; the seam shape makes
+    /// that second read unrepresentable.
+    public struct PageRead: Sendable {
+        public let reply: AppDaemonGetPageReply
+        public let headVersionID: String?
+
+        public init(reply: AppDaemonGetPageReply, headVersionID: String?) {
+            self.reply = reply
+            self.headVersionID = headVersionID
+        }
+    }
+
     /// The process-specific reads, in the same reply shapes the app–daemon
     /// read handlers return. Every closure receives the authenticated
     /// session context first — the seam style of `AppDaemonServiceProvider`
@@ -149,9 +166,12 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         /// The wiki registry, MRU-ordered — the app–daemon ListWikis reply.
         public var listWikis: @Sendable (DaemonSessionStore.SessionContext) async throws
             -> AppDaemonListWikisReply
-        /// One page with its full body. An absent `page` marks not-found.
+        /// One page read: the app–daemon reply with the head version id the
+        /// SAME store read resolved (``PageRead``). An absent `page` marks
+        /// not-found; a nil `headVersionID` leaves the version pins unset —
+        /// the documented "cannot resolve it" signal.
         public var getPage: @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetPageRequest) async throws
-            -> AppDaemonGetPageReply
+            -> PageRead
         /// One page listing: summary rows plus the continuation token.
         public var listPages: @Sendable (DaemonSessionStore.SessionContext, AppDaemonListPagesRequest) async throws
             -> AppDaemonListPagesReply
@@ -163,13 +183,6 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         /// request's wiki id.
         public var readContent: @Sendable (DaemonSessionStore.SessionContext, String, ContentTarget) async throws
             -> ContentBytes?
-        /// The head version id of one page (wiki id, page id), or nil when
-        /// the mount cannot resolve version ids. `GetPage` publishes the
-        /// resolved id on the page AND its content reference, so a client's
-        /// body read through ReadContent is pinned to the version the
-        /// metadata describes instead of racing the head.
-        public var pageHeadVersionID: @Sendable (DaemonSessionStore.SessionContext, String, String) async throws
-            -> String?
 
         public init(
             listWikis: @escaping @Sendable (DaemonSessionStore.SessionContext) async throws
@@ -178,7 +191,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                                          message: "listWikis is not wired", retryable: true)
                 },
             getPage: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetPageRequest) async throws
-                -> AppDaemonGetPageReply = { _, _ in
+                -> PageRead = { _, _ in
                     throw WikiApiFailure(code: .unavailable, reason: .unavailable,
                                          message: "getPage is not wired", retryable: true)
                 },
@@ -196,18 +209,13 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                 -> ContentBytes? = { _, _, _ in
                     throw WikiApiFailure(code: .unavailable, reason: .unavailable,
                                          message: "readContent is not wired", retryable: true)
-                },
-            // Absent on existing mounts: version ids stay unset on the
-            // wire, the documented "this build cannot resolve it" signal.
-            pageHeadVersionID: @escaping @Sendable (DaemonSessionStore.SessionContext, String, String) async throws
-                -> String? = { _, _, _ in nil }
+                }
         ) {
             self.listWikis = listWikis
             self.getPage = getPage
             self.listPages = listPages
             self.getSource = getSource
             self.readContent = readContent
-            self.pageHeadVersionID = pageHeadVersionID
         }
     }
 
@@ -412,7 +420,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                 $0.wikiID = .with { $0.value = message.wikiID.value }
                 $0.pageID = .with { $0.value = message.pageID.value }
             }
-            let reply = try await reads.getPage(session, appRequest)
+            let read = try await reads.getPage(session, appRequest)
+            let reply = read.reply
             guard reply.hasPage else {
                 throw WikiApiFailure.notFound(
                     reason: .pageNotFound,
@@ -429,13 +438,13 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                     message: "No page \(message.pageID.value) in wiki \(message.wikiID.value)")
             }
             let page = reply.page
-            // The head version id pins the body read: the page and its
-            // content reference name the same version, so a ReadContent of
-            // the reference cannot skew to a later version. A mount that
-            // cannot resolve ids (nil) leaves both unset — the documented
-            // absence signal, never a synthesized id.
-            let versionID = try await reads.pageHeadVersionID(
-                session, message.wikiID.value, page.pageID.value)
+            // The head version id came from the SAME store read the metadata
+            // came from (one snapshot, carried on the PageRead): the page and
+            // its content reference name the version that read saw, and a
+            // ReadContent of the reference cannot skew to a later version. A
+            // read that cannot resolve ids (nil) leaves both unset — the
+            // documented absence signal, never a synthesized id.
+            let versionID = read.headVersionID
             let mapped = WikiAPIGetPageReply.with {
                 $0.page = .with {
                     $0.pageID = .with { $0.value = page.pageID.value }

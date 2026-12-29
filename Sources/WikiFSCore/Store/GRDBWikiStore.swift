@@ -4888,6 +4888,47 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         }
     }
 
+    /// One snapshot: the page row AND its active page-content version id —
+    /// the same resolution rule `pageHeadVersionID` applies (the explicit
+    /// `page-content` ref, else the latest version). Both facts come from
+    /// ONE `dbWriter.read`, and the ASYNC read overload wraps the block in
+    /// a deferred read transaction: the pair shares one WAL read snapshot,
+    /// so a page edited concurrently cannot pair older metadata with a
+    /// newer version id — which is what `GetPage` publishes on the page and
+    /// its content reference. (The synchronous `read` overload does NOT
+    /// begin a transaction — its two SELECTs could straddle a commit.)
+    /// Overrides the protocol's compose-two-reads default.
+    public func pageWithHeadVersion(id: PageID) async throws -> PageHeadSnapshot {
+        try await dbWriter.read { db in
+            guard let row = try Row.fetchOne(
+                db,
+                sql: """
+                SELECT id, title, slug, body_markdown, created_at, updated_at, version, created_by, last_edited_by
+                FROM pages WHERE id = ?;
+                """,
+                arguments: [id.rawValue]
+            ) else {
+                throw WikiStoreError.notFound(id)
+            }
+            let createdBy: String? = row["created_by"]
+            let lastEditedBy: String? = row["last_edited_by"]
+            let page = WikiPage(
+                id: PageID(rawValue: row["id"]),
+                title: row["title"],
+                slug: row["slug"],
+                bodyMarkdown: row["body_markdown"],
+                createdAt: Date(timeIntervalSince1970: row["created_at"]),
+                updatedAt: Date(timeIntervalSince1970: row["updated_at"]),
+                version: row["version"],
+                createdBy: createdBy,
+                lastEditedBy: lastEditedBy
+            )
+            return PageHeadSnapshot(
+                page: page,
+                headVersionID: try Self.pageHeadVersionIDLocked(pageID: id, on: db))
+        }
+    }
+
     public func createPage(
         title: String, body: String, createdBy: String? = nil,
         provenance: [PageVersionSourceInput] = []

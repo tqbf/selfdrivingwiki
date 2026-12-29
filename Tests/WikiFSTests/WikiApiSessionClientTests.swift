@@ -75,21 +75,24 @@ struct WikiApiSessionClientTests {
                 recorder.recordPage(request)
                 guard request.wikiID.value == fixtureWikiID,
                       request.pageID.value == fixturePageID else {
-                    return AppDaemonGetPageReply()
+                    return WikiApiServiceProvider.PageRead(
+                        reply: AppDaemonGetPageReply(), headVersionID: nil)
                 }
-                return .with {
-                    $0.page = .with {
-                        $0.pageID = AppDaemonPageId.with { $0.value = fixturePageID }
-                        $0.title = "Fixture Page"
-                        $0.slug = "fixture-page"
-                        $0.body = fixturePageBody
-                        $0.version = 3
-                        $0.createdBy = "fixture-agent"
-                        $0.lastEditedBy = "fixture-editor"
-                        $0.createdAt = .init(date: fixtureDate)
-                        $0.updatedAt = .init(date: fixtureDate)
-                    }
-                }
+                return WikiApiServiceProvider.PageRead(
+                    reply: .with {
+                        $0.page = .with {
+                            $0.pageID = AppDaemonPageId.with { $0.value = fixturePageID }
+                            $0.title = "Fixture Page"
+                            $0.slug = "fixture-page"
+                            $0.body = fixturePageBody
+                            $0.version = 3
+                            $0.createdBy = "fixture-agent"
+                            $0.lastEditedBy = "fixture-editor"
+                            $0.createdAt = .init(date: fixtureDate)
+                            $0.updatedAt = .init(date: fixtureDate)
+                        }
+                    },
+                    headVersionID: fixtureHeadVersionID)
             },
             listPages: { _, request in
                 recorder.recordPageListing(request)
@@ -125,10 +128,6 @@ struct WikiApiSessionClientTests {
                 default:
                     return nil
                 }
-            },
-            pageHeadVersionID: { _, wikiID, pageID in
-                guard wikiID == fixtureWikiID, pageID == fixturePageID else { return nil }
-                return fixtureHeadVersionID
             })
     }
 
