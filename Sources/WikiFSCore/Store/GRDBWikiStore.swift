@@ -4860,31 +4860,40 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
         }
     }
 
+    /// The page-row SELECT and mapping `getPage` and the combined
+    /// `pageWithHeadVersion` share — one copy, so a projection change (a new
+    /// column, an altered mapping) updates every consumer of the pages row
+    /// together instead of silently diverging one read from the rest.
+    /// Throws `notFound` when the row is missing.
+    private static func pageRow(id: PageID, on db: Database) throws -> WikiPage {
+        guard let row = try Row.fetchOne(
+            db,
+            sql: """
+            SELECT id, title, slug, body_markdown, created_at, updated_at, version, created_by, last_edited_by
+            FROM pages WHERE id = ?;
+            """,
+            arguments: [id.rawValue]
+        ) else {
+            throw WikiStoreError.notFound(id)
+        }
+        let createdBy: String? = row["created_by"]
+        let lastEditedBy: String? = row["last_edited_by"]
+        return WikiPage(
+            id: PageID(rawValue: row["id"]),
+            title: row["title"],
+            slug: row["slug"],
+            bodyMarkdown: row["body_markdown"],
+            createdAt: Date(timeIntervalSince1970: row["created_at"]),
+            updatedAt: Date(timeIntervalSince1970: row["updated_at"]),
+            version: row["version"],
+            createdBy: createdBy,
+            lastEditedBy: lastEditedBy
+        )
+    }
+
     public func getPage(id: PageID) throws -> WikiPage {
         try dbWriter.read { db in
-            guard let row = try Row.fetchOne(
-                db,
-                sql: """
-                SELECT id, title, slug, body_markdown, created_at, updated_at, version, created_by, last_edited_by
-                FROM pages WHERE id = ?;
-                """,
-                arguments: [id.rawValue]
-            ) else {
-                throw WikiStoreError.notFound(id)
-            }
-            let createdBy: String? = row["created_by"]
-            let lastEditedBy: String? = row["last_edited_by"]
-            return WikiPage(
-                id: PageID(rawValue: row["id"]),
-                title: row["title"],
-                slug: row["slug"],
-                bodyMarkdown: row["body_markdown"],
-                createdAt: Date(timeIntervalSince1970: row["created_at"]),
-                updatedAt: Date(timeIntervalSince1970: row["updated_at"]),
-                version: row["version"],
-                createdBy: createdBy,
-                lastEditedBy: lastEditedBy
-            )
+            try Self.pageRow(id: id, on: db)
         }
     }
 
@@ -4902,29 +4911,7 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
     /// compose-two-reads default.
     public func pageWithHeadVersion(id: PageID) async throws -> PageHeadSnapshot {
         try await dbWriter.read { db in
-            guard let row = try Row.fetchOne(
-                db,
-                sql: """
-                SELECT id, title, slug, body_markdown, created_at, updated_at, version, created_by, last_edited_by
-                FROM pages WHERE id = ?;
-                """,
-                arguments: [id.rawValue]
-            ) else {
-                throw WikiStoreError.notFound(id)
-            }
-            let createdBy: String? = row["created_by"]
-            let lastEditedBy: String? = row["last_edited_by"]
-            let page = WikiPage(
-                id: PageID(rawValue: row["id"]),
-                title: row["title"],
-                slug: row["slug"],
-                bodyMarkdown: row["body_markdown"],
-                createdAt: Date(timeIntervalSince1970: row["created_at"]),
-                updatedAt: Date(timeIntervalSince1970: row["updated_at"]),
-                version: row["version"],
-                createdBy: createdBy,
-                lastEditedBy: lastEditedBy
-            )
+            let page = try Self.pageRow(id: id, on: db)
             return PageHeadSnapshot(
                 page: page,
                 headVersionID: try Self.quietPageHeadVersionID(pageID: id, on: db))
