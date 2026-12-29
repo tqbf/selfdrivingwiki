@@ -494,17 +494,19 @@ struct WikiApiConformanceRestartTests {
     /// — nothing has been written to the wiki.
     ///
     /// A mid-WRITE interruption (inside the page writes themselves) is not
-    /// observable in-process: the five pages publish inside ONE store
-    /// transaction — `GRDBWikiStore.mergeWorkspace` runs in a single
-    /// `mutateBatch` — so a crash inside it commits none of them (SQLite
-    /// rolls the whole transaction back). The store has no fault-injection
-    /// seam on the publish path, and none was added. The transaction's
-    /// all-or-none behavior is pinned at store level by
+    /// observable in-process, because the transaction boundary IS the
+    /// argument: `GRDBWikiStore.mergeWorkspace` publishes the five pages and
+    /// the index inside one `mutateBatch` — one savepoint — so a crash inside
+    /// it cannot expose a partial set. The store has no fault-injection seam
+    /// on the publish path, and none was added. Two store-level tests
+    /// corroborate, without covering the mid-write window itself:
     /// `WorkspaceMergeCompletenessTests.conflictParkReturnsEmptyAndNoLogEntry`
-    /// (a merge that cannot complete publishes nothing and appends no
-    /// change-log entry) and by
-    /// `DaemonIngestionPublicationTests.publishOnlyValidatedWork` (a failed
-    /// or cancelled publication leaves the main wiki untouched).
+    /// shows a merge that parks on a conflict publishes nothing and appends
+    /// no completion log entry, and
+    /// `DaemonIngestionPublicationTests.publishOnlyValidatedWork` shows a
+    /// publication whose validation fails, is cancelled, or conflicts leaves
+    /// the pages unpublished and the index unchanged — neither injects a
+    /// failure inside the transaction.
     @Test("U8 restart during publication of five pages: ListJobChanges shows all five or none, never partial")
     func restartDuringPublicationShowsAllFiveOrNone() async throws {
         // Sub-arm (a): the publication's ledger record landed before the
