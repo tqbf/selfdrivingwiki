@@ -141,6 +141,45 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
             case .abandoned where prior.attempt < attemptID.attempt:
                 break
             case .conflicted:
+                // A re-dispatch meets a conflicted workspace in two states.
+                // The committed-resolution republish window (restart row 3's
+                // enqueued republish): the resolve flow recorded its receipts
+                // and requeued the job, and the crash ate the RPC before the
+                // republish entered. The contract republishes WITHOUT a new
+                // agent run (§ Conflict resolution: "The server republishes
+                // without a new agent run") — driving the same re-merge the
+                // resolve flow drives, from the workspace whose proposal
+                // carries the resolutions. Re-running the agent here would
+                // begin a REPLACED empty workspace and discard the committed
+                // resolutions.
+                if Self.committedResolutionRepublishReady(
+                    store: store, queueStore: queueStore,
+                    workspaceID: prior.id, queueItemID: queueItemID) {
+                    let outcome: WorkspaceMergeOutcome
+                    do {
+                        outcome = try store.workspaceRetryMergeRecordingVersions(
+                            workspaceID: prior.id)
+                    } catch {
+                        // A re-merge that parks new conflicts records them
+                        // and moves the job to AWAITING_INPUT before the
+                        // failure lands — the same hook the first
+                        // publication uses.
+                        if try store.workspaceSummary(id: prior.id)?.status == .conflicted {
+                            Self.recordIngestionConflicts(
+                                store: store, queueStore: queueStore,
+                                workspaceID: prior.id, queueItemID: queueItemID)
+                        }
+                        throw error
+                    }
+                    mergeCommitted = true
+                    Self.recordIngestionPublication(
+                        store: store, queueStore: queueStore,
+                        queueItemID: queueItemID, outcome: outcome)
+                    try finishIngestion(
+                        store: store, staged: prior.sources, sourceIDs: sourceIDs,
+                        usage: nil, onReport: onReport)
+                    return
+                }
                 throw WikiStoreError.unexpected("Resolve the conflicts in ingestion workspace \(prior.id.rawValue) before retrying.")
             case .abandoned, .merging:
                 // Restart rows 2/6: this stage started without a proven
@@ -532,6 +571,35 @@ final class DaemonQueueIngestionProvider: QueueIngestionProvider {
         } catch {
             DebugLog.ingest(
                 "Could not record the stopped-before-publication fact for \(queueItemID.rawValue): \(error)")
+        }
+    }
+
+    /// The committed-resolution republish window, as the provider sees it on
+    /// a re-dispatch: every conflict review on the workspace is resolved
+    /// (the proposal is final) and the ledger agrees (no unresolved
+    /// conflict, at least one resolution receipt). Recovery requeued such a
+    /// job as a fresh attempt; the provider answers that attempt with the
+    /// merge-only republish — no agent run.
+    static func committedResolutionRepublishReady(
+        store: GRDBWikiStore, queueStore: QueueStore,
+        workspaceID: WorkspaceID, queueItemID: QueueItem.ID
+    ) -> Bool {
+        do {
+            guard try store.workspaceConflictReviews(workspaceID: workspaceID).isEmpty else {
+                return false
+            }
+            guard let job = try queueStore.job(forQueueItemID: queueItemID) else {
+                return false
+            }
+            guard try queueStore.jobConflicts(jobID: job.id, status: .unresolved).isEmpty else {
+                return false
+            }
+            let receipts = try queueStore.resolutionReceipts(jobID: job.id)
+            return !receipts.isEmpty
+        } catch {
+            DebugLog.ingest(
+                "Could not read the committed-resolution republish window for \(queueItemID.rawValue): \(error)")
+            return false
         }
     }
 
