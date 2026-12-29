@@ -1319,6 +1319,10 @@ struct DaemonStoreCommandExecutorTests {
             DaemonGetPageReply.self, from: #require(reply.result))
         #expect(page.page.title == "Download Page")
         #expect(page.bodyByteCount == Data(body.utf8).count)
+        // The reply publishes the head version id the ONE store read
+        // resolved — field parity with what the store itself resolves.
+        let head = try await store.pageHeadVersionID(pageID: PageID(rawValue: pageID))
+        #expect(page.headVersionID == head?.rawValue)
 
         // payloadRead reassembles the exact bytes.
         let staging = daemon.storeCommandExecutor().payloadStaging
@@ -1332,6 +1336,45 @@ struct DaemonStoreCommandExecutorTests {
             }
         }
         #expect(reassembled == Data(body.utf8))
+    }
+
+    // MARK: - One-read source contract (.getPage arm)
+
+    /// The `.getPage` arm is where the daemon's GetPage race lived: page
+    /// metadata in one store read, head version id in a second. The arm
+    /// must take BOTH facts from the ONE combined read
+    /// (`pageWithHeadVersion`) and carry the resolved id on the reply. A
+    /// revert to two reads compiles cleanly and populates the same reply
+    /// fields, so the executor-level pin is a source contract (the
+    /// StoreEmissionExhaustivenessTests pattern): the slice between
+    /// `case .getPage:` and `case .getWikiIndex:` must route through the
+    /// combined read, name neither single-fact read, and publish the
+    /// snapshot's id.
+    @Test func getPageArmTakesBothFactsFromTheOneCombinedRead() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let source = try String(
+            contentsOf: root.appendingPathComponent(
+                "Sources/wikid/DaemonStoreCommandExecutor.swift"),
+            encoding: .utf8)
+
+        let armStart = try #require(
+            source.range(of: "        case .getPage:")?.lowerBound,
+            "missing the .getPage arm")
+        let armEnd = try #require(
+            source[armStart...].range(of: "        case .getWikiIndex:")?.lowerBound,
+            "missing the arm boundary after .getPage")
+        let arm = source[armStart..<armEnd]
+
+        // ONE store read for both facts.
+        #expect(arm.contains("store.pageWithHeadVersion(id:"))
+        // Neither single-fact read may appear in the arm — its return is
+        // exactly the regression this contract exists to catch.
+        #expect(!arm.contains("store.getPage("))
+        #expect(!arm.contains("store.pageHeadVersionID("))
+        // The snapshot's resolved id rides the reply.
+        #expect(arm.contains("snapshot.headVersionID"))
     }
 
     @Test func versionContentReadRoundTripsThroughAHandle() async throws {
