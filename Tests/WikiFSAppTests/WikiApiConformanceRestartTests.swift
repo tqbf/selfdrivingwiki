@@ -1119,11 +1119,13 @@ extension WikiApiConformanceRestartTests {
         }
 
         func cancelDuringPublication() async throws {
-            let (client, wikiID, jobID, bearer) = lock.withLock {
-                (client, wikiID, jobID, bearer)
+            // The explicit type is load-bearing for the CI toolchain (Swift
+            // 6.3.3 fails to type-check the inferred tuple destructuring).
+            let armed: (client: RestartClient?, wikiID: String, jobID: String, bearer: String) = lock.withLock {
+                (self.client, self.wikiID, self.jobID, self.bearer)
             }
-            guard let client else { return }
-            _ = try await client.cancelJob(wikiID: wikiID, jobID: jobID, bearer: bearer)
+            guard let client = armed.client else { return }
+            _ = try await client.cancelJob(wikiID: armed.wikiID, jobID: armed.jobID, bearer: armed.bearer)
         }
     }
 
