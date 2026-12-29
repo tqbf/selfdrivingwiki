@@ -141,6 +141,48 @@ struct WorkspaceMergeCompletenessTests {
         #expect(recordedIndexVersion == indexAfter.version)
     }
 
+    /// A KeepCurrent withdrawal (contract § Publication: "A target resolved
+    /// with `KeepCurrent` commits no version and is absent"): the withdrawn
+    /// page's proposal is dropped, so the republish never touches it — its
+    /// head version is unchanged and it is absent from the commit record.
+    @Test func withdrawnConflictTargetIsAbsentFromTheMerge() throws {
+        let store = try tempStore()
+        let page = try store.createPage(title: "Keep Page")
+        _ = try store.appendPageVersion(
+            pageID: page.id, title: "Keep Page", body: "a\nb\nc",
+            expectedHeadVersionID: nil)
+
+        let wsID = try store.createWorkspace(name: nil, activityID: nil)
+        _ = try store.workspaceWritePage(
+            workspaceID: wsID, pageID: page.id, title: "Keep Page", body: "a\nX-ws\nc")
+        // A same-line main edit makes the merge park the page (diff3
+        // conflict).
+        _ = try store.appendPageVersion(
+            pageID: page.id, title: "Keep Page", body: "a\nX-main\nc",
+            expectedHeadVersionID: nil)
+        // The head the withdrawn target must keep: neither the parked merge
+        // nor the republish may touch it.
+        let headBefore = try store.pageHeadVersionID(pageID: page.id)
+        let parked = try store.workspaceMergeRecordingVersions(workspaceID: wsID)
+        #expect(parked.pageCommits.isEmpty)
+        #expect(try store.workspaceSummary(id: wsID)?.status == .conflicted)
+
+        // The KeepCurrent decision withdraws the proposal (the same review
+        // token the resolve write revalidates), then the republish commits
+        // nothing for that target.
+        let review = try #require(
+            try store.workspaceConflictReviews(workspaceID: wsID)
+                .first { $0.pageID == page.id })
+        try store.workspaceWithdrawConflict(
+            workspaceID: wsID, pageID: page.id, revision: review.revision)
+        let republish = try store.workspaceRetryMergeRecordingVersions(workspaceID: wsID)
+        #expect(republish.pageCommits.isEmpty)
+        #expect(republish.indexVersion == nil)
+        #expect(try store.workspaceSummary(id: wsID)?.status == .merged)
+        #expect(try store.pageHeadVersionID(pageID: page.id) == headBefore)
+        #expect(try store.getPage(id: page.id).bodyMarkdown == "a\nX-main\nc")
+    }
+
     @Test func mergeAppendsIngestCompletionLogEntry() throws {
         let store = try tempStore()
         let page = try store.createPage(title: "Log Page")

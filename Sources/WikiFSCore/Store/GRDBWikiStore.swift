@@ -10111,6 +10111,51 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         _ = try mergeWorkspace(workspaceID: workspaceID, from: .conflicted)
     }
 
+    /// Withdraw one conflict target from a workspace — the contract's
+    /// KeepCurrent resolution (§ Publication: "A target resolved with
+    /// `KeepCurrent` commits no version and is absent"). The PROPOSAL is
+    /// dropped: the staged page ref (and for the index, the staged body) is
+    /// removed, so the merge never touches that target — it commits no
+    /// version and is absent from the merged set. Same revalidation as the
+    /// resolve write: the review token must still match, so an edit on main
+    /// between review and withdraw fails instead of withdrawing.
+    ///
+    /// No event: withdrawals only update the workspace; main changes (never,
+    /// for a withdrawn target) at merge — the same convention as the resolve
+    /// write.
+    public func workspaceWithdrawConflict(
+        workspaceID: WorkspaceID, pageID: PageID?, revision: String
+    ) throws {
+        try mutate(event: { _ in nil }) { db in
+            guard let review = try self.workspaceConflictReview(
+                on: db, workspaceID: workspaceID, pageID: pageID) else {
+                throw WikiStoreError.unexpected("Workspace conflict no longer exists")
+            }
+            guard review.revision == revision else {
+                throw WikiStoreError.unexpected(
+                    "Workspace conflict changed; review it again before withdrawing")
+            }
+            if let pageID {
+                try db.execute(
+                    sql: "DELETE FROM workspace_conflicts WHERE workspace_id = ? AND page_id = ?;",
+                    arguments: [workspaceID.rawValue, pageID.rawValue])
+                try db.execute(
+                    sql: "DELETE FROM workspace_refs WHERE workspace_id = ? AND owner_id = ?;",
+                    arguments: [workspaceID.rawValue, pageID.rawValue])
+            } else {
+                try db.execute(
+                    sql: """
+                    UPDATE workspaces SET index_body = NULL, index_base_version = NULL, updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    arguments: [Date().timeIntervalSince1970, workspaceID.rawValue])
+                try db.execute(
+                    sql: "DELETE FROM workspace_index_conflicts WHERE workspace_id = ?;",
+                    arguments: [workspaceID.rawValue])
+            }
+        }
+    }
+
     /// Re-merge a conflicted workspace after its resolutions (the
     /// `wiki.api.v1` ResolveJobConflict republish — no new agent run) and
     /// return the ids of the pages the merge committed. The SAME merge path

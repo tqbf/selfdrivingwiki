@@ -80,6 +80,29 @@ struct WikiApiJobSocketTests {
         }
     }
 
+    /// The conflict-seam invocations the fixture engine saw, so a test can
+    /// prove WHICH seam a resolution arm drove: KeepCurrent withdraws, the
+    /// other arms resolve with a body.
+    final class ConflictSeamLog: @unchecked Sendable {
+        struct Invocation: Equatable {
+            var withdrew: Bool
+            var workspaceID: String
+            var pageID: String?
+            var body: String?
+        }
+
+        private let lock = NSLock()
+        private var invocations: [Invocation] = []
+
+        func record(_ invocation: Invocation) {
+            lock.withLock { invocations.append(invocation) }
+        }
+
+        var all: [Invocation] {
+            lock.withLock { invocations }
+        }
+    }
+
     // MARK: - Harness
 
     private struct Harness {
@@ -90,6 +113,7 @@ struct WikiApiJobSocketTests {
         let jobEventHub: WikiApiJobEventHub
         let sources: SourceBox
         let caller: CallerBox
+        let conflictSeams: ConflictSeamLog
 
         static func make() async throws -> Harness {
             let suffix = String(format: "%08llx", UInt64.random(in: 0 ..< UInt64.max))
@@ -101,6 +125,7 @@ struct WikiApiJobSocketTests {
                 databaseURL: base.appendingPathComponent("queue.sqlite", isDirectory: false))
             let sources = SourceBox()
             let uploadSessions = WikiApiUploadSessions()
+            let conflictSeams = ConflictSeamLog()
 
             let engine = WikiApiJobEngine(
                 enqueue: { _, request, dedupeKey in
@@ -124,9 +149,19 @@ struct WikiApiJobSocketTests {
                     sources.setBytes(command.bytes, for: id)
                     return id
                 },
-                resolveWorkspaceConflict: { _, _, _, _, _ in
+                resolveWorkspaceConflict: { _, _, workspaceID, pageID, body in
                     // The fixture's resolve: the decision commits in the
                     // ledger; no real workspace stands behind this harness.
+                    conflictSeams.record(.init(
+                        withdrew: false, workspaceID: workspaceID.rawValue,
+                        pageID: pageID?.rawValue, body: body))
+                },
+                withdrawConflict: { _, _, workspaceID, pageID in
+                    // The fixture's KeepCurrent arm: the proposal is
+                    // withdrawn — no body is staged for it.
+                    conflictSeams.record(.init(
+                        withdrew: true, workspaceID: workspaceID.rawValue,
+                        pageID: pageID?.rawValue, body: nil))
                 },
                 retryMerge: { _, _, _ in
                     // The fixture's republish: no pages merge; the job still
@@ -171,7 +206,7 @@ struct WikiApiJobSocketTests {
             return Harness(
                 container: base, listener: listener, store: store,
                 queueStore: queueStore, jobEventHub: jobEventHub,
-                sources: sources, caller: callerBox)
+                sources: sources, caller: callerBox, conflictSeams: conflictSeams)
         }
 
         /// Bounded wait until `count` watch streams have registered on the
@@ -1603,6 +1638,15 @@ struct WikiApiJobSocketTests {
             jobID: jobID, pageID: pageID.rawValue, revision: revision,
             keepCurrent: true, bearer: bearer)
         #expect(replay.job.state == .succeeded)
+
+        // The KeepCurrent arm drove the WITHDRAW seam — the proposal is
+        // dropped, so the republish never touches that target and commits
+        // no version for it — and nothing drove the body-writing resolve.
+        let seams = harness.conflictSeams.all
+        #expect(seams.count == 1)
+        #expect(seams[0].withdrew)
+        #expect(seams[0].pageID == pageID.rawValue)
+        #expect(seams[0].body == nil)
 
         // The same revision with a DIFFERENT choice is REASON_INVALID_REQUEST.
         do {
