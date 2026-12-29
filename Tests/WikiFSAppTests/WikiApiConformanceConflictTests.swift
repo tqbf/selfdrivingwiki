@@ -629,7 +629,40 @@ struct WikiApiConformanceConflictTests {
         // The job succeeded and the publication lists ONLY the page target
         // (the KeepCurrent index commits no version and is absent).
         let job = try #require(try fixture.queue.job(for: staged.jobID))
+        // Clause "The job succeeds".
         #expect(job.state == .succeeded)
+
+        // Clause "`ListJobChanges` lists each published target with the
+        // resolved text and omits `KeepCurrent` targets" — through the REAL
+        // ListJobChanges seam the provider serves, not a ledger decode: the
+        // reply's page change names the committed version, and the text of
+        // THAT version — the one the publication record carries — is the
+        // resolved text (the proto's JobChange carries page_version, "read
+        // it through ReadContent or GetPage(version:)").
+        let changesReply = try WikiApiJobOperations.listChanges(
+            .init(
+                caller: .init(login: fixture.caller, connectionID: "fixture-connection"),
+                wikiID: fixture.wikiID.rawValue, jobID: staged.jobID.rawValue,
+                pageSize: 50, cursor: nil),
+            queueStore: fixture.queue)
+        let changes = changesReply.changes
+        #expect(changes.count == 1)
+        let change = try #require(changes.first)
+        // Clause "omits `KeepCurrent` targets": the reply has no index
+        // target and no other page — the withdrawn index and the withdrawn
+        // proposal are absent from the served list.
+        #expect(change.pageID == page.rawValue)
+        #expect(change.indexVersion == nil)
+        #expect(change.pageVersionID != nil)
+        // Clause "with the resolved text": the version the change carries
+        // resolves to the resolved body.
+        let servedVersion = try #require(change.pageVersionID)
+        #expect(try fixture.versionBody(PageID(rawValue: servedVersion))
+            == "resolved page body\n")
+
+        // The resolved TEXT is what committed (the store and the ledger's
+        // own commit record agree with the served list).
+        #expect(try fixture.pageBody(page) == "resolved page body\n")
         let targets = try publicationTargets(staged)
         #expect(targets.count == 1)
         guard case .page(let publishedPage, let versionID) = try #require(targets.first) else {
@@ -637,8 +670,6 @@ struct WikiApiConformanceConflictTests {
             return
         }
         #expect(publishedPage == page)
-        // The resolved TEXT is what committed.
-        #expect(try fixture.pageBody(page) == "resolved page body\n")
         let version = try #require(versionID)
         #expect(try fixture.versionBody(version) == "resolved page body\n")
 
