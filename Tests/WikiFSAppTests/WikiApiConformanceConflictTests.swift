@@ -437,6 +437,25 @@ struct WikiApiConformanceConflictTests {
         return (begin.uploadID, digest)
     }
 
+    /// Read one sealed upload and return the typed failure it threw. A
+    /// consumed upload answers `REASON_UPLOAD_NOT_FOUND`; a still-sealed one
+    /// reads back its bytes.
+    private func readSealedUploadExpectingFailure(
+        _ staged: StagedJob, uploadID: String
+    ) throws -> WikiApiFailure? {
+        do {
+            _ = try staged.fixture.uploads.sealedBytes(
+                caller: staged.fixture.caller, wikiID: staged.fixture.wikiID.rawValue,
+                uploadID: uploadID)
+            return nil
+        } catch let failure as WikiApiFailure {
+            return failure
+        } catch {
+            Issue.record("unexpected non-typed failure: \(error)")
+            return nil
+        }
+    }
+
     /// The ledger's publication change row (the ListJobChanges source).
     private func publicationTargets(_ staged: StagedJob) throws -> [JobPublicationTarget] {
         let changes = try staged.fixture.queue.jobChanges(jobID: staged.jobID)
@@ -764,9 +783,17 @@ struct WikiApiConformanceConflictTests {
         #expect(committed.state == "SUCCEEDED")
         #expect(try fixture.pageBody(page) == "merged via upload\n")
 
+        // The committing resolution CONSUMED the upload (one sealed upload
+        // backs exactly one resolution): every later read of it answers
+        // REASON_UPLOAD_NOT_FOUND.
+        let consumed = try readSealedUploadExpectingFailure(staged, uploadID: upload.uploadID)
+        #expect(consumed?.reason == .uploadNotFound)
+
         // The identical replay (same upload id and digest under the same
-        // target and revision) returns the current Job — after the job left
-        // AWAITING_INPUT — and creates no second receipt.
+        // target and revision) returns the current Job — AFTER the upload
+        // was consumed and after the job left AWAITING_INPUT — and creates
+        // no second receipt: the replay digest is computed from the
+        // command's own arm, never from staged bytes.
         let replayed = try await resolve(
             staged, target: .page(page.rawValue), revisionHex: token,
             resolution: .mergedBodyUpload(uploadID: upload.uploadID, sha256: upload.sha256))
@@ -774,7 +801,8 @@ struct WikiApiConformanceConflictTests {
         #expect(try fixture.queue.resolutionReceipts(jobID: staged.jobID).count == 1)
 
         // A different body under the same target and revision is
-        // REASON_INVALID_REQUEST and changes nothing.
+        // REASON_INVALID_REQUEST and changes nothing — and the losing
+        // replay consumes nothing: the second upload stays sealed.
         let other = try sealUpload(staged, requestID: "req-u39-other", body: "a different body\n")
         let mismatch = await resolveExpectingFailure(
             staged, target: .page(page.rawValue), revisionHex: token,
@@ -782,6 +810,9 @@ struct WikiApiConformanceConflictTests {
         #expect(mismatch?.reason == .invalidRequest)
         #expect(try fixture.pageBody(page) == "merged via upload\n")
         #expect(try fixture.queue.resolutionReceipts(jobID: staged.jobID).count == 1)
+        #expect(try fixture.uploads.sealedBytes(
+            caller: fixture.caller, wikiID: fixture.wikiID.rawValue,
+            uploadID: other.uploadID).bytes == Data("a different body\n".utf8))
     }
 
     // MARK: - U48/U49: re-conflict after a republish
@@ -997,8 +1028,35 @@ struct WikiApiConformanceConflictTests {
             jobID: staged.jobID, target: pageTwo.rawValue,
             reviewedRevision: try staged.conflict(for: pageOne).revision) == nil)
         // The upload's sealed bytes still read: the refused resolution never
-        // consumed it (consumption, when the upload arms land, happens only
-        // inside a committing resolution).
+        // consumed it.
+        #expect(try fixture.uploads.sealedBytes(
+            caller: fixture.caller, wikiID: fixture.wikiID.rawValue,
+            uploadID: upload.uploadID).bytes == Data("never committed\n".utf8))
+
+        // Drift half: an edit on main lands AFTER the review (the conflict
+        // was recorded against the pre-edit main), so the wire refuses even
+        // the target's OWN valid token — before any body read, so the
+        // upload is still not consumed, nothing commits, no receipt lands,
+        // and the job is unchanged.
+        try fixture.appendMain(
+            page: pageTwo, title: "Page 1",
+            body: "top\nuser two moved\nbottom",
+            expectedHead: try fixture.head(pageTwo))
+        let tokenTwo = try staged.conflict(for: pageTwo).revision
+        let driftFailure = try await resolveExpectingFailure(
+            staged, target: .page(pageTwo.rawValue),
+            revisionHex: tokenTwo,
+            resolution: .mergedBodyUpload(uploadID: upload.uploadID, sha256: upload.sha256))
+        #expect(driftFailure?.reason == .conflictChanged)
+        #expect(try #require(try fixture.queue.job(for: staged.jobID)).state == .awaitingInput)
+        #expect(try fixture.queue.resolutionReceipt(
+            jobID: staged.jobID, target: pageTwo.rawValue,
+            reviewedRevision: tokenTwo) == nil)
+        // Nothing committed: the moved edit is still main's text (no
+        // resolution version was minted over it), the conflict still parks,
+        // and the upload still reads — never consumed by the refused call.
+        #expect(try fixture.pageBody(pageTwo) == "top\nuser two moved\nbottom")
+        #expect(try fixture.reviews(staged.workspaceID).contains { $0.pageID == pageTwo })
         #expect(try fixture.uploads.sealedBytes(
             caller: fixture.caller, wikiID: fixture.wikiID.rawValue,
             uploadID: upload.uploadID).bytes == Data("never committed\n".utf8))
