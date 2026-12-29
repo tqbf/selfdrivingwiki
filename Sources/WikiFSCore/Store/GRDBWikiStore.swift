@@ -4925,7 +4925,7 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
             )
             return PageHeadSnapshot(
                 page: page,
-                headVersionID: try Self.pageHeadVersionIDLocked(pageID: id, on: db))
+                headVersionID: try Self.quietPageHeadVersionID(pageID: id, on: db))
         }
     }
 
@@ -8360,20 +8360,32 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
 
     public func pageHeadVersionID(pageID: PageID) throws -> PageVersionID? {
         try dbWriter.read { db in
-            // ref → version_id, or MAX(id) if no ref (default-active rule).
-            if let vid = try String.fetchOne(
-                db,
-                sql: "SELECT version_id FROM refs WHERE kind = 'page-content' AND owner_id = ?;",
-                arguments: [pageID.rawValue]
-            ) {
-                return PageVersionID(rawValue: vid)
-            }
-            return try String.fetchOne(
-                db,
-                sql: "SELECT MAX(id) FROM page_versions WHERE page_id = ?;",
-                arguments: [pageID.rawValue]
-            ).map(PageVersionID.init(rawValue:))
+            try Self.quietPageHeadVersionID(pageID: pageID, on: db)
         }
+    }
+
+    /// The head resolution `pageHeadVersionID` and `pageWithHeadVersion`
+    /// apply — explicit `page-content` ref, else MAX(id) — WITHOUT the
+    /// anomalous-fallback warning `pageHeadVersionIDLocked` carries. Quiet
+    /// on purpose: these are ordinary read paths (GetPage resolves a head
+    /// on every read), and a page whose head falls back to MAX(id) is
+    /// answered with data (the latest version), not logged as a store
+    /// anomaly on every read. The CAS and head-sources callers keep the
+    /// loud `pageHeadVersionIDLocked`.
+    private static func quietPageHeadVersionID(pageID: PageID, on db: Database) throws -> PageVersionID? {
+        // ref → version_id, or MAX(id) if no ref (default-active rule).
+        if let vid = try String.fetchOne(
+            db,
+            sql: "SELECT version_id FROM refs WHERE kind = 'page-content' AND owner_id = ?;",
+            arguments: [pageID.rawValue]
+        ) {
+            return PageVersionID(rawValue: vid)
+        }
+        return try String.fetchOne(
+            db,
+            sql: "SELECT MAX(id) FROM page_versions WHERE page_id = ?;",
+            arguments: [pageID.rawValue]
+        ).map(PageVersionID.init(rawValue:))
     }
 
     public func pageVersionSources(versionID: PageVersionID) throws -> [PageVersionSource] {
