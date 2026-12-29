@@ -489,9 +489,12 @@ public enum WikiApiJobOperations {
         switch state {
         case .queued, .running:
             // Drive the queue item's cancel seam; the mirror in the same
-            // store write records the job's transition. The contract's
-            // CANCELLING state arrives with the publication slice — the
-            // queue's cancel writes the terminal state directly today.
+            // store write records the job's transition: straight CANCELLED
+            // for a QUEUED job, CANCELLING for a RUNNING one (contract §
+            // Cancellation). A RUNNING job's settle — CANCELLED when the
+            // attempt stops without a publication, SUCCEEDED when the
+            // publication wins — lands later, at the worker's settlement
+            // close; the reply here returns the job as it is recorded.
             let jobID = JobID(rawValue: job.id)
             if let item = try queueStore.item(forJobID: jobID) {
                 try await engine.cancel(session, item.id)
@@ -510,9 +513,18 @@ public enum WikiApiJobOperations {
             let jobID = JobID(rawValue: job.id)
             _ = try queueStore.cancelJobAwaitingInput(jobID)
             return try reRead(jobID, queueStore: queueStore)
-        case .cancelling, .needsReview:
+        case .cancelling:
+            // Contract § Permitted actions: CANCELLING permits none. A
+            // second cancel is refused with the contract's typed refusal;
+            // the recorded cancellation still settles when the attempt's
+            // worker settles (the engine's CANCELLING close), so the refusal
+            // changes nothing on the ledger.
+            throw notPermitted(job, action: "cancel")
+        case .needsReview:
             // Nothing the engine can transition; the current state is the
-            // honest answer (idempotent, no error).
+            // honest answer (idempotent, no error). NEEDS_REVIEW is not
+            // reachable in this build yet (it arrives with the job
+            // operations' proof writes).
             return job
         case .succeeded, .failed, .cancelled:
             // A cancel on a finished job returns that finished job and is

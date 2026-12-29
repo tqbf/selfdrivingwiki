@@ -964,6 +964,67 @@ struct WikiApiJobSocketTests {
         #expect(again.job.state == .cancelled)
     }
 
+    @Test("CancelJob on a RUNNING job records CANCELLING, refuses a second cancel, then settles")
+    func cancelRunningRecordsCancellingRefusesSecondCancelThenSettles() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try JobClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+        let bearer = try harness.validBearer(connectionID: "job-cancel-running")
+
+        let submitted = try await client.submitInline(
+            submissionID: "01JSUBMISSION00000000000014",
+            data: Self.inlineBytes, bearer: bearer)
+        let jobID = submitted.job.jobID.value
+        let jobIDTyped = JobID(rawValue: jobID)
+
+        // The fixture engine claims the item (the job mirrors RUNNING), then
+        // the cancel arrives while the attempt's worker is in flight.
+        let item = try #require(try harness.queueStore.item(forJobID: jobIDTyped))
+        try harness.queueStore.markRunning(
+            id: item.id, providerID: ProviderID(rawValue: "fixture-engine"))
+
+        // The cancel write records CANCELLING — never CANCELLED while the
+        // worker may still commit — and CANCELLING permits no actions.
+        let cancelling = try await client.cancelJob(jobID, bearer: bearer)
+        #expect(cancelling.job.state == .cancelling)
+        #expect(cancelling.job.permittedActions.isEmpty)
+        #expect(try harness.queueStore.job(for: jobIDTyped)?.state == .cancelling)
+        #expect(try harness.queueStore.getItem(item.id)?.state == .cancelled)
+
+        // A second cancel on a CANCELLING job is the contract's typed
+        // refusal: FAILED_PRECONDITION / ACTION_NOT_PERMITTED naming the
+        // state and its (empty) permitted actions. The ledger is untouched.
+        do {
+            _ = try await client.cancelJob(jobID, bearer: bearer)
+            Issue.record("a second cancel of a CANCELLING job must fail")
+        } catch {
+            let detail = try Self.requireDetail(
+                error, code: .failedPrecondition, reason: .actionNotPermitted)
+            guard case .notPermitted(let context) = detail.context else {
+                Issue.record("the detail must carry not_permitted, got \(detail.context)")
+                return
+            }
+            #expect(context.state == .cancelling)
+            #expect(context.permitted.isEmpty)
+        }
+        #expect(try harness.queueStore.job(for: jobIDTyped)?.state == .cancelling)
+
+        // The worker settles without a publication: the attempt is provably
+        // stopped (the settlement close runs at the worker's return) and no
+        // publication row exists → the job ends CANCELLED.
+        let closed = try #require(
+            try harness.queueStore.settleCancellingJob(
+                jobID: jobIDTyped, attemptSucceeded: false))
+        #expect(closed == .cancelled)
+        let settled = try await client.getJob(jobID, bearer: bearer)
+        #expect(settled.job.state == .cancelled)
+        #expect(settled.job.hasFinishedAt)
+        // The lifecycle is visible in the change log through the same store.
+        let changes = try harness.queueStore.jobChanges(jobID: jobIDTyped)
+        #expect(changes.map(\.state) == [.queued, .running, .cancelling, .cancelled])
+    }
+
     @Test("RetryJob creates a NEW retry_of job from FAILED; other states refuse")
     func retryCreatesNewJobAndRefusesOtherStates() async throws {
         let harness = try await Harness.make()

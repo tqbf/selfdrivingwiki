@@ -118,6 +118,202 @@ struct JobLedgerTests {
         #expect(detail.changes == [.page(pageID: pageID, versionID: nil), .index(version: 4)])
     }
 
+    // MARK: - CANCELLING (contract § Cancellation + restart recovery)
+
+    @Test func cancelOfRunningJobRecordsCancellingThenSettlesCancelled() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JCANCELLINGWIKI0000000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        try store.markRunning(id: item.id, providerID: ProviderID(rawValue: "worker"))
+
+        // The cancel write settles the item AND records CANCELLING on the
+        // job in ONE transaction — never CANCELLED while the attempt's
+        // worker may still commit.
+        try store.markCancelled(id: item.id)
+        #expect(try store.getItem(item.id)?.state == .cancelled)
+        let cancelling = try #require(try store.job(for: jobID))
+        #expect(cancelling.state == .cancelling)
+
+        // The worker settles without a publication: the attempt is provably
+        // stopped and no publication row exists → CANCELLED.
+        let closed = try #require(
+            try store.settleCancellingJob(jobID: jobID, attemptSucceeded: false))
+        #expect(closed == .cancelled)
+        #expect(try store.job(for: jobID)?.state == .cancelled)
+        // The whole lifecycle is in the log, in order, one row per write.
+        let changes = try store.jobChanges(jobID: jobID)
+        #expect(changes.map(\.state) == [.queued, .running, .cancelling, .cancelled])
+        #expect(changes.map(\.sequence) == [1, 2, 3, 4])
+        #expect(changes.suffix(2).allSatisfy { $0.detail == nil })
+    }
+
+    @Test func cancellingJobSettlesSucceededWhenPublicationRowProvesCommit() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JCANCELSEEDWIKI0000000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        try store.markRunning(id: item.id, providerID: ProviderID(rawValue: "worker"))
+        try store.markCancelled(id: item.id)
+
+        // The attempt raced the cancel and the publication committed after
+        // it (the worker writes the publication row right after its merge).
+        // Even though the worker then failed, the row IS the commit proof.
+        let pageID = PageID(rawValue: "01JCANCELSEEDPAGE00000000")
+        try store.recordJobPublication(jobID: jobID, changes: [
+            .page(pageID: pageID, versionID: PageID(rawValue: "01JCANCELSEEDVER000000")),
+            .index(version: 3),
+        ])
+        let closed = try #require(
+            try store.settleCancellingJob(jobID: jobID, attemptSucceeded: false))
+        #expect(closed == .succeeded)
+        #expect(try store.job(for: jobID)?.state == .succeeded)
+    }
+
+    @Test func cancellingJobSettlesSucceededWhenAttemptFinishes() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JCANCELFINWIKI00000000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .extraction, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        try store.markRunning(id: item.id, providerID: ProviderID(rawValue: "worker"))
+        try store.markCancelled(id: item.id)
+        // A worker that ignored cancellation and finished successfully: the
+        // attempt is proven finished (CANCELLING → SUCCEEDED is a contract
+        // transition).
+        let closed = try #require(
+            try store.settleCancellingJob(jobID: jobID, attemptSucceeded: true))
+        #expect(closed == .succeeded)
+    }
+
+    @Test func settleCancellingJobIsANoOpForJobsNotCancelling() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JCANCELNOOPWIKI000000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .extraction, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        // QUEUED and FAILED jobs are not the settle's business.
+        #expect(try store.settleCancellingJob(jobID: jobID, attemptSucceeded: false) == nil)
+        try store.markRunning(id: item.id, providerID: ProviderID(rawValue: "worker"))
+        try store.markFailed(id: item.id, error: "boom")
+        #expect(try store.settleCancellingJob(jobID: jobID, attemptSucceeded: false) == nil)
+        #expect(try store.job(for: jobID)?.state == .failed)
+    }
+
+    @Test func cancelOfQueuedJobGoesStraightToCancelled() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JCANCELQWIKI000000000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        // A queued job has no worker: the cancel write ends it CANCELLED
+        // with no CANCELLING row in between (contract § Cancellation).
+        try store.markCancelled(id: item.id)
+        #expect(try store.job(for: jobID)?.state == .cancelled)
+        #expect(try store.jobChanges(jobID: jobID).map(\.state) == [.queued, .cancelled])
+    }
+
+    @Test func restartRecoveryClosesCancellingJobsPerContractTable() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JRECOVRWIKI000000000")
+
+        // (a) Cancel recorded, attempt settled, nothing published → CANCELLED.
+        let settled = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let settledJobID = try #require(settled.jobID)
+        try store.markRunning(id: settled.id, providerID: ProviderID(rawValue: "worker"))
+        try store.markCancelled(id: settled.id)
+
+        // (b) Publication proven committed before the crash → SUCCEEDED.
+        let published = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let publishedJobID = try #require(published.jobID)
+        try store.markRunning(id: published.id, providerID: ProviderID(rawValue: "worker"))
+        try store.recordJobPublication(jobID: publishedJobID, changes: [
+            .page(
+                pageID: PageID(rawValue: "01JRECOVRPAGE000000000"),
+                versionID: PageID(rawValue: "01JRECOVRVER000000000")),
+            .index(version: 9),
+        ])
+        try store.markCancelled(id: published.id)
+
+        // (c) Attempt unsettled (an item still running behind the recorded
+        // cancel — the defensive case) gives no proof → NEEDS_REVIEW.
+        let unsettled = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let unsettledJobID = try #require(unsettled.jobID)
+        try store.markRunning(id: unsettled.id, providerID: ProviderID(rawValue: "worker"))
+        try store.markCancelled(id: unsettled.id)
+        // Fixture: put the item back to running to stand in for a crash that
+        // left the attempt mid-flight (production's cancel write settles the
+        // item with the state; the recovery row must still map this input).
+        try openRawQueueDatabase(at: url, statements: [
+            "UPDATE queue_items SET state = 'running' WHERE id = '\(unsettled.id.rawValue)';",
+        ])
+
+        let closed = try store.recoverCancellingJobs()
+        #expect(closed == 3)
+        #expect(try store.job(for: settledJobID)?.state == .cancelled)
+        #expect(try store.job(for: publishedJobID)?.state == .succeeded)
+        #expect(try store.job(for: unsettledJobID)?.state == .needsReview)
+        // The job is never RUNNING again: every job's last recorded state is
+        // its recovery outcome, not a reopens-as-RUNNING row.
+        for jobID in [settledJobID, publishedJobID, unsettledJobID] {
+            let changes = try store.jobChanges(jobID: jobID)
+            #expect(changes.last?.state != .running)
+            #expect(changes.last?.state != .cancelling)
+            #expect(try store.job(for: jobID)?.state == changes.last?.state)
+        }
+        // Recovery is idempotent: nothing is left to close.
+        #expect(try store.recoverCancellingJobs() == 0)
+    }
+
+    @Test func publicationChangeRowCarriesCommittedPageVersionsInCanonicalOrder() throws {
+        let url = tempDatabaseURL()
+        let store = try QueueStore(databaseURL: url)
+        defer { store.close() }
+        let wiki = WikiID(rawValue: "01JPUBVERWIKI000000000")
+        let item = try store.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: wiki, payload: QueueItemPayload(sourceIDs: [])))
+        let jobID = try #require(item.jobID)
+        // Deliberately out of canonical order: the recorded row must sort
+        // pages by page id and put the index last.
+        let late = PageID(rawValue: "01JPUBVERLATE00000000000")
+        let early = PageID(rawValue: "01JPUBVEREARLY0000000000")
+        try store.recordJobPublication(jobID: jobID, changes: [
+            .index(version: 12),
+            .page(pageID: late, versionID: PageID(rawValue: "01JPUBVERLATEVER000000")),
+            .page(pageID: early, versionID: PageID(rawValue: "01JPUBVEREARLYVER00000")),
+        ])
+        let detailRow = try #require(try store.jobChanges(jobID: jobID).last)
+        let detail = try JSONDecoder().decode(
+            JobPublicationDetail.self, from: Data(try #require(detailRow.detail).utf8))
+        #expect(detail.changes == [
+            .page(pageID: early, versionID: PageID(rawValue: "01JPUBVEREARLYVER00000")),
+            .page(pageID: late, versionID: PageID(rawValue: "01JPUBVERLATEVER000000")),
+            .index(version: 12),
+        ])
+        // Every publication target carries its committed version; the nil
+        // versionID stays the non-publication case only (state rows have no
+        // detail at all).
+        let stateRows = try store.jobChanges(jobID: jobID).filter { $0.detail == nil }
+        #expect(stateRows.map(\.state) == [.queued])
+    }
+
     // MARK: - Transition table (Phase 2)
 
     @Test func mirrorCannotDowngradeAwaitingInputJob() throws {

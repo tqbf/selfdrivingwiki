@@ -995,21 +995,25 @@ public final class QueueStore: @unchecked Sendable {
 
     /// Mirror a queue item's state transition onto the state of the job the
     /// item is linked to (single-application-api Phase 1), appending one
-    /// change-log row in the same transaction (v13). A no-op for items
-    /// without a job (a future non-import kind, or rows persisted before
-    /// v12). Phase 2's contract transition table guards the write: a queue
-    /// lifecycle that cannot represent the job-owned states (`awaitingInput`,
-    /// `needsReview`, `cancelling`) must not overwrite them with a downgrade
-    /// the contract forbids — e.g. the conflict path records the job's
-    /// `AWAITING_INPUT` and the item then fails, but the job stays
-    /// `AWAITING_INPUT` because `AWAITING_INPUT → FAILED` is not a legal
-    /// transition (the job is the record of truth per D7).
+    /// change-log row in the same transaction (v13). The caller names the
+    /// JOB state explicitly (`JobState(itemState)` at the mechanical mirrors;
+    /// the cancel path passes its own target, where the item's settled state
+    /// and the job's recorded state intentionally differ — contract §
+    /// Cancellation). A no-op for items without a job (a future non-import
+    /// kind, or rows persisted before v12). Phase 2's contract transition
+    /// table guards the write: a queue lifecycle that cannot represent the
+    /// job-owned states (`awaitingInput`, `needsReview`, `cancelling`) must
+    /// not overwrite them with a downgrade the contract forbids — e.g. the
+    /// conflict path records the job's `AWAITING_INPUT` and the item then
+    /// fails, but the job stays `AWAITING_INPUT` because `AWAITING_INPUT →
+    /// FAILED` is not a legal transition (the job is the record of truth per
+    /// D7).
     ///
     /// Returns the notification to dispatch AFTER the transaction commits,
     /// or nil when nothing was written.
     @discardableResult
     private static func mirrorJobState(
-        _ db: Database, itemID: QueueItem.ID, to itemState: QueueItemState, at now: Int64
+        _ db: Database, itemID: QueueItem.ID, to jobTarget: JobState, at now: Int64
     ) throws -> JobChangeNotification? {
         let jobRow = try Row.fetchOne(
             db,
@@ -1018,7 +1022,7 @@ public final class QueueStore: @unchecked Sendable {
         guard let jobRow else { return nil }
         return try applyJobTransition(
             db, jobID: JobID(rawValue: jobRow["id"] as String),
-            to: JobState(itemState), at: now)
+            to: jobTarget, at: now)
     }
 
     /// The single write path for a job state change, inside the caller's
@@ -2057,6 +2061,119 @@ public final class QueueStore: @unchecked Sendable {
         return record
     }
 
+    /// Close a job recorded in `CANCELLING` once its attempt has settled —
+    /// the engine calls this at the worker's settlement point, where the
+    /// worker has RETURNED and no further commit from the attempt is
+    /// possible (contract § Cancellation + the restart row "A cancel is
+    /// recorded on a running job, then a restart"). ONE transaction decides
+    /// and writes: `SUCCEEDED` when the attempt finished successfully (a
+    /// clean ingestion return lies past the merge commit) or a publication
+    /// change row proves the publication committed; `CANCELLED` when the
+    /// attempt stopped with no publication record. Returns the state
+    /// written, or nil when the job was not in `CANCELLING` (nothing to
+    /// close). The publication row is written by the worker immediately
+    /// after the merge transaction, so its presence is the durable
+    /// committed-proof; its absence together with a failed attempt is the
+    /// proven-not-committed case (the merge transaction rolls back or never
+    /// starts on every failure path before it).
+    ///
+    /// Stated unobservable corner: a merge that committed while its
+    /// publication-row write ALSO failed (a degraded ledger) and the worker
+    /// then threw would close as `CANCELLED` without the row's proof. The
+    /// close write itself goes through the same degraded ledger, so the
+    /// state stays `CANCELLING` for the restart recovery in that world.
+    @discardableResult
+    public func settleCancellingJob(jobID: JobID, attemptSucceeded: Bool) throws -> JobState? {
+        var change: JobChangeNotification?
+        let decided: JobState? = try Self.wrap {
+            let queue = try self.queue()
+            return try queue.write { db -> JobState? in
+                guard let row = try Row.fetchOne(
+                    db, sql: "SELECT state FROM jobs WHERE id = ?;",
+                    arguments: [jobID.rawValue]),
+                    JobState(rawValue: row["state"] as String? ?? "") == .cancelling else {
+                    return nil
+                }
+                let publicationRow = try Int.fetchOne(
+                    db,
+                    sql: """
+                    SELECT 1 FROM job_changes
+                    WHERE job_id = ? AND detail IS NOT NULL LIMIT 1;
+                    """,
+                    arguments: [jobID.rawValue])
+                let publicationCommitted = attemptSucceeded || publicationRow != nil
+                let target: JobState = publicationCommitted ? .succeeded : .cancelled
+                guard let notification = try Self.applyJobTransition(
+                    db, jobID: jobID, to: target, at: Self.nowMillis()) else {
+                    return nil
+                }
+                change = notification
+                return target
+            }
+        }
+        notifyJobChange(change)
+        return decided
+    }
+
+    /// Restart recovery for jobs recorded in `CANCELLING` (contract restart
+    /// row: "A cancel is recorded on a running job, then a restart. … The
+    /// job is never `RUNNING` again."): one transaction closes every such
+    /// job. `SUCCEEDED` when a publication row proves the publication
+    /// committed; `NEEDS_REVIEW` when its attempt is still unsettled — an
+    /// item still queued or running gives no proof what the interrupted step
+    /// did; `CANCELLED` otherwise (no unsettled attempt — the cancel write
+    /// settles the item with the state — or the attempt is proven not
+    /// committed). A pruned item row means the attempt settled long before
+    /// the restart (only terminal items are pruned), so it recovers
+    /// `CANCELLED`. Runs at engine start next to ``resetRunningToQueued()``.
+    /// Returns the number of jobs closed.
+    @discardableResult
+    public func recoverCancellingJobs() throws -> Int {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.write { db in
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: "SELECT id FROM jobs WHERE state = ?;",
+                    arguments: [JobState.cancelling.rawValue])
+                guard !rows.isEmpty else { return 0 }
+                let now = Self.nowMillis()
+                var closed = 0
+                for row in rows {
+                    let jobID = JobID(rawValue: row["id"] as String? ?? "")
+                    let publicationCommitted = try Int.fetchOne(
+                        db,
+                        sql: """
+                        SELECT 1 FROM job_changes
+                        WHERE job_id = ? AND detail IS NOT NULL LIMIT 1;
+                        """,
+                        arguments: [jobID.rawValue]) != nil
+                    let target: JobState
+                    if publicationCommitted {
+                        target = .succeeded
+                    } else {
+                        let itemState = try String.fetchOne(
+                            db,
+                            sql: """
+                            SELECT state FROM queue_items WHERE job_id = ?
+                            ORDER BY created_at DESC LIMIT 1;
+                            """,
+                            arguments: [jobID.rawValue])
+                        let attemptUnsettled =
+                            itemState == QueueItemState.queued.rawValue
+                            || itemState == QueueItemState.running.rawValue
+                        target = attemptUnsettled ? .needsReview : .cancelled
+                    }
+                    if try Self.applyJobTransition(
+                        db, jobID: jobID, to: target, at: now) != nil {
+                        closed += 1
+                    }
+                }
+                return closed
+            }
+        }
+    }
+
     private static func readJobConflict(from row: Row) -> JobConflictRecord {
         JobConflictRecord(
             jobID: JobID(rawValue: row["job_id"] as String? ?? ""),
@@ -2100,7 +2217,8 @@ public final class QueueStore: @unchecked Sendable {
                     try Self.casTransitionFailure(
                         db, id: id, allowedFrom: [.queued], to: .running)
                 }
-                change = try Self.mirrorJobState(db, itemID: id, to: .running, at: now)
+                change = try Self.mirrorJobState(
+                    db, itemID: id, to: JobState(.running), at: now)
             }
         }
         notifyJobChange(change)
@@ -2126,7 +2244,8 @@ public final class QueueStore: @unchecked Sendable {
                     try Self.casTransitionFailure(
                         db, id: id, allowedFrom: [.running], to: .completed)
                 }
-                change = try Self.mirrorJobState(db, itemID: id, to: .completed, at: now)
+                change = try Self.mirrorJobState(
+                    db, itemID: id, to: JobState(.completed), at: now)
             }
         }
         notifyJobChange(change)
@@ -2153,7 +2272,8 @@ public final class QueueStore: @unchecked Sendable {
                     try Self.casTransitionFailure(
                         db, id: id, allowedFrom: [.running], to: .failed)
                 }
-                change = try Self.mirrorJobState(db, itemID: id, to: .failed, at: now)
+                change = try Self.mirrorJobState(
+                    db, itemID: id, to: JobState(.failed), at: now)
             }
         }
         notifyJobChange(change)
@@ -2169,6 +2289,14 @@ public final class QueueStore: @unchecked Sendable {
         try Self.wrap {
             let queue = try self.queue()
             try queue.write { db in
+                // The item's pre-cancel state decides the job's mirror
+                // (contract § Cancellation: recording a cancellation writes
+                // the job state in the same write — CANCELLED for a QUEUED
+                // job, CANCELLING for a RUNNING one). Read inside this
+                // transaction so the state and its mirror cannot disagree.
+                let previous = try String.fetchOne(
+                    db, sql: "SELECT state FROM queue_items WHERE id = ?;",
+                    arguments: [id.rawValue])
                 try db.execute(
                     sql: """
                     UPDATE queue_items
@@ -2180,7 +2308,18 @@ public final class QueueStore: @unchecked Sendable {
                     try Self.casTransitionFailure(
                         db, id: id, allowedFrom: [.queued, .running], to: .cancelled)
                 }
-                change = try Self.mirrorJobState(db, itemID: id, to: .cancelled, at: now)
+                // A RUNNING attempt's worker only settles later (Task.cancel
+                // is cooperative), so CANCELLED would claim "nothing
+                // published" while the attempt may still commit — the job
+                // records CANCELLING and the engine closes it at the worker's
+                // settlement (``QueueStore.settleCancellingJob(jobID:
+                // attemptSucceeded:)``). A QUEUED job has no worker: straight
+                // to CANCELLED. An illegal mirror (e.g. AWAITING_INPUT) is
+                // skipped by the transition guard, per D7 the job is the
+                // record of truth.
+                let mirrored: JobState =
+                    previous == QueueItemState.running.rawValue ? .cancelling : .cancelled
+                change = try Self.mirrorJobState(db, itemID: id, to: mirrored, at: now)
             }
         }
         notifyJobChange(change)
@@ -2206,11 +2345,14 @@ public final class QueueStore: @unchecked Sendable {
                     try Self.casTransitionFailure(
                         db, id: id, allowedFrom: [.running], to: .queued)
                 }
-                // The halt path requeues a running item; the job mirrors back
-                // to QUEUED so the ledger matches the item's live state
-                // (Phase 1 mirroring — the queue item is the execution truth).
+                // The halt path requeues a running item; the job mirror
+                // would go back to QUEUED so the ledger matches the item's
+                // live state (Phase 1 mirroring — the queue item is the
+                // execution truth). The transition guard skips the write:
+                // RUNNING → QUEUED is not a contract transition (the
+                // recovery-only RUNNING → QUEUED belongs to crash recovery).
                 change = try Self.mirrorJobState(
-                    db, itemID: id, to: .queued, at: Self.nowMillis())
+                    db, itemID: id, to: JobState(.queued), at: Self.nowMillis())
             }
         }
         notifyJobChange(change)
@@ -2246,7 +2388,7 @@ public final class QueueStore: @unchecked Sendable {
                 // item, so its job mirrors back to QUEUED. Proper RetryJob
                 // semantics (a new job) arrive with Phase 2.
                 change = try Self.mirrorJobState(
-                    db, itemID: id, to: .queued, at: Self.nowMillis())
+                    db, itemID: id, to: JobState(.queued), at: Self.nowMillis())
 
                 let kind = try Self.fetchQueueKind(db, id: id)
                 let newOrderingKey = try Self.nextOrderingKey(db, for: kind)
