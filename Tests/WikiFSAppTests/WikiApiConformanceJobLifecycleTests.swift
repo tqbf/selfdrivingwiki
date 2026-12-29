@@ -510,15 +510,38 @@ struct WikiApiConformanceJobLifecycleTests {
         let staged = try await client.stageSealedUpload(bytes, bearer: bearer)
         let submissionID = "01JU3SUBMISSION00000000001"
 
-        // First acceptance: the reply "drops", but the receipt is recorded —
-        // the job, the submission, and the pending work are one recoverable
-        // decision made BEFORE the client saw anything.
-        let accepted = try await client.submitUpload(
-            submissionID: submissionID, uploadID: staged.uploadID,
-            sha256: staged.sha256, bearer: bearer)
-        let jobID = accepted.job.jobID.value
-        #expect(accepted.job.state == .queued)
+        // First acceptance: the client genuinely misses the acceptance
+        // reply. The submit call runs on its own connection and is CANCELLED
+        // after the server durably accepted the submission; the reply value
+        // is never read. Durable acceptance is observed through the store —
+        // the receipt/job — never through the dropped reply.
+        let droppedReply = Task {
+            try await client.submitUpload(
+                submissionID: submissionID, uploadID: staged.uploadID,
+                sha256: staged.sha256, bearer: bearer)
+        }
+        // Bounded wait until the submission is durably accepted (the receipt
+        // exists), reading the ledger, not the call's reply.
+        var acceptedJobID: JobID?
+        for _ in 0 ..< 200 {
+            if let receipt = try harness.queueStore.submissionReceipt(
+                callerID: CallerID(rawValue: WikiApiConformanceJobLifecycleTests.fixtureCaller),
+                wikiID: WikiID(rawValue: WikiApiConformanceJobLifecycleTests.fixtureWikiID),
+                submissionID: SubmissionID(rawValue: submissionID)) {
+                acceptedJobID = receipt.jobID
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let jobID = try #require(
+            acceptedJobID, "the submission was not durably accepted in time")
+        // The job the acceptance created, observed through the store.
+        #expect(try harness.queueStore.job(for: jobID)?.state == .queued)
         #expect(harness.sources.count == 1)
+        // Abandon the reply: cancel the call and join WITHOUT reading any
+        // reply value.
+        droppedReply.cancel()
+        _ = await droppedReply.result
 
         // The upload expires while the reply was lost.
         harness.clock.advance(by: WikiApiUploadSessions.uploadIdleExpiry + 1)
@@ -529,17 +552,21 @@ struct WikiApiConformanceJobLifecycleTests {
         let replay = try await client.submitUpload(
             submissionID: submissionID, uploadID: staged.uploadID,
             sha256: staged.sha256, bearer: bearer)
-        #expect(replay.job.jobID.value == jobID)
+        #expect(replay.job.jobID.value == jobID.rawValue)
         #expect(replay.job.state == .queued)
 
-        // No second import: the input work ran once (one stored source), and
-        // the receipt is the first acceptance.
+        // No second import: one job, one receipt, the input work ran once
+        // (one stored source).
         #expect(harness.sources.count == 1)
+        #expect(
+            try harness.queueStore.jobs(
+                wikiID: WikiID(rawValue: WikiApiConformanceJobLifecycleTests.fixtureWikiID)
+            ).count == 1)
         let receipt = try harness.queueStore.submissionReceipt(
             callerID: CallerID(rawValue: WikiApiConformanceJobLifecycleTests.fixtureCaller),
             wikiID: WikiID(rawValue: WikiApiConformanceJobLifecycleTests.fixtureWikiID),
             submissionID: SubmissionID(rawValue: submissionID))
-        #expect(receipt?.jobID == JobID(rawValue: jobID))
+        #expect(receipt?.jobID == jobID)
 
         // The expiry was real: the same sealed upload under a NEW submission
         // id (no recorded receipt) fails uploadExpired.
@@ -877,31 +904,57 @@ struct WikiApiConformanceJobLifecycleTests {
         #expect(retryJobID != jobID.rawValue)
         #expect(retried.job.retryOf.originalJobID.value == jobID.rawValue)
 
-        // The original becomes ineligible for FURTHER retries: the queue's
-        // own retry seam (the Activity window's affordance) requeues the
-        // failed ITEM — a fresh execution attempt is already under way for
-        // the original job, so creating a second retry job would duplicate
-        // it. FAILED is terminal on the ledger (contract § Transitions), so
-        // the item's fresh attempt is the ineligible state the replay must
-        // not consult.
-        try harness.queueStore.retryItem(id: item.id)
-        try harness.queueStore.markRunning(
-            id: item.id, providerID: ProviderID(rawValue: "lifecycle-fixture"))
-        #expect(try harness.queueStore.item(forJobID: jobID)?.state == .running)
+        // THE ORIGINAL JOB'S ELIGIBILITY TRANSITION: creating the first
+        // retry is the real transition that makes the original ineligible —
+        // the ledger now records the rework (`jobs.retry_of` names the
+        // original from the first retry's job row), so RETRY is no longer
+        // permitted on the FAILED original and the job serves no permitted
+        // actions ("RETRY only when the server permits it"). A FRESH retry
+        // under a new submission id is refused with the contract's typed
+        // refusal — that refusal IS the established ineligibility.
+        do {
+            _ = try await client.retryJob(
+                jobID.rawValue, submissionID: "01JU38SUBMISSION00000000003",
+                bearer: bearer)
+            Issue.record("a second retry of the original must be refused")
+        } catch {
+            let detail = try Self.requireDetail(
+                error, code: .failedPrecondition, reason: .actionNotPermitted)
+            // The refusal's context is the original's ineligible state:
+            // FAILED with RETRY no longer permitted.
+            guard case .notPermitted(let context) = detail.context else {
+                Issue.record("expected a not_permitted context")
+                return
+            }
+            #expect(context.state == .failed)
+            #expect(context.permitted.isEmpty)
+        }
+        let originalNow = try await client.getJob(jobID.rawValue, bearer: bearer)
+        // The original Job's state in the ledger is the ineligible one:
+        // FAILED, serving no permitted actions.
+        #expect(originalNow.job.state == .failed)
+        #expect(originalNow.job.permittedActions.isEmpty)
+        #expect(try harness.queueStore.hasRetryChild(jobID: jobID))
 
-        // The replay under the same key returns THE JOB THE FIRST RETRY
-        // CREATED — receipt-first, no second retry job.
+        // The replay under the SAME key the first retry used returns THE JOB
+        // THE FIRST RETRY CREATED — same JobId, same receipt — and is NOT an
+        // ineligibility error (receipt-first, before eligibility).
         let replay = try await client.retryJob(
             jobID.rawValue, submissionID: "01JU38SUBMISSION00000000002", bearer: bearer)
         #expect(replay.job.jobID.value == retryJobID)
         #expect(replay.job.retryOf.originalJobID.value == jobID.rawValue)
 
-        // Exactly one retry job exists for the original.
+        // Exactly one retry job exists for the original: the replay created
+        // no second one.
         let receipt = try harness.queueStore.submissionReceipt(
             callerID: CallerID(rawValue: WikiApiConformanceJobLifecycleTests.fixtureCaller),
             wikiID: WikiID(rawValue: WikiApiConformanceJobLifecycleTests.fixtureWikiID),
             submissionID: SubmissionID(rawValue: "01JU38SUBMISSION00000000002"))
         #expect(receipt?.jobID == JobID(rawValue: retryJobID))
+        #expect(
+            try harness.queueStore.jobs(
+                wikiID: WikiID(rawValue: WikiApiConformanceJobLifecycleTests.fixtureWikiID)
+            ).count == 2)
     }
 }
 #endif
