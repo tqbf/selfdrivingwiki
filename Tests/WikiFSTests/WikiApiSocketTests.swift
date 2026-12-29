@@ -48,23 +48,27 @@ struct WikiApiSocketTests {
                 }
             },
             getPage: { _, request in
+                Self.recordedGetPageReads.record()
                 guard request.wikiID.value == fixtureWikiID,
                       request.pageID.value == fixturePageID else {
-                    return AppDaemonGetPageReply()
+                    return WikiApiServiceProvider.PageRead(
+                        reply: AppDaemonGetPageReply(), headVersionID: nil)
                 }
-                return .with {
-                    $0.page = .with {
-                        $0.pageID = AppDaemonPageId.with { $0.value = fixturePageID }
-                        $0.title = "Fixture Page"
-                        $0.slug = "fixture-page"
-                        $0.body = fixturePageBody
-                        $0.version = 3
-                        $0.createdBy = "fixture-agent"
-                        $0.lastEditedBy = "fixture-editor"
-                        $0.createdAt = .init(date: fixtureDate)
-                        $0.updatedAt = .init(date: fixtureDate)
-                    }
-                }
+                return WikiApiServiceProvider.PageRead(
+                    reply: .with {
+                        $0.page = .with {
+                            $0.pageID = AppDaemonPageId.with { $0.value = fixturePageID }
+                            $0.title = "Fixture Page"
+                            $0.slug = "fixture-page"
+                            $0.body = fixturePageBody
+                            $0.version = 3
+                            $0.createdBy = "fixture-agent"
+                            $0.lastEditedBy = "fixture-editor"
+                            $0.createdAt = .init(date: fixtureDate)
+                            $0.updatedAt = .init(date: fixtureDate)
+                        }
+                    },
+                    headVersionID: fixtureHeadVersionID)
             },
             listPages: { _, request in
                 guard request.wikiID.value == fixtureWikiID else {
@@ -112,11 +116,27 @@ struct WikiApiSocketTests {
                 default:
                     return nil
                 }
-            },
-            pageHeadVersionID: { _, wikiID, pageID in
-                guard wikiID == fixtureWikiID, pageID == fixturePageID else { return nil }
-                return fixtureHeadVersionID
             })
+    }
+
+    /// Records how many times the getPage seam read fired. GetPage's ONE-read
+    /// contract (metadata and the head version id it publishes from a single
+    /// store read) is asserted against this count: a reintroduced second
+    /// read shows up as an extra seam call.
+    private static let recordedGetPageReads = RecordedGetPageReads()
+
+    private final class RecordedGetPageReads: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        func record() {
+            lock.withLock { value += 1 }
+        }
+        func reset() {
+            lock.withLock { value = 0 }
+        }
+        var count: Int {
+            lock.withLock { value }
+        }
     }
 
     /// Records the sort order the listPages seam received, so the sort
@@ -576,6 +596,31 @@ struct WikiApiSocketTests {
         #expect(reply.page.createdBy == "fixture-agent")
         #expect(reply.page.hasLastEditedBy)
         #expect(reply.page.lastEditedBy == "fixture-editor")
+        #expect(reply.page.content.pageVersion.pageID.value == Self.fixturePageID)
+    }
+
+    @Test("GetPage resolves the head version id in the ONE store read")
+    func getPageResolvesHeadVersionIDWithoutASecondRead() async throws {
+        let harness = try await Harness.make()
+        defer { Task { await harness.stop() } }
+        let client = try WikiAPIClient(socketPath: harness.listener.socketPath)
+        defer { client.close() }
+
+        Self.recordedGetPageReads.reset()
+        let reply = try await client.getPage(
+            wikiID: Self.fixtureWikiID, pageID: Self.fixturePageID,
+            bearer: try harness.validBearer(connectionID: "one-read"))
+        // What this pins: the handler consumes ONE getPage seam read per RPC
+        // and takes the reply's version pins from that PageRead. The seam
+        // SHAPE carries no second closure (Reads has no pageHeadVersionID
+        // member), so the two-read form is not expressible through Reads.
+        // The executor arm that feeds the production seam is pinned
+        // separately (DaemonStoreCommandExecutorTests
+        // .getPageArmTakesBothFactsFromTheOneCombinedRead), and the store's
+        // one-snapshot read by the StoreConcurrencyTests tripwire.
+        #expect(Self.recordedGetPageReads.count == 1)
+        #expect(reply.page.versionID.value == Self.fixtureHeadVersionID)
+        #expect(reply.page.content.pageVersion.versionID.value == Self.fixtureHeadVersionID)
         #expect(reply.page.content.pageVersion.pageID.value == Self.fixturePageID)
     }
 

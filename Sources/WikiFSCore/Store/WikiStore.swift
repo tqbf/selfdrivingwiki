@@ -1539,3 +1539,34 @@ extension WikiStore {
         try await searchSimilarChats(query: query, limit: limit, bm25Leg: nil)
     }
 }
+
+/// One consistent page read: the page row AND the active page-content
+/// version id, taken from one store snapshot. `GetPage` publishes the pair
+/// together (the version id on the page and on its content reference), so
+/// the two facts must describe the same instant — a separate head read
+/// after the metadata would let a concurrent edit pair older metadata with
+/// a newer version id.
+public struct PageHeadSnapshot: Sendable, Equatable {
+    public let page: WikiPage
+    public let headVersionID: PageVersionID?
+
+    public init(page: WikiPage, headVersionID: PageVersionID?) {
+        self.page = page
+        self.headVersionID = headVersionID
+    }
+}
+
+public extension WikiStore {
+    /// The page and its active page-content version id (the same resolution
+    /// rule `pageHeadVersionID` applies). The default composes the two
+    /// single-fact reads for stores whose engine cannot join them — that
+    /// composition is NOT one snapshot, so a concurrent write between the
+    /// two reads can skew the pair. ``GRDBWikiStore`` overrides it with one
+    /// snapshot-isolated read; consumers that publish the pair together
+    /// (the daemon's `GetPage`) must use an implementation that does.
+    func pageWithHeadVersion(id: PageID) async throws -> PageHeadSnapshot {
+        PageHeadSnapshot(
+            page: try await getPage(id: id),
+            headVersionID: try await pageHeadVersionID(pageID: id))
+    }
+}

@@ -182,7 +182,7 @@ protocol LegacyRendererWikiEnablementCompatibility: AnyObject {
 /// mutator routes through the recursive-lock + savepoint discipline (see
 /// `plans/graph-model-and-versioning.md` §8 and the SQLite concurrency skill).
 // swiftlint:disable:next unchecked_sendable
-public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility, @unchecked Sendable {
+public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility, @unchecked Sendable {
 
     // MARK: - Stored properties
 
@@ -4860,31 +4860,61 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
         }
     }
 
+    /// The page-row SELECT and mapping `getPage` and the combined
+    /// `pageWithHeadVersion` share — one copy, so a projection change (a new
+    /// column, an altered mapping) updates every consumer of the pages row
+    /// together instead of silently diverging one read from the rest.
+    /// Throws `notFound` when the row is missing.
+    private static func pageRow(id: PageID, on db: Database) throws -> WikiPage {
+        guard let row = try Row.fetchOne(
+            db,
+            sql: """
+            SELECT id, title, slug, body_markdown, created_at, updated_at, version, created_by, last_edited_by
+            FROM pages WHERE id = ?;
+            """,
+            arguments: [id.rawValue]
+        ) else {
+            throw WikiStoreError.notFound(id)
+        }
+        let createdBy: String? = row["created_by"]
+        let lastEditedBy: String? = row["last_edited_by"]
+        return WikiPage(
+            id: PageID(rawValue: row["id"]),
+            title: row["title"],
+            slug: row["slug"],
+            bodyMarkdown: row["body_markdown"],
+            createdAt: Date(timeIntervalSince1970: row["created_at"]),
+            updatedAt: Date(timeIntervalSince1970: row["updated_at"]),
+            version: row["version"],
+            createdBy: createdBy,
+            lastEditedBy: lastEditedBy
+        )
+    }
+
     public func getPage(id: PageID) throws -> WikiPage {
         try dbWriter.read { db in
-            guard let row = try Row.fetchOne(
-                db,
-                sql: """
-                SELECT id, title, slug, body_markdown, created_at, updated_at, version, created_by, last_edited_by
-                FROM pages WHERE id = ?;
-                """,
-                arguments: [id.rawValue]
-            ) else {
-                throw WikiStoreError.notFound(id)
-            }
-            let createdBy: String? = row["created_by"]
-            let lastEditedBy: String? = row["last_edited_by"]
-            return WikiPage(
-                id: PageID(rawValue: row["id"]),
-                title: row["title"],
-                slug: row["slug"],
-                bodyMarkdown: row["body_markdown"],
-                createdAt: Date(timeIntervalSince1970: row["created_at"]),
-                updatedAt: Date(timeIntervalSince1970: row["updated_at"]),
-                version: row["version"],
-                createdBy: createdBy,
-                lastEditedBy: lastEditedBy
-            )
+            try Self.pageRow(id: id, on: db)
+        }
+    }
+
+    /// One snapshot: the page row AND its active page-content version id —
+    /// the same resolution rule `pageHeadVersionID` applies (the explicit
+    /// `page-content` ref, else the latest version). Both facts come from
+    /// ONE `dbWriter.read`, and the ASYNC read overload runs the block
+    /// inside an explicit `BEGIN DEFERRED` read transaction — one WAL
+    /// snapshot per call, fresh and pair-consistent under concurrent
+    /// writes (pinned by
+    /// `StoreConcurrencyTests.pageWithHeadVersionPairsMetadataWithItsHeadVersionUnderConcurrentWrites`).
+    /// The synchronous overload's `db.isolated` isolation does NOT pin a
+    /// fresh per-call snapshot on the reader pool: under the same test it
+    /// served stale snapshots and skewing pairs. Overrides the protocol's
+    /// compose-two-reads default.
+    public func pageWithHeadVersion(id: PageID) async throws -> PageHeadSnapshot {
+        try await dbWriter.read { db in
+            let page = try Self.pageRow(id: id, on: db)
+            return PageHeadSnapshot(
+                page: page,
+                headVersionID: try Self.quietPageHeadVersionID(pageID: id, on: db))
         }
     }
 
@@ -8319,20 +8349,32 @@ public final class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompati
 
     public func pageHeadVersionID(pageID: PageID) throws -> PageVersionID? {
         try dbWriter.read { db in
-            // ref → version_id, or MAX(id) if no ref (default-active rule).
-            if let vid = try String.fetchOne(
-                db,
-                sql: "SELECT version_id FROM refs WHERE kind = 'page-content' AND owner_id = ?;",
-                arguments: [pageID.rawValue]
-            ) {
-                return PageVersionID(rawValue: vid)
-            }
-            return try String.fetchOne(
-                db,
-                sql: "SELECT MAX(id) FROM page_versions WHERE page_id = ?;",
-                arguments: [pageID.rawValue]
-            ).map(PageVersionID.init(rawValue:))
+            try Self.quietPageHeadVersionID(pageID: pageID, on: db)
         }
+    }
+
+    /// The head resolution `pageHeadVersionID` and `pageWithHeadVersion`
+    /// apply — explicit `page-content` ref, else MAX(id) — WITHOUT the
+    /// anomalous-fallback warning `pageHeadVersionIDLocked` carries. Quiet
+    /// on purpose: these are ordinary read paths (GetPage resolves a head
+    /// on every read), and a page whose head falls back to MAX(id) is
+    /// answered with data (the latest version), not logged as a store
+    /// anomaly on every read. The CAS and head-sources callers keep the
+    /// loud `pageHeadVersionIDLocked`.
+    private static func quietPageHeadVersionID(pageID: PageID, on db: Database) throws -> PageVersionID? {
+        // ref → version_id, or MAX(id) if no ref (default-active rule).
+        if let vid = try String.fetchOne(
+            db,
+            sql: "SELECT version_id FROM refs WHERE kind = 'page-content' AND owner_id = ?;",
+            arguments: [pageID.rawValue]
+        ) {
+            return PageVersionID(rawValue: vid)
+        }
+        return try String.fetchOne(
+            db,
+            sql: "SELECT MAX(id) FROM page_versions WHERE page_id = ?;",
+            arguments: [pageID.rawValue]
+        ).map(PageVersionID.init(rawValue:))
     }
 
     public func pageVersionSources(versionID: PageVersionID) throws -> [PageVersionSource] {

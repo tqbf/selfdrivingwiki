@@ -1662,12 +1662,18 @@ final class DaemonStoreCommandExecutor: @unchecked Sendable {
 
         case .getPage:
             let req = try Self.decodePayload(DaemonGetPageRequest.self, request)
-            let page = try await store.getPage(id: PageID(rawValue: req.id))
+            // ONE store read: the metadata and the head version id the reply
+            // publishes come from the same snapshot, so a page edited
+            // concurrently cannot pair older metadata with a newer version
+            // id (the removed two-read race).
+            let snapshot = try await store.pageWithHeadVersion(id: PageID(rawValue: req.id))
+            let page = snapshot.page
             let body = Data(page.bodyMarkdown.utf8)
             return try Self.encodeResult(DaemonGetPageReply(
                 page: DaemonStoreMirrorMapping.mirrorPageMetadata(page),
                 body: staging.commitCompleteBytes(body),
-                bodyByteCount: body.count))
+                bodyByteCount: body.count,
+                headVersionID: snapshot.headVersionID?.rawValue))
         case .getWikiIndex:
             _ = try Self.decodePayload(DaemonGetWikiIndexRequest.self, request)
             let index = try await store.getWikiIndex()

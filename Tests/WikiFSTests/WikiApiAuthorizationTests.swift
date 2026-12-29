@@ -44,16 +44,19 @@ enum AuthorizationFixture {
                 guard request.wikiID.value == wikiID,
                       request.pageID.value == pageID || request.pageID.value == secondPageID
                 else {
-                    return AppDaemonGetPageReply()
+                    return WikiApiServiceProvider.PageRead(
+                        reply: AppDaemonGetPageReply(), headVersionID: nil)
                 }
-                return .with {
-                    $0.page = .with {
-                        $0.pageID = AppDaemonPageId.with { $0.value = request.pageID.value }
-                        $0.title = "Authorization Fixture Page"
-                        $0.slug = "authorization-fixture-page"
-                        $0.body = pageBody
-                    }
-                }
+                return WikiApiServiceProvider.PageRead(
+                    reply: .with {
+                        $0.page = .with {
+                            $0.pageID = AppDaemonPageId.with { $0.value = request.pageID.value }
+                            $0.title = "Authorization Fixture Page"
+                            $0.slug = "authorization-fixture-page"
+                            $0.body = pageBody
+                        }
+                    },
+                    headVersionID: nil)
             },
             listPages: { _, request in
                 guard request.wikiID.value == wikiID else {
@@ -685,12 +688,14 @@ struct ApplicationServerProxyTests {
         reads.getPage = { _, request in
             // The seam answers with A page — but not the page the request
             // named (a mis-scoped mount). The provider must reject it.
-            .with {
-                $0.page = .with {
-                    $0.pageID = AppDaemonPageId.with { $0.value = AuthorizationFixture.secondPageID }
-                    $0.title = "Leaked Page"
-                }
-            }
+            WikiApiServiceProvider.PageRead(
+                reply: .with {
+                    $0.page = .with {
+                        $0.pageID = AppDaemonPageId.with { $0.value = AuthorizationFixture.secondPageID }
+                        $0.title = "Leaked Page"
+                    }
+                },
+                headVersionID: nil)
         }
         let wikiAPI = WikiApiServiceProvider(
             authorizer: SessionAuthorizer(authenticatingWith: TrustedProxyAuthenticator(

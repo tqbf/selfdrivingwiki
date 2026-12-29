@@ -23,7 +23,14 @@ func fixtureWikiApiReads(
 ) -> WikiApiServiceProvider.Reads {
     .init(
         listWikis: { _ in AppDaemonListWikisReply() },
-        getPage: { session, request in try await handlers.getPage(session, request) },
+        // The production GetPage wiring: ONE dispatch (``getPageRead``)
+        // serves the reply and the head version id it publishes.
+        getPage: { session, request in
+            let (reply, headVersionID) = try await getPageRead(
+                daemon, session: session, request: request)
+            return WikiApiServiceProvider.PageRead(
+                reply: reply, headVersionID: headVersionID)
+        },
         listPages: { session, request in try await handlers.listPages(session, request) },
         readContent: { _, wikiID, target in
             guard case .pageBody(let pageID, let versionID) = target else { return nil }
@@ -40,11 +47,6 @@ func fixtureWikiApiReads(
             let bytes = Data(text.utf8)
             return WikiApiServiceProvider.ContentBytes(
                 data: bytes, totalSize: UInt64(bytes.count))
-        },
-        pageHeadVersionID: { _, wikiID, pageID in
-            let store = try await daemon.domainCommandStore(wikiID: WikiID(rawValue: wikiID))
-            return try await store.pageHeadVersionID(
-                pageID: PageID(rawValue: pageID))?.rawValue
         })
     }
 
