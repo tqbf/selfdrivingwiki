@@ -84,6 +84,63 @@ struct RemoteWikiStoreTests {
         }
     }
 
+    /// The `.getPage` seam with the inline-body contract made strict: the
+    /// reply AND the body ride `sendWithPageBody`, while `send` refuses both
+    /// legs of the fallback the bug built (the metadata-only send and the
+    /// fabricated payload-read of the reply's handle).
+    private struct InlinePageBodyTransport: RemoteWikiStoreTransport {
+        let daemon: WikiDaemon
+        let inlineBody: Data
+
+        struct Violation: Error, CustomStringConvertible {
+            let operation: String
+            var description: String {
+                "transport received \(operation) through send; the page body "
+                    + "must ride sendWithPageBody's inline leg"
+            }
+        }
+
+        var connectionIdentifier: String? { nil }
+
+        func send(
+            _ request: DaemonDomainRequest
+        ) async throws -> DaemonDomainReply {
+            if request.operation == DaemonStoreOperation.getPage.rawValue
+                || request.operation == DaemonStoreOperation.payloadRead.rawValue {
+                throw Violation(operation: request.operation)
+            }
+            return await daemon.storeCommandExecutor().handleStoreOperation(request)
+        }
+
+        func sendWithPageBody(
+            _ request: DaemonDomainRequest
+        ) async throws -> (reply: DaemonDomainReply, pageBody: Data?) {
+            guard request.operation == DaemonStoreOperation.getPage.rawValue else {
+                return (try await send(request), nil)
+            }
+            let reply = await daemon.storeCommandExecutor().handleStoreOperation(request)
+            return (reply, inlineBody)
+        }
+    }
+
+    /// `getPage` must take the inline body the transport hands it and never
+    /// fall back to a payload-read of the reply's handle — the gRPC reply's
+    /// handle id names the pinned version, a payload handle that was never
+    /// staged, so the daemon rejects the read and the app reconnects forever.
+    @Test func getPageTakesTheInlineBodyAndNeverReadsTheHandle() async throws {
+        let container = try makeContainer()
+        let daemon = makeDaemon(container)
+        let wikiID = try fixtureWiki(daemon)
+        let body = "inline body text"
+        let page = try await commitPage(daemon, wikiID: wikiID, title: "Inline Body", body: body)
+        let remote = RemoteWikiStore(
+            transport: InlinePageBodyTransport(daemon: daemon, inlineBody: Data(body.utf8)),
+            wikiID: wikiID)
+        let loaded = try await remote.getPage(id: page.id)
+        #expect(loaded.id == page.id)
+        #expect(loaded.bodyMarkdown == body)
+    }
+
     /// Seed one page through the daemon's admitted store seam.
     @discardableResult
     private func commitPage(

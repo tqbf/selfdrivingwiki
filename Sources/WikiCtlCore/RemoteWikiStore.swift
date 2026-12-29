@@ -127,6 +127,23 @@ public protocol RemoteWikiStoreTransport: Sendable {
     /// server side wires the key, the socket transport reports its identity
     /// here and the store threads it into `payloadBegin`.
     var connectionIdentifier: String? { get }
+
+    /// The one-round-trip send that can ALSO carry the reply's inline page
+    /// body (the `.getPage` metadata + body pairing). A transport-level
+    /// failure throws, exactly like `send`. The default delegates to
+    /// `send` and reports no body, so transports that never ride a body
+    /// need no extra code.
+    func sendWithPageBody(
+        _ request: DaemonDomainRequest
+    ) async throws -> (reply: DaemonDomainReply, pageBody: Data?)
+}
+
+extension RemoteWikiStoreTransport {
+    public func sendWithPageBody(
+        _ request: DaemonDomainRequest
+    ) async throws -> (reply: DaemonDomainReply, pageBody: Data?) {
+        (try await send(request), nil)
+    }
 }
 
 /// The production transport: the CLI's established one-round-trip-per-call
@@ -452,8 +469,11 @@ public final class RemoteWikiStore: NSObject, WikiStore,
         let pageBody: Data?
         do {
             (reply, pageBody) = try await withDeadline(operation.rawValue) { [transport] in
-                if operation == .getPage, let grpc = transport as? GRPCStoreTransport {
-                    return try await grpc.sendWithPageBody(domainRequest)
+                // The inline body is a protocol capability now: the lazy
+                // wrapper forwards it, so no concrete-type cast can strand
+                // the body behind a `send` that returns only the reply.
+                if operation == .getPage {
+                    return try await transport.sendWithPageBody(domainRequest)
                 }
                 return (try await transport.send(domainRequest), nil)
             }
