@@ -4891,13 +4891,15 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
     /// One snapshot: the page row AND its active page-content version id —
     /// the same resolution rule `pageHeadVersionID` applies (the explicit
     /// `page-content` ref, else the latest version). Both facts come from
-    /// ONE `dbWriter.read`, and the ASYNC read overload wraps the block in
-    /// a deferred read transaction: the pair shares one WAL read snapshot,
-    /// so a page edited concurrently cannot pair older metadata with a
-    /// newer version id — which is what `GetPage` publishes on the page and
-    /// its content reference. (The synchronous `read` overload does NOT
-    /// begin a transaction — its two SELECTs could straddle a commit.)
-    /// Overrides the protocol's compose-two-reads default.
+    /// ONE `dbWriter.read`, and the ASYNC read overload runs the block
+    /// inside an explicit `BEGIN DEFERRED` read transaction — one WAL
+    /// snapshot per call, fresh and pair-consistent under concurrent
+    /// writes (pinned by
+    /// `StoreConcurrencyTests.pageWithHeadVersionPairsMetadataWithItsHeadVersionUnderConcurrentWrites`).
+    /// The synchronous overload's `db.isolated` isolation does NOT pin a
+    /// fresh per-call snapshot on the reader pool: under the same test it
+    /// served stale snapshots and skewing pairs. Overrides the protocol's
+    /// compose-two-reads default.
     public func pageWithHeadVersion(id: PageID) async throws -> PageHeadSnapshot {
         try await dbWriter.read { db in
             guard let row = try Row.fetchOne(
