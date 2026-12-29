@@ -488,60 +488,114 @@ struct WikiApiConformanceRestartTests {
     /// leaves a partial count.
     @Test("U8 restart during publication of five pages: ListJobChanges shows all five or none, never partial")
     func restartDuringPublicationShowsAllFiveOrNone() async throws {
-        // Sub-arm (a): the record landed; the restart does not duplicate it.
+        // Sub-arm (a): the publication's ledger record landed before the
+        // crash; the restart's dispatch resumes the merged workspace and
+        // ListJobChanges shows all five — exactly once.
         do {
-            let fixture = try Fixture.make()
-            defer { fixture.remove() }
-            let store = try fixture.openStore()
-            let queue = try fixture.openQueue()
-            let (item, jobID, pageIDs) = try stageFivePagePublicationWindow(fixture, store: store, queue: queue)
-            let merged = try DaemonQueueIngestionProvider.publishIngestion(
-                in: store, workspaceID: try #require(try store.ingestionWorkspace(for: item.id)?.id)) {}
-            DaemonQueueIngestionProvider.recordIngestionPublication(
-                store: store, queueStore: queue, queueItemID: item.id, outcome: merged)
-
-            let reopened = try fixture.openQueue()
-            let provider = fixture.makeProvider(store: store, queue: reopened)
-            let engine = fixture.makeEngine(queue: reopened, provider: provider)
-            await engine.start()
-            await waitForTerminal(engine, item: item)
-
-            #expect(try reopened.job(for: jobID)?.state == .succeeded)
-            let records = try publicationRecords(reopened, jobID: jobID)
-            #expect(records.count == 1)
-            #expect(try allPageTargets(reopened, jobID: jobID).count == 5)
-            for pageID in pageIDs {
-                #expect(try store.pageVersionHistory(pageID: pageID).count == 1)
+            let rpc = try await RpcFixture.make(agentRuns: false, engineRuns: false)
+            defer { Task { await rpc.stop(); rpc.sandbox.cleanup() } }
+            let bearer = try rpc.client.bearer(connectionID: "u8-restart-a")
+            let submitted = try await rpc.client.submitInline(
+                wikiID: rpc.wikiID, submissionID: "01JU8SUBMISSION000000000002",
+                data: Data(String(repeating: "# U8 restart arm\n", count: 600).utf8),
+                convert: false, bearer: bearer)
+            let jobID = JobID(rawValue: submitted.job.jobID.value)
+            let item = try #require(try rpc.queue.item(forJobID: jobID))
+            // Publication in progress: the stage claimed, the whole proposal
+            // staged, the merge pending.
+            try rpc.queue.markRunning(id: item.id, providerID: ProviderID(rawValue: "restart-fixture"))
+            let workspace = try rpc.wiki.beginIngestionWorkspace(
+                for: QueueAttemptID(itemID: item.id, attempt: item.attempt),
+                sources: [.init(try #require(try rpc.wiki.listSources().first))], replacing: nil)
+            let original = try rpc.wiki.getWikiIndex().body
+            try rpc.wiki.setWorkspaceIndexBody(workspaceID: workspace, indexBody: "agent", indexBaseVersion: original)
+            for number in 1...5 {
+                _ = try rpc.wiki.stageWorkspacePage(
+                    workspaceID: workspace, pageID: PageID(rawValue: ULID.generate()),
+                    title: "U8 page \(number)", body: "content",
+                    author: nil, provenance: [], expectation: .unrestricted)
             }
-            _ = await engine.shutdownForHandoff()
+            let merged = try DaemonQueueIngestionProvider.publishIngestion(in: rpc.wiki, workspaceID: workspace) {}
+            DaemonQueueIngestionProvider.recordIngestionPublication(
+                store: rpc.wiki, queueStore: rpc.queue, queueItemID: item.id, outcome: merged)
+
+            // Restart: the real dispatch resumes the merged workspace.
+            let restarted = try await rpc.restart(engineRuns: true)
+            await waitForTerminal(restarted.engine, item: item)
+            #expect(try restarted.queue.job(for: jobID)?.state == .succeeded)
+
+            // The row names the RPC: ListJobChanges shows all five — exactly
+            // once each, never a partial count.
+            let changes = try await rpc.client.listJobChanges(
+                wikiID: rpc.wikiID, jobID: jobID.rawValue, bearer: bearer)
+            let pageTargets = changes.changes.compactMap { change -> String? in
+                if case .page(let pageID) = change.target { return pageID.value }
+                return nil
+            }
+            #expect(pageTargets.count == 5 || pageTargets.count == 0)
+            #expect(pageTargets.count == 5)
+            #expect(Set(pageTargets).count == pageTargets.count)
+            #expect(changes.changes.count == 6)
+            // Store-level evidence kept: one record, each page one version.
+            #expect(try publicationRecords(restarted.queue, jobID: jobID).count == 1)
+            for number in 1...5 {
+                let pageID = try #require(try restarted.wiki.resolveTitleToID("U8 page \(number)"))
+                #expect(try restarted.wiki.pageVersionHistory(pageID: pageID).count == 1)
+            }
+            _ = await restarted.engine.shutdownForHandoff()
         }
 
         // Sub-arm (b): the record was lost to the crash; the restart
-        // publishes nothing again and the change log shows none.
+        // publishes nothing again and ListJobChanges shows none.
         do {
-            let fixture = try Fixture.make()
-            defer { fixture.remove() }
-            let store = try fixture.openStore()
-            let queue = try fixture.openQueue()
-            let (item, jobID, pageIDs) = try stageFivePagePublicationWindow(fixture, store: store, queue: queue)
-            _ = try DaemonQueueIngestionProvider.publishIngestion(
-                in: store, workspaceID: try #require(try store.ingestionWorkspace(for: item.id)?.id)) {}
-
-            let reopened = try fixture.openQueue()
-            let provider = fixture.makeProvider(store: store, queue: reopened)
-            let engine = fixture.makeEngine(queue: reopened, provider: provider)
-            await engine.start()
-            await waitForTerminal(engine, item: item)
-
-            #expect(try reopened.job(for: jobID)?.state == .succeeded)
-            #expect(try publicationRecords(reopened, jobID: jobID).isEmpty)
-            #expect(try allPageTargets(reopened, jobID: jobID).isEmpty)
-            for pageID in pageIDs {
-                // The pages published exactly once each; the ledger lost the
-                // record to the crash, never a partial set.
-                #expect(try store.pageVersionHistory(pageID: pageID).count == 1)
+            let rpc = try await RpcFixture.make(agentRuns: false, engineRuns: false)
+            defer { Task { await rpc.stop(); rpc.sandbox.cleanup() } }
+            let bearer = try rpc.client.bearer(connectionID: "u8-restart-b")
+            let submitted = try await rpc.client.submitInline(
+                wikiID: rpc.wikiID, submissionID: "01JU8SUBMISSION000000000003",
+                data: Data(String(repeating: "# U8 restart arm b\n", count: 600).utf8),
+                convert: false, bearer: bearer)
+            let jobID = JobID(rawValue: submitted.job.jobID.value)
+            let item = try #require(try rpc.queue.item(forJobID: jobID))
+            // Publication in progress: the stage claimed, the whole proposal
+            // staged, the merge pending.
+            try rpc.queue.markRunning(id: item.id, providerID: ProviderID(rawValue: "restart-fixture"))
+            let workspace = try rpc.wiki.beginIngestionWorkspace(
+                for: QueueAttemptID(itemID: item.id, attempt: item.attempt),
+                sources: [.init(try #require(try rpc.wiki.listSources().first))], replacing: nil)
+            let original = try rpc.wiki.getWikiIndex().body
+            try rpc.wiki.setWorkspaceIndexBody(workspaceID: workspace, indexBody: "agent", indexBaseVersion: original)
+            for number in 1...5 {
+                _ = try rpc.wiki.stageWorkspacePage(
+                    workspaceID: workspace, pageID: PageID(rawValue: ULID.generate()),
+                    title: "U8 page \(number)", body: "content",
+                    author: nil, provenance: [], expectation: .unrestricted)
             }
-            _ = await engine.shutdownForHandoff()
+            _ = try DaemonQueueIngestionProvider.publishIngestion(in: rpc.wiki, workspaceID: workspace) {}
+
+            // Restart: the real dispatch resumes the merged workspace.
+            let restarted = try await rpc.restart(engineRuns: true)
+            await waitForTerminal(restarted.engine, item: item)
+            #expect(try restarted.queue.job(for: jobID)?.state == .succeeded)
+
+            // The row names the RPC: ListJobChanges shows none — the record
+            // was lost to the crash, never a partial count.
+            let changes = try await rpc.client.listJobChanges(
+                wikiID: rpc.wikiID, jobID: jobID.rawValue, bearer: bearer)
+            let pageTargets = changes.changes.compactMap { change -> String? in
+                if case .page(let pageID) = change.target { return pageID.value }
+                return nil
+            }
+            #expect(pageTargets.count == 5 || pageTargets.count == 0)
+            #expect(pageTargets.isEmpty)
+            // Store-level evidence kept: the pages published exactly once
+            // each; the ledger lost the record to the crash.
+            for number in 1...5 {
+                let pageID = try #require(try restarted.wiki.resolveTitleToID("U8 page \(number)"))
+                #expect(try restarted.wiki.pageVersionHistory(pageID: pageID).count == 1)
+            }
+            #expect(try publicationRecords(restarted.queue, jobID: jobID).isEmpty)
+            _ = await restarted.engine.shutdownForHandoff()
         }
     }
 
@@ -880,30 +934,6 @@ struct WikiApiConformanceRestartTests {
             jobID: jobID, target: "",
             reviewedRevision: try #require(reviews.last).revision,
             choiceDigest: "accept")
-    }
-
-    /// Stage a five-page publication window: the item and job RUNNING, the
-    /// full proposal staged, the merge pending — publication in progress.
-    private func stageFivePagePublicationWindow(
-        _ fixture: Fixture, store: GRDBWikiStore, queue: QueueStore
-    ) throws -> (item: QueueItem, jobID: JobID, pageIDs: [PageID]) {
-        let source = try fixture.addSource(store, bytes: "input")
-        let item = try fixture.enqueueRunningIngestion(queue, source: source)
-        let jobID = try #require(item.jobID)
-        let workspace = try store.beginIngestionWorkspace(
-            for: QueueAttemptID(itemID: item.id, attempt: item.attempt),
-            sources: [.init(try fixture.sourceSummary(store))], replacing: nil)
-        let original = try store.getWikiIndex().body
-        try store.setWorkspaceIndexBody(workspaceID: workspace, indexBody: "agent", indexBaseVersion: original)
-        var pageIDs: [PageID] = []
-        for number in 1...5 {
-            let pageID = PageID(rawValue: ULID.generate())
-            _ = try store.stageWorkspacePage(
-                workspaceID: workspace, pageID: pageID, title: "U8 page \(number)", body: "content",
-                author: nil, provenance: [], expectation: .unrestricted)
-            pageIDs.append(pageID)
-        }
-        return (item, jobID, pageIDs)
     }
 
     /// The REAL conversion commit: the store's extraction persistence plus
