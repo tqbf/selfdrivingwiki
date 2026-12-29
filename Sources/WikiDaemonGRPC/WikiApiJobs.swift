@@ -41,6 +41,11 @@ extension WikiApiServiceProvider {
         /// `review_required.safe_summary`): set in NEEDS_REVIEW and kept on
         /// the CANCELLED job after a cancel from it. nil otherwise.
         public let reviewSummary: String?
+        /// Served `permitted_actions` when the server's answer differs from
+        /// the state's default (a FAILED job whose RETRY is no longer
+        /// permitted serves none — contract § Permitted actions: "RETRY only
+        /// when the server permits it"). nil = derive from the state.
+        public let permittedActionsOverride: [WikiAPIJobAction]?
         public let createdAtMs: Int64
         public let updatedAtMs: Int64
 
@@ -52,6 +57,7 @@ extension WikiApiServiceProvider {
             intent: String?,
             retryOf: String? = nil,
             reviewSummary: String? = nil,
+            permittedActionsOverride: [WikiAPIJobAction]? = nil,
             createdAtMs: Int64,
             updatedAtMs: Int64
         ) {
@@ -62,6 +68,7 @@ extension WikiApiServiceProvider {
             self.intent = intent
             self.retryOf = retryOf
             self.reviewSummary = reviewSummary
+            self.permittedActionsOverride = permittedActionsOverride
             self.createdAtMs = createdAtMs
             self.updatedAtMs = updatedAtMs
         }
@@ -614,7 +621,8 @@ extension WikiApiServiceProvider {
                     $0.safeSummary = reviewSummary
                 }
             }
-            $0.permittedActions = Self.permittedActions(for: state)
+            $0.permittedActions = record.permittedActionsOverride
+                ?? Self.permittedActions(for: state)
         }
     }
 

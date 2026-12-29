@@ -607,6 +607,16 @@ public enum WikiApiJobOperations {
             throw Self.notPermitted(original)
         }
         let originalJobID = JobID(rawValue: original.id)
+        // RETRY is permitted on a FAILED job only until its rework exists:
+        // the FIRST retry's creation is the original job's eligibility
+        // transition (contract § Retry: a retry "reuses proven outputs and
+        // never repeats an uncertain write" — a second retry job from the
+        // same original would repeat that rework). A fresh retry under a NEW
+        // submission id is refused from here on; the receipt-first replay
+        // above is unaffected and still returns the first retry's job.
+        if try queueStore.hasRetryChild(jobID: originalJobID) {
+            throw Self.notPermitted(original)
+        }
         guard let item = try queueStore.item(forJobID: originalJobID) else {
             throw WikiApiFailure(
                 code: .internalError, reason: .unavailable,
@@ -1126,6 +1136,16 @@ public enum WikiApiJobOperations {
         // NEEDS_REVIEW and kept on the CANCELLED job after a cancel from it
         // (contract § Cancellation).
         let reviewSummary = try queueStore.reviewDetail(for: job.id)
+        // A FAILED job whose rework already exists (a retry_of child names
+        // it) no longer permits RETRY — contract § Permitted actions: "RETRY
+        // only when the server permits it" — so the job serves no permitted
+        // actions instead of advertising a refused action.
+        let permittedActionsOverride: [WikiAPIJobAction]?
+        if job.state == .failed, try queueStore.hasRetryChild(jobID: job.id) {
+            permittedActionsOverride = []
+        } else {
+            permittedActionsOverride = nil
+        }
         return WikiApiServiceProvider.JobRecord(
             id: job.id.rawValue,
             wikiID: job.wikiID.rawValue,
@@ -1134,6 +1154,7 @@ public enum WikiApiJobOperations {
             intent: job.intent?.rawValue,
             retryOf: job.retryOf?.rawValue,
             reviewSummary: reviewSummary,
+            permittedActionsOverride: permittedActionsOverride,
             createdAtMs: job.createdAt,
             updatedAtMs: job.updatedAt)
     }
@@ -1151,7 +1172,8 @@ public enum WikiApiJobOperations {
             message: "The job state \(job.state) does not permit \(action)",
             context: .notPermitted(
                 state: state,
-                permitted: WikiApiServiceProvider.permittedActions(for: state)))
+                permitted: job.permittedActionsOverride
+                    ?? WikiApiServiceProvider.permittedActions(for: state)))
     }
 }
 

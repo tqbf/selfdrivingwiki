@@ -2134,6 +2134,25 @@ public final class QueueStore: @unchecked Sendable {
         }
     }
 
+    /// Whether the job already has a retry created from it (`jobs.retry_of`
+    /// names it). The first retry's creation is the failed original's
+    /// RETRY-eligibility transition (contract § Retry: the retry "reuses
+    /// proven outputs and never repeats an uncertain write" — a second retry
+    /// job from the same original would repeat that rework), so the wire's
+    /// RetryJob consults this after the receipt check: a replay returns the
+    /// first retry's job, a fresh retry under a new submission id is refused.
+    public func hasRetryChild(jobID: JobID) throws -> Bool {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.read { db in
+                try Int.fetchOne(
+                    db,
+                    sql: "SELECT 1 FROM jobs WHERE retry_of = ? LIMIT 1;",
+                    arguments: [jobID.rawValue]) != nil
+            }
+        }
+    }
+
     /// Close a job recorded in `CANCELLING` once its attempt has settled —
     /// the engine calls this at the worker's settlement point, where the
     /// worker has RETURNED and no further commit from the attempt is
