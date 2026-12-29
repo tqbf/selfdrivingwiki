@@ -2203,8 +2203,17 @@ final class WikiDaemon: @unchecked Sendable {
         let watermarks = try prepared.map { wikiID, store in
             // Read the cursor first so a concurrent write is eligible for replay.
             let cursor = storeEvents.startCursor(wikiID: wikiID)
+            let changeToken: String
+            do {
+                changeToken = try store.changeToken().rawString
+            } catch {
+                // This boundary previously swallowed the error; log it and rethrow unchanged.
+                DebugLog.store(
+                    "wikiapi-handshake: changeToken failed for wiki \(wikiID.rawValue): \(error)")
+                throw error
+            }
             return DaemonSinkHandshakeWatermark(
-                wikiID: wikiID.rawValue, changeToken: try store.changeToken().rawString,
+                wikiID: wikiID.rawValue, changeToken: changeToken,
                 lastSequence: cursor.sequence)
         }
         return DaemonSinkHandshakeReply(daemonEpoch: daemonEpoch, perWiki: watermarks)

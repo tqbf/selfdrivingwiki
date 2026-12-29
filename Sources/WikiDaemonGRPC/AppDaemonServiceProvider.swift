@@ -4,6 +4,7 @@ import GRPCCore
 import GRPCProtobuf
 import WikiDaemonContract
 import WikiDaemonGRPCContract
+import WikiFSTypes
 
 /// The daemon-side gRPC service implementation for the first slice
 /// (credential admission, capabilities, registry read, registry events).
@@ -493,6 +494,11 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
             return try await body()
         } catch let failure as AppDaemonFailure {
             throw failure.googleRPCStatus(instanceID: servedInstanceID)
+        } catch {
+            // This boundary previously swallowed the error; log it and rethrow unchanged.
+            DebugLog.store(
+                "wikiapi-boundary: app-daemon handler threw \(String(describing: type(of: error))): \(error)")
+            throw error
         }
     }
 
