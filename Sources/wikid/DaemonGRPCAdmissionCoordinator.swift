@@ -206,10 +206,11 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
     ) -> WikiApiServiceProvider {
         var reads = WikiApiServiceProvider.Reads(
             listWikis: { _ in try await listWikisHandler() },
-            // The default page read carries no head version id (the mount
-            // cannot resolve version ids — the documented absence signal);
-            // a mount's sourceReads override replaces it with the
-            // ONE-dispatch pair (see ``getPageRead``).
+            // The default page read serves the app–daemon reply with NO head
+            // version id — the Handlers reply shape carries none — so mounts
+            // that publish version pins override it via sourceReads with the
+            // ONE-dispatch pair (``getPageRead``). nil is the documented
+            // absence signal, never a synthesized id.
             getPage: { session, request in
                 WikiApiServiceProvider.PageRead(
                     reply: try await handlers.getPage(session, request),
