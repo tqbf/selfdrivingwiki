@@ -102,6 +102,16 @@ struct StoreConcurrencyTests {
     /// are immutable once appended (distinct `lastEditedBy` actors defeat
     /// autosave amendment, which rewrites the head version row in place),
     /// so each recorded pair is verified against the final history.
+    ///
+    /// Scheduling discipline (a 3-vCPU CI runner once scheduled the reader
+    /// after the writer's whole loop and failed the suite on zero samples):
+    /// the reader marks itself ready BEFORE its loop and the writer yields
+    /// until that flag flips before the first append; the writer yields
+    /// between appends and keeps appending until the recorder holds a
+    /// minimum sample count, bounded with an explicit "reader never
+    /// scheduled" failure — sample presence never depends on a fixed write
+    /// count. Thrown reads and appends are recorded and re-thrown, never
+    /// skipped.
     @Test func pageWithHeadVersionPairsMetadataWithItsHeadVersionUnderConcurrentWrites() async throws {
         let (store, _) = try makeStore()
         let page = try store.createPage(title: "v0", body: "v0")
@@ -109,53 +119,117 @@ struct StoreConcurrencyTests {
         final class SnapshotRecorder: @unchecked Sendable {
             private let lock = NSLock()
             private var pairs: [(title: String, headID: PageVersionID?)] = []
+            private var readError: Error?
             func record(title: String, headID: PageVersionID?) {
                 lock.withLock { pairs.append((title, headID)) }
             }
+            func failRead(_ error: Error) {
+                lock.withLock { if readError == nil { readError = error } }
+            }
+            var count: Int { lock.withLock { pairs.count } }
             var all: [(title: String, headID: PageVersionID?)] {
                 lock.withLock { pairs }
             }
+            var firstReadError: Error? { lock.withLock { readError } }
         }
-        final class WritesDone: @unchecked Sendable {
+        final class WriterState: @unchecked Sendable {
             private let lock = NSLock()
             private var done = false
-            func finish() { lock.withLock { done = true } }
+            private var appended = 0
+            private var appendError: Error?
+            /// The reader stops the writer early on a thrown read.
+            func stopEarly() { lock.withLock { done = true } }
+            func finish(appends: Int) {
+                lock.withLock {
+                    done = true
+                    appended = appends
+                }
+            }
+            func failAppend(_ error: Error) {
+                lock.withLock {
+                    if appendError == nil { appendError = error }
+                    done = true
+                }
+            }
             var isDone: Bool { lock.withLock { done } }
+            var appendedCount: Int { lock.withLock { appended } }
+            var firstAppendError: Error? { lock.withLock { appendError } }
+        }
+        final class ReaderReady: @unchecked Sendable {
+            private let lock = NSLock()
+            private var ready = false
+            func mark() { lock.withLock { ready = true } }
+            var isReady: Bool { lock.withLock { ready } }
         }
 
         let recorder = SnapshotRecorder()
-        let writesDone = WritesDone()
+        let writer = WriterState()
+        let readerReady = ReaderReady()
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
-                // Distinct actors per append: the autosave-amendment path
-                // rewrites the head version row in place, which would make
-                // version row titles mutable and the pairing unverifiable.
-                for i in 1...20 {
-                    _ = try? store.appendPageVersion(
-                        pageID: page.id, title: "v\(i)", body: "body v\(i)",
-                        expectedHeadVersionID: nil, lastEditedBy: "w\(i)", provenance: [])
-                }
-                writesDone.finish()
-            }
-            group.addTask {
-                while !writesDone.isDone {
-                    if let snapshot = try? await store.pageWithHeadVersion(id: page.id) {
+                // The reader is demonstrably running before the writer's
+                // first append: it marks ready, then enters its loop. The
+                // writer yields (never blocks a pool thread) until the flag
+                // flips — bounded, so a wedged scheduler degrades into the
+                // explicit never-scheduled failure instead of a hang.
+                readerReady.mark()
+                while !writer.isDone {
+                    do {
+                        let snapshot = try await store.pageWithHeadVersion(id: page.id)
                         recorder.record(
                             title: snapshot.page.title,
                             headID: snapshot.headVersionID)
+                    } catch {
+                        recorder.failRead(error)
+                        writer.stopEarly()
+                        return
                     }
                 }
             }
+            group.addTask {
+                // Distinct actors per append defeat autosave amendment,
+                // which rewrites the head version row in place and would
+                // make version row titles mutable and pairing unverifiable.
+                var readyWaits = 0
+                while !readerReady.isReady && readyWaits < 1_000_000 {
+                    readyWaits += 1
+                    await Task.yield()
+                }
+                // Keep appending until the recorder holds enough samples,
+                // bounded so a never-scheduled reader surfaces as the
+                // explicit failure below instead of an infinite loop.
+                var appends = 0
+                while recorder.count < 20 && appends < 2_000 {
+                    appends += 1
+                    do {
+                        _ = try store.appendPageVersion(
+                            pageID: page.id, title: "v\(appends)",
+                            body: "body v\(appends)",
+                            expectedHeadVersionID: nil,
+                            lastEditedBy: "w\(appends)", provenance: [])
+                    } catch {
+                        writer.failAppend(error)
+                        return
+                    }
+                    await Task.yield()
+                }
+                writer.finish(appends: appends)
+            }
         }
+
+        // A thrown read or append fails the test with the error itself.
+        if let error = recorder.firstReadError { throw error }
+        if let error = writer.firstAppendError { throw error }
 
         let titlesByID = Dictionary(
             uniqueKeysWithValues: try store.pageVersionHistory(pageID: page.id)
                 .map { ($0.id, $0.title) })
-        // Every append is a blind write with a distinct title: all 21
-        // version rows exist, and none of the recorded snapshot pairs skew.
-        #expect(titlesByID.count == 21)
+        // Every append is a blind write with a distinct title: the version
+        // rows are the seed plus exactly the appends the writer ran.
+        #expect(titlesByID.count == writer.appendedCount + 1)
         let snapshots = recorder.all
-        #expect(!snapshots.isEmpty)
+        #expect(snapshots.count >= 20,
+                "reader never scheduled: the writer hit its 2,000-append bound with only \(snapshots.count) recorded samples")
         for snapshot in snapshots {
             #expect(titlesByID[snapshot.headID ?? PageVersionID(rawValue: "")] == snapshot.title,
                     "pair skew: title=\(snapshot.title) headID=\(snapshot.headID?.rawValue ?? "nil")")
