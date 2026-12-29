@@ -587,6 +587,11 @@ the whole request succeeds.
 job.
 
 - It reuses proven outputs and never repeats an uncertain write.
+- A job permits `RETRY` while it is `FAILED` and no retry of it exists.
+  Creating the first retry ends the original's eligibility. The original
+  then serves no permitted actions, and a fresh retry of it is
+  `REASON_ACTION_NOT_PERMITTED` after the receipt check. To run the work
+  again, retry the retry job.
 - `retry_of.strategy_changed` tells whether the wiki strategy changed since
   the original.
 - Idempotent by caller, wiki, and `SubmissionId`, with the same rules as
@@ -665,6 +670,13 @@ cannot mix two versions of a conflict. A read that carries a stale
 Both conflict operations are allowed only in `AWAITING_INPUT`. Outside it
 they are `REASON_ACTION_NOT_PERMITTED`, with one exception under Outcomes.
 
+The drift refusal covers page targets and the index target. Before it
+commits, the server rechecks main against the identity the conflict was
+recorded with, and any change is `REASON_CONFLICT_CHANGED`.
+`KeepCurrent` skips this check: dropping a proposal is safe however main
+moved, and that is what lets `KeepCurrent` withdraw a target that was
+deleted on main.
+
 ### Flow and guarantees
 
 1. The client lists conflicts, then reads each text.
@@ -693,7 +705,10 @@ they are `REASON_ACTION_NOT_PERMITTED`, with one exception under Outcomes.
    increases each time the target re-enters conflict after a republish. It
    survives reads and restarts, and the `revision` token covers it. A
    conflict that recurs with identical text therefore has a new token, and
-   an old receipt never resolves the new instance.
+   an old receipt never resolves the new instance. A resolution rebases
+   the proposal's base onto main, so identical text does not recur through
+   the resolve path, and the generation alone makes the token new when the
+   texts are identical.
 
 ### Outcomes
 

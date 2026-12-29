@@ -102,6 +102,15 @@ public struct WikiApiJobEngine: Sendable {
         (@Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID, PageID)
             async throws -> Bool?)?
 
+    /// Whether the index conflict's recorded main index version still equals
+    /// main's current `wiki_index.version` (fail closed: only NULL equals
+    /// NULL) — the stale-review precheck for the wiki-index target. The
+    /// resolve flow runs it BEFORE any resolution body is read or consumed.
+    /// Optional for the same reason as `conflictReviewIsCurrent`.
+    public var indexConflictReviewIsCurrent:
+        (@Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID)
+            async throws -> Bool?)?
+
     public init(
         enqueue: @escaping @Sendable (DaemonSessionStore.SessionContext, QueueItemRequest,
                                       QueueItemDedupeKey) async throws -> QueueItemID,
@@ -128,6 +137,8 @@ public struct WikiApiJobEngine: Sendable {
                     message: "retryMerge is not wired", retryable: true)
             },
         conflictReviewIsCurrent: (@Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID, PageID)
+            async throws -> Bool?)? = nil,
+        indexConflictReviewIsCurrent: (@Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID)
             async throws -> Bool?)? = nil
     ) {
         self.enqueue = enqueue
@@ -138,6 +149,7 @@ public struct WikiApiJobEngine: Sendable {
         self.withdrawConflict = withdrawConflict
         self.retryMerge = retryMerge
         self.conflictReviewIsCurrent = conflictReviewIsCurrent
+        self.indexConflictReviewIsCurrent = indexConflictReviewIsCurrent
     }
 }
 
@@ -1101,6 +1113,14 @@ public enum WikiApiJobOperations {
                     code: .failedPrecondition, reason: .conflictChanged,
                     message: "The conflict changed; list it again and review the new revision")
             }
+            if targetPageID == nil,
+               let indexConflictReviewIsCurrent = engine.indexConflictReviewIsCurrent,
+               try await indexConflictReviewIsCurrent(session, command.wikiID, workspaceID)
+                   == false {
+                throw WikiApiFailure(
+                    code: .failedPrecondition, reason: .conflictChanged,
+                    message: "The conflict changed; list it again and review the new revision")
+            }
             let body = try await resolutionBody(
                 command, conflict: conflict, uploadSessions: uploadSessions)
             try await engine.resolveWorkspaceConflict(
@@ -1480,6 +1500,19 @@ extension WikiApiJobOperations {
                 // check.
                 return try store.workspacePageConflictMatchesRecordedMain(
                     workspaceID: workspaceID, pageID: pageID)
+            },
+            indexConflictReviewIsCurrent: { _, wikiID, workspaceID in
+                guard let store = storeResolver?(WikiID(rawValue: wikiID)) else {
+                    throw WikiApiFailure(
+                        code: .unavailable, reason: .unavailable,
+                        message: "The wiki's store is not open for conflict resolution",
+                        retryable: true)
+                }
+                // The index target's stale-review precheck: the recorded
+                // main index version must still equal main's current index
+                // version (fail closed: only NULL equals NULL).
+                return try store.workspaceIndexConflictMatchesRecordedMain(
+                    workspaceID: workspaceID)
             })
     }
 

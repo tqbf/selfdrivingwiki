@@ -80,7 +80,9 @@ status: done
    verdict: PASS. A doc-comment wording correction followed (`81b64257`).
 8. Final tally: 50 have a passing real-path test. Five need gRPC-Web, a
    browser, or a proxy, and wait for that transport.
-9. Open contract questions for the operator (recorded, not resolved):
+9. Open contract questions for the operator — resolved on 2026-12-29 by
+   `2026-12-29T163000Z-contract-questions-resolved.md` on
+   `feature/conformance-contract-questions`:
    - The U38 rule above: one retry per original job. A `FAILED` retry job
      can itself be retried.
    - U49's premise — "identical base, current, and proposed" on a

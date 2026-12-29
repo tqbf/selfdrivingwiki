@@ -1,6 +1,7 @@
 #if os(macOS)
 import CryptoKit
 import Foundation
+import SQLite3
 import Testing
 import WikiAPIContract
 import WikiDaemonGRPCContract
@@ -951,6 +952,54 @@ struct WikiApiConformanceConflictTests {
         #expect(Set(pageTargets(try publicationTargets(staged))) == Set([pageOne, pageTwo]))
     }
 
+    /// Rule 8 (contract § Flow and guarantees): the review token covers a
+    /// per-target conflict generation, so a conflict that recurs with
+    /// identical text gets a new token. The resolve path rebases the
+    /// proposal's base onto main, so identical text cannot recur through a
+    /// user resolution — this test parks the two generations at the ledger
+    /// directly, with base, current, and proposed IDENTICAL, which is
+    /// exactly the case where a text-derived token would collide. The
+    /// token comes from the real derivation the ledger computes at
+    /// record time (JobConflictToken over job, target, generation, and
+    /// the three texts); nothing is stubbed.
+    @Test func U49_tokenIsGenerationDerivedWhenTextsAreIdentical() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.cleanup() }
+        let source = try fixture.addSourceFile(
+            filename: "submission.md", data: Data("submission bytes".utf8))
+        let item = try fixture.queue.enqueue(QueueItemRequest(
+            queue: .ingestion, wikiID: fixture.wikiID,
+            payload: QueueItemPayload(sourceIDs: [source.id])))
+        let job = try #require(try fixture.queue.job(forQueueItemID: item.id))
+
+        let identicalTexts = QueueStore.JobConflictInput(
+            targetPageID: nil, title: nil,
+            baseText: "base\ntext", currentText: "current\ntext",
+            proposedText: "proposed\ntext")
+        let firstGeneration = try fixture.queue.recordJobConflicts(
+            jobID: job.id, workspaceID: nil, conflicts: [identicalTexts])
+        let secondGeneration = try fixture.queue.recordJobConflicts(
+            jobID: job.id, workspaceID: nil, conflicts: [identicalTexts])
+
+        let generationOne = try #require(firstGeneration.first)
+        let generationTwo = try #require(secondGeneration.first)
+        // Clause: base, current, and proposed are IDENTICAL across the two
+        // generations — the case where a text-derived token would collide.
+        #expect(generationOne.baseText == generationTwo.baseText)
+        #expect(generationOne.currentText == generationTwo.currentText)
+        #expect(generationOne.proposedText == generationTwo.proposedText)
+        // Clause: the per-target generation advanced from 1 to 2.
+        #expect(generationOne.generation == 1)
+        #expect(generationTwo.generation == 2)
+        // Clause: the tokens differ — the generation alone makes the token
+        // new, and the guarantee holds for identical text.
+        #expect(generationOne.revision != generationTwo.revision)
+        // Both tokens are the real derivation of their own row (the
+        // recompute agrees), so the difference comes from the generation.
+        #expect(JobConflictToken.recompute(for: generationOne) == generationOne.revision)
+        #expect(JobConflictToken.recompute(for: generationTwo) == generationTwo.revision)
+    }
+
     // MARK: - U50: KeepCurrent on a deleted page and on the index
 
     /// U50 (:806) — keep the current text on a page deleted on main and on
@@ -1091,6 +1140,148 @@ struct WikiApiConformanceConflictTests {
         #expect(try fixture.uploads.sealedBytes(
             caller: fixture.caller, wikiID: fixture.wikiID.rawValue,
             uploadID: upload.uploadID).bytes == Data("never committed\n".utf8))
+    }
+
+    // MARK: - U52: the index target's drift refusal (schema v62)
+
+    /// U52 for the index target (contract § Outcomes, "including one caused
+    /// by an edit on main"): main's index moves after the review, and the
+    /// resolution of the index conflict is refused REASON_CONFLICT_CHANGED
+    /// even with the target's own valid token. The precheck runs before any
+    /// body read, so the upload is not consumed, no receipt lands, the job
+    /// is unchanged, and the moved index text is still main's text.
+    @Test func U52_indexEditBetweenReviewAndCommitRefusedBeforeAnyBodyRead() async throws {
+        let staged = try stageConflictedJob(
+            conflictPageBodies: [], agentOnlyPageBodies: [], indexMode: .conflict)
+        defer { staged.fixture.cleanup() }
+        let fixture = staged.fixture
+        let indexToken = try #require(staged.indexConflict?.revision)
+        #expect(try #require(try fixture.queue.job(for: staged.jobID)).state == .awaitingInput)
+
+        // An edit on main's index lands after the review: main's index
+        // version moves past the one the conflict was recorded against.
+        try fixture.store.updateWikiIndex(body: "index moved on main")
+        let upload = try sealUpload(staged, requestID: "req-u52-index", body: "never committed\n")
+
+        let driftFailure = try await resolveExpectingFailure(
+            staged, target: .index, revisionHex: indexToken,
+            resolution: .mergedBodyUpload(uploadID: upload.uploadID, sha256: upload.sha256))
+        // The typed failure names the drift.
+        #expect(driftFailure?.reason == .conflictChanged)
+        // The job is unchanged.
+        #expect(try #require(try fixture.queue.job(for: staged.jobID)).state == .awaitingInput)
+        // No receipt for the refused resolution.
+        #expect(try fixture.queue.resolutionReceipt(
+            jobID: staged.jobID, target: "",
+            reviewedRevision: indexToken) == nil)
+        // Nothing committed: the moved text is still main's index text.
+        #expect(try fixture.indexBody() == "index moved on main")
+        // The precheck ran before any body read: the upload is not consumed.
+        #expect(try fixture.uploads.sealedBytes(
+            caller: fixture.caller, wikiID: fixture.wikiID.rawValue,
+            uploadID: upload.uploadID).bytes == Data("never committed\n".utf8))
+    }
+
+    /// Run one raw SQL batch against a SQLite file — the fixture helper for
+    /// schema-shape manipulations no public store API offers (the v61 row
+    /// shape this suite's legacy-conflict test reproduces).
+    private func execute(_ sql: String, at databaseURL: URL) throws {
+        var database: OpaquePointer?
+        guard sqlite3_open(databaseURL.path, &database) == SQLITE_OK else {
+            throw WikiStoreError.open("could not open sqlite fixture")
+        }
+        defer { sqlite3_close(database) }
+        sqlite3_busy_timeout(database, 5000)
+        guard sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK else {
+            let message = database.flatMap { sqlite3_errmsg($0) }.map { String(cString: $0) } ?? "unknown"
+            throw WikiStoreError.sqlite(code: -1, message: message)
+        }
+    }
+
+    /// The KeepCurrent exemption is deliberate: dropping a proposal is safe
+    /// however main moved, and the contract's keep_current holds when the
+    /// page does not exist on main. A drifted index resolved with
+    /// KeepCurrent therefore still succeeds — the index publishes nothing
+    /// and the moved text stays.
+    @Test func U52_keepCurrentOnDriftedIndexStillSucceeds() async throws {
+        let staged = try stageConflictedJob(
+            conflictPageBodies: [], agentOnlyPageBodies: [], indexMode: .conflict)
+        defer { staged.fixture.cleanup() }
+        let fixture = staged.fixture
+        let indexToken = try #require(staged.indexConflict?.revision)
+
+        // Main's index moves after the review — drift that would refuse an
+        // accept/merge resolution.
+        try fixture.store.updateWikiIndex(body: "index moved on main")
+
+        let jobRecord = try await resolve(
+            staged, target: .index, revisionHex: indexToken, resolution: .keepCurrent)
+        // Clause: KeepCurrent on a drifted index still succeeds.
+        #expect(jobRecord.state == "SUCCEEDED")
+        // Nothing published for the index target: the moved text stays.
+        #expect(try fixture.indexBody() == "index moved on main")
+        // The served publication lists no targets at all — the withdrawn
+        // index commits no version and is absent.
+        let changes = try WikiApiJobOperations.listChanges(
+            .init(
+                caller: .init(login: fixture.caller, connectionID: "fixture-connection"),
+                wikiID: fixture.wikiID.rawValue, jobID: staged.jobID.rawValue,
+                pageSize: 50, cursor: nil),
+            queueStore: fixture.queue)
+        #expect(changes.changes.isEmpty)
+    }
+
+    /// The v61-migrated row shape: a legacy index conflict carries no
+    /// recorded main index version (the column predates it). The precheck
+    /// fails closed — recorded NULL against a main that has an index is
+    /// drift — so an Accept with an uploaded body is refused
+    /// REASON_CONFLICT_CHANGED before any body read: no receipt, the job
+    /// unchanged, nothing committed, the upload not consumed. KeepCurrent
+    /// on the same NULL row still succeeds — the way out for a legacy
+    /// conflict.
+    @Test func U52_legacyIndexConflictRowFailsClosedUntilItIsReparked() async throws {
+        let staged = try stageConflictedJob(
+            conflictPageBodies: [], agentOnlyPageBodies: [], indexMode: .conflict)
+        defer { staged.fixture.cleanup() }
+        let fixture = staged.fixture
+        let indexToken = try #require(staged.indexConflict?.revision)
+
+        // The store holds the row alive; NULL its recorded main version
+        // directly (the shape a v61-migrated row has).
+        try execute(
+            "UPDATE workspace_index_conflicts SET main_index_version = NULL;",
+            at: fixture.directory.appendingPathComponent("wiki.sqlite"))
+
+        // Accept with an uploaded body and the row's own valid token: the
+        // recorded NULL against a main that HAS an index is drift.
+        let upload = try sealUpload(staged, requestID: "req-u52-legacy", body: "never committed\n")
+        let failure = try await resolveExpectingFailure(
+            staged, target: .index, revisionHex: indexToken,
+            resolution: .mergedBodyUpload(uploadID: upload.uploadID, sha256: upload.sha256))
+        // Clause: the fail-closed refusal carries REASON_CONFLICT_CHANGED.
+        #expect(failure?.reason == .conflictChanged)
+        // Clause: the job is unchanged.
+        #expect(try #require(try fixture.queue.job(for: staged.jobID)).state == .awaitingInput)
+        // Clause: no receipt for the refused resolution.
+        #expect(try fixture.queue.resolutionReceipt(
+            jobID: staged.jobID, target: "",
+            reviewedRevision: indexToken) == nil)
+        // Clause: nothing commits — the reviewed index text is still main's.
+        #expect(try fixture.indexBody().contains("Line Two user"))
+        // Clause: the uploaded body is NOT consumed — the precheck ran
+        // before any body read.
+        #expect(try fixture.uploads.sealedBytes(
+            caller: fixture.caller, wikiID: fixture.wikiID.rawValue,
+            uploadID: upload.uploadID).bytes == Data("never committed\n".utf8))
+
+        // The way out: KeepCurrent on the same NULL row succeeds (the
+        // exemption drops the proposal without reading main's identity).
+        let jobRecord = try await resolve(
+            staged, target: .index, revisionHex: indexToken, resolution: .keepCurrent)
+        // Clause: KeepCurrent on a legacy NULL row still succeeds.
+        #expect(jobRecord.state == "SUCCEEDED")
+        // The withdrawn index published nothing: main's text stays.
+        #expect(try fixture.indexBody().contains("Line Two user"))
     }
 }
 #endif
