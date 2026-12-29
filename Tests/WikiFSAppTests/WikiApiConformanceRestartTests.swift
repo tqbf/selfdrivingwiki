@@ -486,6 +486,25 @@ struct WikiApiConformanceRestartTests {
     /// again, and ListJobChanges shows none. Both interrupts land while
     /// publication is in progress (the item still RUNNING), and neither
     /// leaves a partial count.
+    /// The U8 restart rows, at five-page scale, on the real provider +
+    /// engine + ListJobChanges RPC path. Sub-arms (a) and (b) interrupt
+    /// between the publication's store commit and the job settlement. Sub-arm
+    /// (c) interrupts BEFORE any publication write: the restart lands while
+    /// the proposal is final, the merge is pending, and the stage is claimed
+    /// — nothing has been written to the wiki.
+    ///
+    /// A mid-WRITE interruption (inside the page writes themselves) is not
+    /// observable in-process: the five pages publish inside ONE store
+    /// transaction — `GRDBWikiStore.mergeWorkspace` runs in a single
+    /// `mutateBatch` — so a crash inside it commits none of them (SQLite
+    /// rolls the whole transaction back). The store has no fault-injection
+    /// seam on the publish path, and none was added. The transaction's
+    /// all-or-none behavior is pinned at store level by
+    /// `WorkspaceMergeCompletenessTests.conflictParkReturnsEmptyAndNoLogEntry`
+    /// (a merge that cannot complete publishes nothing and appends no
+    /// change-log entry) and by
+    /// `DaemonIngestionPublicationTests.publishOnlyValidatedWork` (a failed
+    /// or cancelled publication leaves the main wiki untouched).
     @Test("U8 restart during publication of five pages: ListJobChanges shows all five or none, never partial")
     func restartDuringPublicationShowsAllFiveOrNone() async throws {
         // Sub-arm (a): the publication's ledger record landed before the
@@ -595,6 +614,63 @@ struct WikiApiConformanceRestartTests {
                 #expect(try restarted.wiki.pageVersionHistory(pageID: pageID).count == 1)
             }
             #expect(try publicationRecords(restarted.queue, jobID: jobID).isEmpty)
+            _ = await restarted.engine.shutdownForHandoff()
+        }
+
+        // Sub-arm (c): the interruption lands BEFORE any publication write —
+        // the proposal is final, the merge pending, the stage claimed, and
+        // `publishIngestion` is never invoked before the restart. The
+        // restarted daemon re-runs the stage; nothing has been written.
+        do {
+            let rpc = try await RpcFixture.make(agentRuns: false, engineRuns: false)
+            defer { Task { await rpc.stop(); rpc.sandbox.cleanup() } }
+            let bearer = try rpc.client.bearer(connectionID: "u8-restart-c")
+            let submitted = try await rpc.client.submitInline(
+                wikiID: rpc.wikiID, submissionID: "01JU8SUBMISSION000000000004",
+                data: Data(String(repeating: "# U8 restart arm c\n", count: 600).utf8),
+                convert: false, bearer: bearer)
+            let jobID = JobID(rawValue: submitted.job.jobID.value)
+            let item = try #require(try rpc.queue.item(forJobID: jobID))
+            // Publication in progress, pre-write: the stage claimed, the full
+            // proposal staged, the merge pending. `publishIngestion` is
+            // deliberately NOT called — the restart interrupts before it.
+            try rpc.queue.markRunning(id: item.id, providerID: ProviderID(rawValue: "restart-fixture"))
+            let workspace = try rpc.wiki.beginIngestionWorkspace(
+                for: QueueAttemptID(itemID: item.id, attempt: item.attempt),
+                sources: [.init(try #require(try rpc.wiki.listSources().first))], replacing: nil)
+            let original = try rpc.wiki.getWikiIndex().body
+            try rpc.wiki.setWorkspaceIndexBody(workspaceID: workspace, indexBody: "agent", indexBaseVersion: original)
+            for number in 1...5 {
+                _ = try rpc.wiki.stageWorkspacePage(
+                    workspaceID: workspace, pageID: PageID(rawValue: ULID.generate()),
+                    title: "U8 page \(number)", body: "content",
+                    author: nil, provenance: [], expectation: .unrestricted)
+            }
+            #expect(try rpc.wiki.workspaceSummary(id: workspace)?.status == .open)
+
+            // Restart: the real handoff + startup sequence. The publication
+            // store operation (`workspaceMergeRecordingVersions`) had not run.
+            let restarted = try await rpc.restart(engineRuns: true)
+
+            // The row names the RPC: ListJobChanges shows none — the page
+            // targets it lists are empty, because nothing was written.
+            let changes = try await rpc.client.listJobChanges(
+                wikiID: rpc.wikiID, jobID: jobID.rawValue, bearer: bearer)
+            let pageTargets = changes.changes.compactMap { change -> String? in
+                if case .page(let pageID) = change.target { return pageID.value }
+                return nil
+            }
+            #expect(pageTargets.count == 5 || pageTargets.count == 0)
+            #expect(pageTargets.isEmpty)
+
+            // In the store: every one of the five pages has zero published
+            // versions — absent from main, and the index unchanged.
+            for number in 1...5 {
+                #expect(try restarted.wiki.resolveTitleToID("U8 page \(number)") == nil)
+            }
+            #expect(try restarted.wiki.getWikiIndex().body == original)
+            // The proposal is unmerged: the publication write never happened.
+            #expect(try restarted.wiki.workspaceSummary(id: workspace)?.status == .open)
             _ = await restarted.engine.shutdownForHandoff()
         }
     }
