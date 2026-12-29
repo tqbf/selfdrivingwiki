@@ -1014,6 +1014,18 @@ public enum WikiApiJobOperations {
             guard let text = String(data: staged.bytes, encoding: .utf8) else {
                 throw WikiApiFailure.invalidRequest("The merged-body upload must be UTF-8 Markdown")
             }
+            // The commit revalidates and consumes the upload (contract
+            // § Flow and guarantees rule 7): same caller and wiki, sealed,
+            // unexpired, digest matching, not already consumed — one sealed
+            // upload backs exactly one resolution, and the consume happens
+            // only after every earlier check passed, so a losing resolution
+            // consumes nothing (§ Outcomes). An upload that expired between
+            // staging and this commit fails here with
+            // `REASON_UPLOAD_EXPIRED`, before anything is written; an upload
+            // another resolution consumed fails `REASON_UPLOAD_NOT_FOUND`.
+            _ = try uploadSessions.consumeSealedBytes(
+                caller: command.caller.login, wikiID: command.wikiID,
+                uploadID: uploadID, expectedSHA256: sha256)
             return text
         }
     }

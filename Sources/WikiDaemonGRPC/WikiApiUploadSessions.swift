@@ -239,6 +239,41 @@ public final class WikiApiUploadSessions: @unchecked Sendable {
         }
     }
 
+    // MARK: - Resolution-body consumption
+
+    /// Consume one sealed upload as a conflict-resolution body (contract
+    /// § Flow and guarantees rule 7): same caller and wiki, sealed,
+    /// unexpired, digest matching, and not already consumed — one sealed
+    /// upload backs exactly one resolution. Every check runs BEFORE the
+    /// consume, so a losing resolution (wrong digest, unsealed, expired)
+    /// consumes nothing; a successful consume discards the record, so every
+    /// later read of the upload — a second resolution or a submission
+    /// (§ Uploads: usable "until a conflict resolution consumes it") —
+    /// answers `REASON_UPLOAD_NOT_FOUND`, an expired one
+    /// `REASON_UPLOAD_EXPIRED` (§ Outcomes).
+    public func consumeSealedBytes(
+        caller: String, wikiID: String, uploadID: String, expectedSHA256: Data
+    ) throws -> (bytes: Data, sha256: Data) {
+        let now = clock()
+        return try state.sync {
+            let session = try resolvedSession(
+                caller: caller, wikiID: wikiID, id: uploadID, now: now)
+            guard let sealed = session.sealedSHA256Hex else {
+                throw WikiApiFailure(
+                    code: .failedPrecondition, reason: .uploadNotFinished,
+                    message: "Upload \(uploadID) is not sealed")
+            }
+            let requested = expectedSHA256.map { String(format: "%02x", $0) }.joined()
+            guard sealed == requested else {
+                throw Self.digestMismatch(uploadID)
+            }
+            // The commit's consume: the upload ceases to exist for every
+            // later use.
+            discardLocked(session)
+            return (session.bytes, Data(Array<UInt8>(hex: sealed)))
+        }
+    }
+
     // MARK: - Internals
 
     /// Resolve the caller-and-wiki-owned session for one id, throwing the
