@@ -300,9 +300,9 @@ public enum WikiApiJobOperations {
             if let recorded = receipt.commandDigest, recorded != digest {
                 throw Self.submissionConflict(receipt.jobID)
             }
-            return record(
+            return try record(
                 try requireJob(receipt.jobID, queueStore: queueStore),
-                receipt: receipt)
+                receipt: receipt, queueStore: queueStore)
         }
 
         // Crash recovery BEFORE any input work: a previous attempt may have
@@ -319,7 +319,7 @@ public enum WikiApiJobOperations {
             let receipt = try queueStore.recordSubmissionReceipt(
                 callerID: caller, wikiID: wiki, submissionID: submission, jobID: job.id,
                 commandDigest: digest)
-            return record(job, receipt: receipt)
+            return try record(job, receipt: receipt, queueStore: queueStore)
         }
 
         // Resolve the input to the stored source(s) the queue item names.
@@ -390,7 +390,7 @@ public enum WikiApiJobOperations {
         let receipt = try queueStore.recordSubmissionReceipt(
             callerID: caller, wikiID: wiki, submissionID: submission, jobID: job.id,
             commandDigest: digest)
-        return record(job, receipt: receipt)
+        return try record(job, receipt: receipt, queueStore: queueStore)
     }
 
     /// The changed-command replay failure: FAILED_PRECONDITION with
@@ -414,8 +414,9 @@ public enum WikiApiJobOperations {
             wikiID: WikiID(rawValue: command.wikiID),
             submissionID: SubmissionID(rawValue: command.submissionID))
         guard let receipt else { return nil }
-        return record(
-            try requireJob(receipt.jobID, queueStore: queueStore), receipt: receipt)
+        return try record(
+            try requireJob(receipt.jobID, queueStore: queueStore),
+            receipt: receipt, queueStore: queueStore)
     }
 
     // MARK: - ListJobs
@@ -439,7 +440,8 @@ public enum WikiApiJobOperations {
         let pageSize = Int(command.pageSize)
         let page = Array(all.prefix(pageSize))
         let records = try page.map { row -> WikiApiServiceProvider.JobRecord in
-            record(row, receipt: try queueStore.submissionReceipt(forJobID: row.id))
+            try record(row, receipt: try queueStore.submissionReceipt(forJobID: row.id),
+                       queueStore: queueStore)
         }
         // A short page is not the end; only an absent cursor is.
         let nextCursor: String? = page.count < all.count
@@ -540,11 +542,16 @@ public enum WikiApiJobOperations {
             // changes nothing on the ledger.
             throw notPermitted(job, action: "cancel")
         case .needsReview:
-            // Nothing the engine can transition; the current state is the
-            // honest answer (idempotent, no error). NEEDS_REVIEW is not
-            // reachable in this build yet (it arrives with the job
-            // operations' proof writes).
-            return job
+            // Contract § Cancellation: a cancel from NEEDS_REVIEW ends
+            // CANCELLED and keeps `review_required` as a persistent warning.
+            // The ledger's ONE-TRANSACTION write carries the CANCELLED
+            // transition and keeps `jobs.review_detail` — the warning the
+            // no-proof close recorded — so the cancelled job still says what
+            // could not be proven. It makes no claim about what the
+            // uncertain step did.
+            let jobID = JobID(rawValue: job.id)
+            _ = try queueStore.cancelJobNeedsReview(jobID)
+            return try reRead(jobID, queueStore: queueStore)
         case .succeeded, .failed, .cancelled:
             // A cancel on a finished job returns that finished job and is
             // not an error (contract § Cancellation).
@@ -582,8 +589,9 @@ public enum WikiApiJobOperations {
             if let recorded = receipt.commandDigest, recorded != digest {
                 throw Self.submissionConflict(receipt.jobID)
             }
-            return record(
-                try requireJob(receipt.jobID, queueStore: queueStore), receipt: receipt)
+            return try record(
+                try requireJob(receipt.jobID, queueStore: queueStore),
+                receipt: receipt, queueStore: queueStore)
         }
 
         guard let state = JobState(rawValue: original.state) else {
@@ -618,7 +626,7 @@ public enum WikiApiJobOperations {
                 callerID: retryCaller, wikiID: retryWiki,
                 submissionID: retrySubmission, jobID: retryJob.id,
                 commandDigest: digest)
-            return record(retryJob, receipt: receipt)
+            return try record(retryJob, receipt: receipt, queueStore: queueStore)
         }
         var request = QueueItemRequest(
             queue: item.queue, wikiID: retryWiki, payload: item.payload)
@@ -1090,7 +1098,8 @@ public enum WikiApiJobOperations {
            receipt.callerID != CallerID(rawValue: command.caller.login) {
             throw notFound(command.jobID)
         }
-        return record(job, receipt: try queueStore.submissionReceipt(forJobID: id))
+        return try record(job, receipt: try queueStore.submissionReceipt(forJobID: id),
+                          queueStore: queueStore)
     }
 
     static func requireJob(_ id: JobID, queueStore: QueueStore) throws -> JobRecord {
@@ -1105,20 +1114,26 @@ public enum WikiApiJobOperations {
     static func reRead(
         _ id: JobID, queueStore: QueueStore
     ) throws -> WikiApiServiceProvider.JobRecord {
-        record(try requireJob(id, queueStore: queueStore),
-               receipt: try queueStore.submissionReceipt(forJobID: id))
+        try record(try requireJob(id, queueStore: queueStore),
+                   receipt: try queueStore.submissionReceipt(forJobID: id),
+                   queueStore: queueStore)
     }
 
     static func record(
-        _ job: JobRecord, receipt: SubmissionReceipt?
-    ) -> WikiApiServiceProvider.JobRecord {
-        WikiApiServiceProvider.JobRecord(
+        _ job: JobRecord, receipt: SubmissionReceipt?, queueStore: QueueStore
+    ) throws -> WikiApiServiceProvider.JobRecord {
+        // The NEEDS_REVIEW persistent warning rides every read: non-nil in
+        // NEEDS_REVIEW and kept on the CANCELLED job after a cancel from it
+        // (contract § Cancellation).
+        let reviewSummary = try queueStore.reviewDetail(for: job.id)
+        return WikiApiServiceProvider.JobRecord(
             id: job.id.rawValue,
             wikiID: job.wikiID.rawValue,
             submissionID: receipt?.submissionID.rawValue,
             state: job.state.rawValue,
             intent: job.intent?.rawValue,
             retryOf: job.retryOf?.rawValue,
+            reviewSummary: reviewSummary,
             createdAtMs: job.createdAt,
             updatedAtMs: job.updatedAt)
     }

@@ -737,6 +737,18 @@ public final class QueueStore: @unchecked Sendable {
             }
         }
 
+        // v16: the NEEDS_REVIEW persistent warning. `review_detail` carries
+        // the safe display summary recorded when a close enters NEEDS_REVIEW
+        // without proof; a cancel from NEEDS_REVIEW keeps it as a persistent
+        // warning on the CANCELLED job (contract § Cancellation and the Job
+        // proto's `review_required`). Additive + column-guarded like v15.
+        m.registerMigration("v16_job_review_detail") { db in
+            let jobColumns = Set(try db.columns(in: "jobs").map(\.name))
+            if !jobColumns.contains("review_detail") {
+                try db.execute(sql: "ALTER TABLE jobs ADD COLUMN review_detail TEXT;")
+            }
+        }
+
         return m
     }()
 
@@ -1032,10 +1044,12 @@ public final class QueueStore: @unchecked Sendable {
     /// Returns nil (writing nothing) when `to` is not a legal transition
     /// from the row's current state; a job-side caller that REQUIRES the
     /// transition uses ``setJobState(_:to:)`` which throws instead.
-    /// `force` bypasses the legality check for exactly ONE sanctioned case:
-    /// the restart-recovery RUNNING → QUEUED the contract adds to the
-    /// transition table (crash recovery closes the attempt and enqueues a
-    /// fresh one in the same write).
+    /// `force` bypasses the legality check for the sanctioned recovery
+    /// closes only: the restart-recovery RUNNING → QUEUED (the contract's
+    /// recovery addendum) and the recovery row-5 SUCCEEDED close of a job
+    /// whose final stage is proven complete but whose RUNNING marker the
+    /// same start-up already reset to QUEUED (the recorded restart state the
+    /// row reads is the pre-reset one).
     @discardableResult
     private static func applyJobTransition(
         _ db: Database, jobID: JobID, to target: JobState, at now: Int64,
@@ -2061,6 +2075,65 @@ public final class QueueStore: @unchecked Sendable {
         return record
     }
 
+    /// Cancel a job that sits in `NEEDS_REVIEW` (contract § Cancellation:
+    /// "A cancel from `NEEDS_REVIEW` ends `CANCELLED` and keeps
+    /// `review_required` as a persistent warning"): the `CANCELLED`
+    /// transition in ONE write, keeping `jobs.review_detail` — the warning
+    /// recorded when the no-proof close entered NEEDS_REVIEW — so the
+    /// cancelled job still carries it. It makes no claim about what the
+    /// uncertain step did (nothing is settled, superseded, or published).
+    @discardableResult
+    public func cancelJobNeedsReview(_ id: JobID) throws -> JobRecord {
+        var change: JobChangeNotification?
+        let record: JobRecord? = try Self.wrap {
+            let queue = try self.queue()
+            let result = try queue.write({ (db: Database) -> JobRecord? in
+                guard let row = try Row.fetchOne(
+                    db, sql: "SELECT state FROM jobs WHERE id = ?;",
+                    arguments: [id.rawValue]) else {
+                    return nil
+                }
+                let current = JobState(rawValue: row["state"] as String) ?? .queued
+                guard current.canTransition(to: .cancelled) else {
+                    throw QueueStoreError.sqlite(
+                        code: -1,
+                        message: "Invalid job state transition: \(current.rawValue) → CANCELLED")
+                }
+                guard let notification = try Self.applyJobTransition(
+                    db, jobID: id, to: .cancelled, at: Self.nowMillis()) else {
+                    return nil
+                }
+                change = notification
+                let updated = try Row.fetchOne(
+                    db, sql: "SELECT \(Self.jobSelectColumns) FROM jobs WHERE id = ?;",
+                    arguments: [id.rawValue])
+                return try updated.map { try Self.readJob(from: $0) }
+            })
+            return result
+        }
+        notifyJobChange(change)
+        guard let record else {
+            throw QueueStoreError.sqlite(code: -1, message: "job \(id.rawValue) vanished during its cancel write")
+        }
+        return record
+    }
+
+    /// The NEEDS_REVIEW persistent warning recorded on the job, if any —
+    /// the wire's `review_required` summary. Non-nil in NEEDS_REVIEW and,
+    /// after a cancel from it, on the CANCELLED job (contract §
+    /// Cancellation).
+    public func reviewDetail(for id: JobID) throws -> String? {
+        try Self.wrap {
+            let queue = try self.queue()
+            return try queue.read { db in
+                try String.fetchOne(
+                    db,
+                    sql: "SELECT review_detail FROM jobs WHERE id = ?;",
+                    arguments: [id.rawValue])
+            }
+        }
+    }
+
     /// Close a job recorded in `CANCELLING` once its attempt has settled —
     /// the engine calls this at the worker's settlement point, where the
     /// worker has RETURNED and no further commit from the attempt is
@@ -2122,8 +2195,16 @@ public final class QueueStore: @unchecked Sendable {
                         db, jobID: jobID, to: .cancelled, at: Self.nowMillis())
                     return change?.state
                 }
+                // No proof what the attempt did: NEEDS_REVIEW, with the
+                // persistent warning recorded in the same transaction so the
+                // state and its reason cannot disagree.
                 change = try Self.applyJobTransition(
                     db, jobID: jobID, to: .needsReview, at: Self.nowMillis())
+                if change != nil {
+                    try db.execute(
+                        sql: "UPDATE jobs SET review_detail = ? WHERE id = ?;",
+                        arguments: [Self.reviewRequiredSummary, jobID.rawValue])
+                }
                 return change?.state
             }
         }
@@ -2147,6 +2228,49 @@ public final class QueueStore: @unchecked Sendable {
     SELECT 1 FROM job_changes
     WHERE job_id = ? AND state = ? AND detail IS NOT NULL LIMIT 1;
     """
+
+    /// The safe display summary every no-proof NEEDS_REVIEW close records in
+    /// `jobs.review_detail`, and which a later cancel from NEEDS_REVIEW
+    /// keeps as the persistent `review_required` warning (contract §
+    /// Cancellation). One constant so every producer and the wire mapping
+    /// agree on what the warning says.
+    static let reviewRequiredSummary = "The server cannot prove what the interrupted step did."
+
+    /// The conversion-commit proof (recovery row 5): an attempt report
+    /// target output for the job's item whose decoded result carries a
+    /// created-version reference — the row the extraction path writes ONLY
+    /// after persistence returned the created Markdown version. Decoding
+    /// runs in Swift (typed `QueueTargetResult`), not SQL string matching;
+    /// a row whose stored shape no longer decodes is skipped, not commit
+    /// evidence — unparseable legacy rows must never read as proof.
+    static func conversionCommitProofExists(
+        _ db: Database, jobID: JobID
+    ) throws -> Bool {
+        let results = try String.fetchAll(
+            db,
+            sql: """
+            SELECT t.result FROM queue_attempt_report_targets t
+            JOIN queue_items i ON i.id = t.item_id
+            WHERE i.job_id = ? AND t.result IS NOT NULL;
+            """,
+            arguments: [jobID.rawValue])
+        for raw in results {
+            // A row whose stored shape no longer decodes is skipped, not
+            // commit evidence — unparseable legacy rows must never read as
+            // proof, so treating the decode failure as "no result here" is
+            // the correct interpretation, not a swallowed error.
+            // swiftlint:disable:next silent_try_optional
+            guard let decoded = try? Self.decodeReportValue(
+                QueueTargetResult.self, from: raw) else {
+                continue
+            }
+            if case .outputReference(let reference) = decoded,
+                reference.versionID != nil {
+                return true
+            }
+        }
+        return false
+    }
 
     /// The stop-fact proof query: the CURRENT attempt of the job's item
     /// recorded `stoppedBeforePublicationOutcome`. Keyed to the item's live
@@ -2235,7 +2359,45 @@ public final class QueueStore: @unchecked Sendable {
                     }
                 }
 
-                // Leg 2: worker-less QUEUED/RUNNING jobs (no item queued or
+                // Leg 2 (recovery row 5): a convert job whose conversion is
+                // PROVEN committed — the attempt report carries the
+                // created-version reference the extraction path records ONLY
+                // after persistence returned it. `SUCCEEDED` without
+                // re-running the stage, and the item settles completed in the
+                // same write so the dispatch scan cannot repeat the
+                // conversion. A stale RUNNING/reset-QUEUED marker on the item
+                // does not defeat the proof (row 4's rule); the restart's
+                // reset-to-queued ran before this recovery, so the item is
+                // typically queued here.
+                let provenConvertRows = try Row.fetchAll(
+                    db,
+                    sql: """
+                    SELECT id FROM jobs
+                    WHERE state IN (?, ?) AND intent = ?
+                    """,
+                    arguments: [
+                        JobState.queued.rawValue, JobState.running.rawValue,
+                        JobIntent.convert.rawValue,
+                    ])
+                for row in provenConvertRows {
+                    let jobID = JobID(rawValue: row["id"] as String? ?? "")
+                    guard try Self.conversionCommitProofExists(db, jobID: jobID) else {
+                        continue
+                    }
+                    if try Self.applyJobTransition(
+                        db, jobID: jobID, to: .succeeded, at: now, force: true) != nil {
+                        closed += 1
+                    }
+                    try db.execute(
+                        sql: """
+                        UPDATE queue_items
+                        SET state = 'completed', finished_at = ?
+                        WHERE job_id = ? AND state IN ('queued', 'running');
+                        """,
+                        arguments: [now, jobID.rawValue])
+                }
+
+                // Leg 3: worker-less QUEUED/RUNNING jobs (no item queued or
                 // running behind them — including a missing item row).
                 let workerlessRows = try Row.fetchAll(
                     db,
@@ -2259,6 +2421,13 @@ public final class QueueStore: @unchecked Sendable {
                     if try Self.applyJobTransition(
                         db, jobID: jobID, to: target, at: now) != nil {
                         closed += 1
+                        if target == .needsReview {
+                            // No proof what the dead republish did: record the
+                            // persistent warning in the same transaction.
+                            try db.execute(
+                                sql: "UPDATE jobs SET review_detail = ? WHERE id = ?;",
+                                arguments: [Self.reviewRequiredSummary, jobID.rawValue])
+                        }
                     }
                 }
                 return closed

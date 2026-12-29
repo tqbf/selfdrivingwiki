@@ -37,6 +37,10 @@ extension WikiApiServiceProvider {
         public let state: String
         public let intent: String?
         public let retryOf: String?
+        /// The NEEDS_REVIEW persistent warning (the wire's
+        /// `review_required.safe_summary`): set in NEEDS_REVIEW and kept on
+        /// the CANCELLED job after a cancel from it. nil otherwise.
+        public let reviewSummary: String?
         public let createdAtMs: Int64
         public let updatedAtMs: Int64
 
@@ -47,6 +51,7 @@ extension WikiApiServiceProvider {
             state: String,
             intent: String?,
             retryOf: String? = nil,
+            reviewSummary: String? = nil,
             createdAtMs: Int64,
             updatedAtMs: Int64
         ) {
@@ -56,6 +61,7 @@ extension WikiApiServiceProvider {
             self.state = state
             self.intent = intent
             self.retryOf = retryOf
+            self.reviewSummary = reviewSummary
             self.createdAtMs = createdAtMs
             self.updatedAtMs = updatedAtMs
         }
@@ -594,6 +600,19 @@ extension WikiApiServiceProvider {
             $0.state = state
             if let retryOf = record.retryOf {
                 $0.retryOf = .with { $0.originalJobID = .with { $0.value = retryOf } }
+            }
+            // The NEEDS_REVIEW persistent warning: set in NEEDS_REVIEW and
+            // kept on the CANCELLED job after a cancel from it (contract §
+            // Cancellation). The stage names the job's own work kind — the
+            // step whose outcome could not be proven.
+            if let reviewSummary = record.reviewSummary {
+                $0.reviewRequired = .with {
+                    // The ledger's intent raw value (no WikiFSCore import
+                    // here): the conversion intent names the conversion
+                    // stage, everything else the ingestion stage.
+                    $0.stage = record.intent == "convert" ? .conversion : .ingestion
+                    $0.safeSummary = reviewSummary
+                }
             }
             $0.permittedActions = Self.permittedActions(for: state)
         }
