@@ -2304,7 +2304,7 @@ public final class QueueStore: @unchecked Sendable {
     """
 
     /// Restart recovery for interrupted job lifecycles — ONE transaction, at
-    /// engine start next to ``resetRunningToQueued()``, two legs:
+    /// engine start next to ``resetRunningToQueued()``, four legs:
     ///
     /// Leg 1 — jobs recorded in `CANCELLING` (restart row "A cancel is
     /// recorded on a running job, then a restart. … The job is never
@@ -2319,7 +2319,32 @@ public final class QueueStore: @unchecked Sendable {
     /// `NEEDS_REVIEW`. A pruned item row keys no stop-fact, so it recovers
     /// through the ladder's no-proof leg.
     ///
-    /// Leg 2 — worker-less publishing jobs: a job in `QUEUED` or `RUNNING`
+    /// Leg 1b — proven-not-committed fresh attempt (restart row 2's
+    /// proven-not-committed leg): a non-cancelling job whose UNSETTLED
+    /// attempt (item still queued or running) carries the provider's
+    /// stop-fact (``stoppedBeforePublicationOutcome`` — the attempt failed
+    /// before its merge committed) and whose ledger holds no publication
+    /// proof. The contract closes it "QUEUED with a fresh attempt … in the
+    /// same write that closes the attempt and enqueues a fresh one": the
+    /// stop-fact row IS the closed attempt (it records the finish), so this
+    /// leg enqueues the fresh one — the item's attempt increments — and, in
+    /// the standalone path where the reset mirror has not yet run, returns
+    /// the job from RUNNING to QUEUED (the recovery-only forced transition).
+    /// A stale fact from an earlier attempt cannot fire this leg: the
+    /// stop-fact query is keyed to the item's live attempt. The engine's
+    /// reset runs before recovery at startup, so a crashed mid-run job
+    /// usually arrives QUEUED already; the bump is the leg's own write.
+    ///
+    /// Leg 2 — a convert job whose conversion is PROVEN committed (recovery
+    /// row 5): the attempt report carries the created-version reference the
+    /// extraction path records only after persistence returned it. The job
+    /// closes `SUCCEEDED` without re-running the stage, and the item settles
+    /// completed in the same write so the dispatch scan cannot repeat the
+    /// conversion. A stale RUNNING or reset-QUEUED marker on the item does
+    /// not defeat the proof (row 4's rule); Leg 1b ran first, so the item is
+    /// typically queued here.
+    ///
+    /// Leg 3 — worker-less publishing jobs: a job in `QUEUED` or `RUNNING`
     /// whose linked item is terminal (or missing) has no live worker and no
     /// settle driver — the resolve republish that forced the state died
     /// mid-flight at the crash. A publication row proves committed →
@@ -2378,6 +2403,54 @@ public final class QueueStore: @unchecked Sendable {
                     }
                 }
 
+                // Leg 1b: proven-not-committed fresh attempt — an unsettled
+                // attempt whose stop-fact proves it committed nothing, with
+                // no cancellation and no publication proof.
+                let stopFactRows = try Row.fetchAll(
+                    db,
+                    sql: """
+                    SELECT jobs.id, jobs.state, queue_items.attempt
+                    FROM jobs
+                    JOIN queue_items ON queue_items.job_id = jobs.id
+                    WHERE jobs.state IN (?, ?)
+                      AND queue_items.state IN (?, ?)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM job_changes
+                          WHERE job_changes.job_id = jobs.id
+                            AND job_changes.state = ?
+                            AND job_changes.detail IS NOT NULL
+                      )
+                      AND EXISTS (
+                          SELECT 1 FROM job_attempts
+                          WHERE job_attempts.job_id = jobs.id
+                            AND job_attempts.attempt = queue_items.attempt
+                            AND job_attempts.outcome = ?
+                      );
+                    """,
+                    arguments: [
+                        JobState.queued.rawValue, JobState.running.rawValue,
+                        QueueItemState.queued.rawValue, QueueItemState.running.rawValue,
+                        JobState.succeeded.rawValue,
+                        Self.stoppedBeforePublicationOutcome,
+                    ])
+                for row in stopFactRows {
+                    let jobID = JobID(rawValue: row["id"] as String? ?? "")
+                    try db.execute(
+                        sql: "UPDATE queue_items SET attempt = attempt + 1 WHERE job_id = ?;",
+                        arguments: [jobID.rawValue])
+                    if row["state"] as String? == JobState.running.rawValue {
+                        // The recovery-only RUNNING → QUEUED (the contract's
+                        // "returns from RUNNING to QUEUED in the same write
+                        // that … enqueues a fresh one"). When the reset
+                        // mirror already wrote QUEUED, this is skipped — the
+                        // change log then carries the transition once.
+                        _ = try Self.applyJobTransition(
+                            db, jobID: jobID,
+                            to: JobState(QueueItemState.queued), at: now, force: true)
+                    }
+                    closed += 1
+                }
+
                 // Leg 2 (recovery row 5): a convert job whose conversion is
                 // PROVEN committed — the attempt report carries the
                 // created-version reference the extraction path records ONLY
@@ -2421,7 +2494,7 @@ public final class QueueStore: @unchecked Sendable {
                 let workerlessRows = try Row.fetchAll(
                     db,
                     sql: """
-                    SELECT id FROM jobs
+                    SELECT id, state FROM jobs
                     WHERE state IN (?, ?)
                       AND NOT EXISTS (
                           SELECT 1 FROM queue_items
@@ -2436,6 +2509,31 @@ public final class QueueStore: @unchecked Sendable {
                         db,
                         sql: Self.publicationDetailRowExistsSQL,
                         arguments: [jobID.rawValue, JobState.succeeded.rawValue])
+                    if publicationRow == nil,
+                       row["state"] as String? == JobState.queued.rawValue,
+                       try Self.hasCommittedResolutionWindow(db, jobID: jobID) {
+                        // Restart row 3's enqueued republish: the resolve
+                        // flow requeued the job (its receipt recorded, every
+                        // conflict resolved) and the crash ate the RPC
+                        // before the republish entered. The resolution is
+                        // committed, so the job starts again as a fresh
+                        // attempt — the item requeues with attempt + 1 and
+                        // the engine's dispatch carries the republish. The
+                        // job is already QUEUED, so no ledger write besides
+                        // the item requeue; recovery from NEEDS_REVIEW is
+                        // NOT this case (the resolution proves what the
+                        // interrupted step was going to do).
+                        try db.execute(
+                            sql: """
+                            UPDATE queue_items
+                            SET state = 'queued', attempt = attempt + 1,
+                                provider_id = NULL, started_at = NULL, error = NULL
+                            WHERE job_id = ? AND state IN ('failed', 'cancelled');
+                            """,
+                            arguments: [jobID.rawValue])
+                        closed += 1
+                        continue
+                    }
                     let target: JobState = publicationRow != nil ? .succeeded : .needsReview
                     if try Self.applyJobTransition(
                         db, jobID: jobID, to: target, at: now) != nil {
@@ -2452,6 +2550,30 @@ public final class QueueStore: @unchecked Sendable {
                 return closed
             }
         }
+    }
+
+    /// The committed-resolution republish window (restart row 3): every
+    /// conflict the job recorded is resolved and at least one resolution
+    /// receipt is kept. The ledger can see both facts, so recovery can tell
+    /// "the resolve flow requeued this job and the crash ate the republish"
+    /// (requeue as a fresh attempt) apart from a worker-less job with no
+    /// live work at all (NEEDS_REVIEW).
+    private static func hasCommittedResolutionWindow(
+        _ db: Database, jobID: JobID
+    ) throws -> Bool {
+        let unresolved = try Int.fetchOne(
+            db,
+            sql: """
+            SELECT COUNT(*) FROM job_conflicts
+            WHERE job_id = ? AND status = ?;
+            """,
+            arguments: [jobID.rawValue, JobConflictRecord.Status.unresolved.rawValue])
+        guard unresolved == 0 else { return false }
+        let receipts = try Int.fetchOne(
+            db,
+            sql: "SELECT COUNT(*) FROM resolution_receipts WHERE job_id = ?;",
+            arguments: [jobID.rawValue])
+        return (receipts ?? 0) > 0
     }
 
     private static func readJobConflict(from row: Row) -> JobConflictRecord {
