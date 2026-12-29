@@ -150,11 +150,15 @@ struct WorkspaceConflictReviewTests {
         #expect(fresh.scalarText(columnCount) == "1")
 
         // Demote to the real v61 shape: the column gone, the version stamp
-        // moved back.
+        // moved back. The demotion IS the v61 shape — the only 61 → 62
+        // delta is this column — and a real upgrade arrives with rows
+        // already parked, so insert one legacy row after demoting.
         try execute(
             """
             ALTER TABLE workspace_index_conflicts DROP COLUMN main_index_version;
             PRAGMA user_version = 61;
+            INSERT INTO workspace_index_conflicts (workspace_id)
+            VALUES ('legacy-workspace');
             """,
             at: database)
 
@@ -162,6 +166,26 @@ struct WorkspaceConflictReviewTests {
         let migrated = try GRDBWikiStore(databaseURL: database)
         #expect(migrated.pragmaValue("user_version") == "62")
         #expect(migrated.scalarText(columnCount) == "1")
+        // The ALTER TABLE on a populated table back-fills nothing: the
+        // legacy row's main_index_version is NULL, and a NULL row fails
+        // closed under the resolution precheck until it is re-parked.
+        #expect(migrated.scalarText("""
+            SELECT COUNT(*) FROM workspace_index_conflicts
+            WHERE workspace_id = 'legacy-workspace' AND main_index_version IS NULL;
+            """) == "1")
+
+        // A fresh row inserted through the live merge arm HAS the recorded
+        // version: park a real index conflict on the migrated database.
+        let original = try migrated.getWikiIndex().body
+        let workspace = try migrated.createWorkspace(name: nil, activityID: nil)
+        try migrated.setWorkspaceIndexBody(
+            workspaceID: workspace, indexBody: "agent", indexBaseVersion: original)
+        try migrated.updateWikiIndex(body: "human")
+        _ = try migrated.workspaceMerge(workspaceID: workspace)
+        #expect(migrated.scalarText("""
+            SELECT COUNT(*) FROM workspace_index_conflicts
+            WHERE workspace_id = '\(workspace.rawValue)' AND main_index_version IS NOT NULL;
+            """) == "1")
 
         // A further open is idempotent: the rung does not re-run.
         let reopened = try GRDBWikiStore(databaseURL: database)
