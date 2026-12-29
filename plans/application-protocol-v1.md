@@ -749,8 +749,13 @@ advertised by the `job_watch` feature. A server without it fails with
 
 ## Conformance scenarios
 
-These are proposed checks for the first server implementation. They are
-not test results; they are the test plan that implementation runs.
+These are the checks for the first server implementation. The
+implementation ran them against the local daemon on 2026-12-29
+(`progress/2026-12-29T121200Z-conformance-run.md`). Each scenario has a
+real-path test in `Tests/WikiFSAppTests/WikiApiConformance*Tests.swift`,
+and the test title carries the scenario's unit tag (`U16`, `U51`).
+50 of the 55 scenarios have a passing real-path test. Scenarios 18, 26, 43,
+44, and 46 need gRPC-Web, a browser, or a proxy, and wait for that transport.
 
 | Scenario | Required observation |
 | --- | --- |

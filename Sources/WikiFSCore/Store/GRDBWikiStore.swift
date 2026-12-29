@@ -35,10 +35,20 @@ public struct WorkspaceMergePageCommit: Hashable, Sendable {
 public struct WorkspaceMergeOutcome: Sendable {
     public let pageCommits: [WorkspaceMergePageCommit]
     public let indexVersion: Int64?
+    /// The conflicts the merge parked, empty on a clean merge. A republish
+    /// (the `ResolveJobConflict` re-merge) that conflicts again carries them
+    /// so the job ledger can record the fresh generation and return the job
+    /// to `AWAITING_INPUT` (contract § Flow and guarantees #6: "A target
+    /// that conflicts again is listed again with a new token").
+    public let reConflicts: [WorkspaceConflictReview]
 
-    public init(pageCommits: [WorkspaceMergePageCommit], indexVersion: Int64?) {
+    public init(
+        pageCommits: [WorkspaceMergePageCommit], indexVersion: Int64?,
+        reConflicts: [WorkspaceConflictReview] = []
+    ) {
         self.pageCommits = pageCommits
         self.indexVersion = indexVersion
+        self.reConflicts = reConflicts
     }
 
     /// The committed page ids (the shape `GRDBWikiStore.workspaceMerge(
@@ -9859,11 +9869,21 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
             DebugLog.trying("mergeWorkspace log", operation: { try appendLog(kind: .ingest, title: "Workspace merge completed", note: note) })
         }
 
+        // A merge that parked conflicts reports them as the outcome's
+        // re-conflicts (the reviews are read AFTER the conflict rows
+        // committed), so a republish caller can record the fresh generation
+        // on the job ledger.
+        var reConflicts: [WorkspaceConflictReview] = []
+        if try workspaceSummary(id: workspaceID)?.status == .conflicted {
+            reConflicts = try workspaceConflictReviews(workspaceID: workspaceID)
+        }
+
         // The canonical ledger order: pages by page id ascending (the index
         // rides alongside as its own field).
         return WorkspaceMergeOutcome(
             pageCommits: mergedCommits.sorted { $0.pageID.rawValue < $1.pageID.rawValue },
-            indexVersion: mergedIndexVersion)
+            indexVersion: mergedIndexVersion,
+            reConflicts: reConflicts)
     }
 
 
@@ -9994,6 +10014,50 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
     }
 
 
+    /// The body of one version, or nil when the version is gone. A page
+    /// deleted on main cascades its versions away (the page_versions FK), so
+    /// a parked conflict's base and staged proposal can be unrecoverable;
+    /// the review surfaces them as absent/empty instead of failing the whole
+    /// review — the KeepCurrent arm never reads the texts.
+    private func optionalVersionBody(db: Database, versionID: PageVersionID) -> String? {
+        do {
+            return try self.fetchVersionBody(db: db, versionID: versionID)
+        } catch {
+            DebugLog.store(
+                "conflict review: version \(versionID.rawValue) unreadable (deleted on main?): \(error)")
+            return nil
+        }
+    }
+
+    /// Whether one page conflict's recorded main version is still main's
+    /// current head — the wire's stale-review precheck (contract § Outcomes:
+    /// a token mismatch "caused by an edit on main" between the client's
+    /// review and the commit is `REASON_CONFLICT_CHANGED`). False when main
+    /// moved, appeared, or was deleted after the conflict was recorded; true
+    /// when the target has no unresolved conflict (the caller surfaces its
+    /// own review-missing failure). The KeepCurrent arm deliberately skips
+    /// this check: dropping the proposal is safe however main moved, and
+    /// keep_current holds when current is absent (§ Resolving).
+    public func workspacePageConflictMatchesRecordedMain(
+        workspaceID: WorkspaceID, pageID: PageID
+    ) throws -> Bool {
+        try dbWriter.read { db in
+            let row = try Row.fetchOne(db, sql: """
+                SELECT c.main_version_id FROM workspace_conflicts c
+                JOIN workspaces w ON w.id = c.workspace_id AND w.status = 'conflicted'
+                WHERE c.workspace_id = ? AND c.page_id = ?;
+                """, arguments: [workspaceID.rawValue, pageID.rawValue])
+            guard let row else {
+                // No parked conflict for the target: let the caller surface
+                // its own review-missing failure.
+                return true
+            }
+            let recorded: String? = row["main_version_id"]
+            let current = try Self.pageHeadVersionIDLocked(pageID: pageID, on: db)?.rawValue
+            return recorded == current
+        }
+    }
+
     public func workspaceConflictReviews(workspaceID: WorkspaceID) throws -> [WorkspaceConflictReview] {
         try dbWriter.read { db in
             var reviews = try String.fetchAll(db, sql: """
@@ -10033,10 +10097,17 @@ public class GRDBWikiStore: WikiStore, LegacyRendererWikiEnablementCompatibility
             guard (workspaceVersion ?? stagedBlob) == target else {
                 throw WikiStoreError.unexpected("Workspace page proposal changed; cannot review the conflict")
             }
-            base = try baseID.map { try self.fetchVersionBody(db: db, versionID: PageVersionID(rawValue: $0)) }
+            base = baseID.flatMap {
+                self.optionalVersionBody(db: db, versionID: PageVersionID(rawValue: $0))
+            }
             main = row["body_markdown"]
             if let workspaceVersion {
-                proposed = try self.fetchVersionBody(db: db, versionID: PageVersionID(rawValue: workspaceVersion))
+                // A page deleted on main cascades its versions away (the
+                // page_versions FK), so the staged proposal can be gone; the
+                // review surfaces it as an empty text instead of failing the
+                // whole review — the KeepCurrent arm never reads the texts.
+                proposed = self.optionalVersionBody(
+                    db: db, versionID: PageVersionID(rawValue: workspaceVersion)) ?? ""
             } else {
                 guard let data = try Data.fetchOne(db, sql: "SELECT content FROM blobs WHERE hash = ?;",
                                                   arguments: [target]) else {

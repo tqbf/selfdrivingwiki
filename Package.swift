@@ -900,6 +900,9 @@ let package = Package(
             dependencies: [
                 "WikiFSCore", "WikiCtlCore", "WikiDaemonContract", "WikiFSTestSupport",
                 "WikiFSCodeHighlighting",
+                // The wiki.api.v1 reason vocabulary (conformance suites
+                // assert REASON_* codes on typed WikiApiFailures).
+                .target(name: "WikiAPIContract", condition: .when(platforms: [.macOS])),
                 // gRPC wire-contract suites (admission, parity —
                 // plans/app-daemon-wire-contract.md). macOS-only edges; this
                 // test target is already filtered out on Linux.
