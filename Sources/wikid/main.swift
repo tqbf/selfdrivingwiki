@@ -43,8 +43,7 @@ private func grpcStoreResult(
         // This boundary previously swallowed the decode error; log it and rethrow unchanged.
         DebugLog.store(
             "wikiapi-store: reply decode failed for \(operation): \(error); "
-                + "reply bytes=\(reply.count) "
-                + "prefix=\(String(decoding: reply.prefix(200), as: UTF8.self))")
+                + "reply bytes=\(reply.count)")
         throw error
     }
     guard let storeReply = domainReply.payload else {
@@ -58,8 +57,7 @@ private func grpcStoreResult(
         // This boundary previously swallowed the decode error; log it and rethrow unchanged.
         DebugLog.store(
             "wikiapi-store: reply decode failed for \(operation): \(error); "
-                + "reply bytes=\(reply.count) "
-                + "prefix=\(String(decoding: reply.prefix(200), as: UTF8.self))")
+                + "reply bytes=\(reply.count)")
         throw error
     }
 }
