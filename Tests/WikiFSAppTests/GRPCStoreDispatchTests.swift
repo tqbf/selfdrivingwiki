@@ -77,6 +77,8 @@ struct GRPCStoreDispatchTests {
         #expect(reply.outcome.status == .committed)
     }
 
+    // Regression guard: hung and ballooned memory when `GRPCStoreTransport.send`
+    // resolved `sendWithPageBody` to the protocol default (send ↔ default recursion).
     @Test func dedupProcessedMarkdownRequiresAdmissionStamp() async throws {
         let directory = try makeDirectory()
         defer { remove(directory) }
