@@ -14,11 +14,20 @@ app–daemon copies —
 served to the app twice anymore, and no RPC carries a `pending-public`
 tag. The app–daemon workload
 contract is gRPC only, and XPC carries admission and the service
-lifecycle. The app adopted the upload session on 2026-12-31: its enqueue
-entry (`GRPCQueueEngineProxy.enqueueContent`) routes content-carrying
-submissions through the split — content above `max_inline_bytes` stages
-through `BeginUpload`/`WriteUpload`/`FinishUpload` and submits
-`UploadInput` with the sealed upload's digest — completing Phase 2
+lifecycle. The app adopted the upload session at capability level on
+2026-12-31: its production enqueue entry
+(`GRPCQueueEngineProxy.enqueueContent`) can submit content through the
+upload session — content above `max_inline_bytes` stages through
+`BeginUpload`/`WriteUpload`/`FinishUpload` and submits `UploadInput` with
+the sealed upload's digest, and the real-proxy live-socket test proves
+the wired chain. The app's existing import flows continue on the
+`source` arm (a stored source, re-read instead of re-uploaded), and the
+internal payload staging stays for store operations per the overlap
+table. Rerouting the import flow through the upload session is future
+work: the server's upload arm must create the source with real names
+first (`WikiApiJobOperations.swift:383-385` passes an empty
+`displayName` and `mediaType` today, so imports above the inline bound
+would lose their display names and media type). This completes Phase 2
 item 4. Phase 5 remains gated by its
 conditions. Decisions D1–D10 were settled in planning on 2026-12-26.
 

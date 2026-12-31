@@ -9,8 +9,10 @@ status: complete
 
 ## Progress
 
-The app now uses the `wiki.api.v1` upload session. This completes Phase 2
-item 4 of `plans/single-application-api.md`; every Phase 2 item is done.
+The app's production enqueue entry can now submit content through the
+`wiki.api.v1` upload session. This completes Phase 2 item 4 of
+`plans/single-application-api.md` at capability level; every Phase 2
+item is done.
 
 `WikiApiSessionClient` (Sources/WikiDaemonGRPC/WikiApiSessionClient.swift)
 gained `beginUpload`, `writeUpload`, `finishUpload`, and a `stageUpload`
@@ -38,14 +40,26 @@ path is untouched: a `QueueItemRequest` still submits the `source` arm
 byte for byte as before.
 
 The app-facing wiring (round 2): `GRPCQueueEngineProxy` — the enqueue
-entry every app view uses — gained `enqueueContent`, the production
-caller that routes content-carrying submissions through `submitContent`.
-The proxy's no-content enqueue forwards exactly as before. A new
-`QueueContentSubmissionTests` suite (Tests/WikiFSAppTests/, registered in
-both `ci.yml` filter lines) drives the real proxy over the live socket:
-content one byte above the inline bound, the job pipeline receiving
-exactly the submitted bytes, and the byte-identical replay under the same
-dedupe key returning the original job.
+entry every app view uses — gained `enqueueContent`, the app-facing
+entry that can route content-carrying submissions through
+`submitContent`. The proxy's no-content enqueue forwards exactly as
+before. A new `QueueContentSubmissionTests` suite (Tests/WikiFSAppTests/,
+registered in both `ci.yml` filter lines) drives the real proxy over the
+live socket: content one byte above the inline bound, the job pipeline
+receiving exactly the submitted bytes, and the byte-identical replay
+under the same dedupe key returning the original job.
+
+The operator's ruling (round 4, 2026-12-31) accepts capability-level
+adoption: the wired, tested entry satisfies Phase 2 item 4. No existing
+product flow submits content through the upload session — the app's
+import flows store bytes through the internal payload staging first and
+keep the contract's `source` arm (a stored source, re-read instead of
+re-uploaded). Rerouting the import flow through the upload session is
+future work, and it has a named server-side prerequisite:
+`WikiApiJobOperations.swift:383-385` creates the source with an empty
+`displayName` and `mediaType` on the upload arm today, so a future
+import rerouting must fix that first or imports above the inline bound
+lose their display names and media type.
 
 The upload adoption retires no app–daemon RPC: the payload staging trio
 stays for internal store operations, and `GetCapabilities` stays the
@@ -94,6 +108,15 @@ Round 2 (production wiring after the round-1 verification):
   with the proxy wiring and the new suite in place.
 - The serialized socket split (see gate lines above) was re-run with the
   new suite appended to the `ci.yml` filter.
+
+Round 4 (records only, per the operator's ruling; code unchanged at
+10eedebc):
+- The plan status paragraph, the `PLAN.md` row, and this note state the
+  capability-level adoption, the imports' continued use of the `source`
+  arm, the payload staging that stays for store operations, and the
+  import-rerouting future work with its server-side prerequisite.
+- `swift test --filter 'DocumentationContractTests|WikiAPIContractTests'`
+  passed: 32 tests in 3 suites plus 1 test in 1 suite.
 
 Every compile and test ran alone under the memory protocol, gated by
 `memory_pressure` (free percentage stayed at 59–62%), with `-j 2` on
