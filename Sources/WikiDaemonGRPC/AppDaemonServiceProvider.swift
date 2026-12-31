@@ -4,6 +4,7 @@ import GRPCCore
 import GRPCProtobuf
 import WikiDaemonContract
 import WikiDaemonGRPCContract
+import WikiFSTypes
 
 /// The daemon-side gRPC service implementation for the first slice
 /// (credential admission, capabilities, registry read, registry events).
@@ -486,13 +487,32 @@ public final class AppDaemonServiceProvider: AppDaemonAppDaemon.ServiceProtocol,
     // MARK: - Auth plumbing
 
     /// Boundary error conversion: AppDaemonFailure becomes the rich status
-    /// (typed details in `grpc-status-details-bin`); anything else rethrows
-    /// unchanged so the framework's honest INTERNAL mapping applies.
+    /// (typed details in `grpc-status-details-bin`); any other handler error
+    /// becomes the typed `storeUnexpected` failure. Rethrowing an unmapped
+    /// error does NOT reach the client honestly — grpc-swift labels a bare
+    /// throw `.unknown` ("Service method threw an unknown error"), and the
+    /// app–daemon client decodes that as a transport failure and
+    /// reconnects. The status (not the bare failure) is what the framework
+    /// maps, so the conversion is built and thrown here. CancellationError
+    /// alone passes through unchanged and unlogged — cancellation is
+    /// neither a store failure nor a reachability fact.
     private func wire<T>(_ body: () async throws -> T) async throws -> T {
         do {
             return try await body()
         } catch let failure as AppDaemonFailure {
             throw failure.googleRPCStatus(instanceID: servedInstanceID)
+        } catch let cancellation as CancellationError {
+            throw cancellation
+        } catch {
+            // This boundary previously swallowed the error; log it, then map
+            // it to the typed storeUnexpected failure the client decodes as
+            // a non-transport store error.
+            DebugLog.store(
+                "wikiapi-boundary: app-daemon handler threw \(String(describing: type(of: error))): \(error)")
+            throw AppDaemonFailure(
+                code: .storeUnexpected,
+                message: "Unhandled handler error (\(String(describing: type(of: error)))): \(error)"
+            ).googleRPCStatus(instanceID: servedInstanceID)
         }
     }
 

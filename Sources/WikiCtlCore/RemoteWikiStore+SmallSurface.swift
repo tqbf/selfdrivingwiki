@@ -205,6 +205,14 @@ extension RemoteWikiStore {
     public func rendererInputByteCount(
         _ input: RendererBridgeInput
     ) async throws -> Int? {
+        // The artifact carries its own bytes, so the count is answered
+        // locally — the same answer the local store gives
+        // (GRDBWikiStore.rendererInputByteCount). The wire has no
+        // inline-artifact case (see RemoteStoreMirrorMapping
+        // .wireRendererInput), so sending would be a guaranteed rejection.
+        if case .inlineArtifact(let artifact) = input {
+            return artifact.bytes.count
+        }
         _ = try await ensureSession()
         let result = try await sendStore(
             .rendererInputByteCount,

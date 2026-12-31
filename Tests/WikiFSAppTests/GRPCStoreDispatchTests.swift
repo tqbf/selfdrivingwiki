@@ -77,6 +77,8 @@ struct GRPCStoreDispatchTests {
         #expect(reply.outcome.status == .committed)
     }
 
+    // Regression guard: hung and ballooned memory when `GRPCStoreTransport.send`
+    // resolved `sendWithPageBody` to the protocol default (send ↔ default recursion).
     @Test func dedupProcessedMarkdownRequiresAdmissionStamp() async throws {
         let directory = try makeDirectory()
         defer { remove(directory) }
@@ -440,6 +442,44 @@ struct GRPCStoreDispatchTests {
         #expect(attempts.withLock { $0 } == 0)
         await #expect(throws: (any Error).self) { try await store.warmSession() }
         #expect(attempts.withLock { $0 } == 1)
+        await grpc.close()
+    }
+
+    /// The lazy transport must forward the WHOLE `sendWithPageBody` result —
+    /// the reply AND the inline page body. Taking only `.reply` drops the
+    /// body, and the store then reads the reply's handle, whose id names the
+    /// pinned version: a payload handle that was never staged.
+    @Test func lazyTransportForwardsTheInlinePageBody() async throws {
+        let directory = try makeDirectory()
+        defer { remove(directory) }
+        let daemon = WikiDaemon(containerDirectory: directory)
+        let wiki = try createWiki(daemon)
+        let store = try await daemon.domainCommandStore(wikiID: wiki)
+        let body = "pinned body bytes"
+        let page = try await store.createPage(
+            title: "Lazy inline body", body: body, createdBy: nil, provenance: [])
+        let client = Mutex<AppDaemonSessionClient?>(nil)
+        let grpc = LazyGRPCStoreTransport(bootstrap: {
+            try #require(client.withLock { $0 })
+        }, deliverEvent: { _ in }, streamFailed: { _, error in
+            Issue.record("Unexpected stream failure: \(error)")
+        })
+        try await withSession(in: directory, handlers: makeGRPCStoreHandlers(daemon: daemon), daemon: daemon,
+                              sessionReady: { value in client.withLock { $0 = value } }) { _ in
+            let envelope = try GRPCStoreMapping.storeEnvelope(
+                wikiID: wiki.rawValue, operation: DaemonStoreOperation.getPage.rawValue,
+                stamp: nil, payload: try JSONEncoder().encode(DaemonGetPageRequest(id: page.id.rawValue)))
+            let request = DaemonDomainRequest(requestID: UUID().uuidString, family: .store,
+                                              operation: DaemonStoreOperation.getPage.rawValue, payload: envelope)
+            let (reply, pageBody) = try await grpc.sendWithPageBody(request)
+            let inline = try #require(pageBody)
+            #expect(inline == Data(body.utf8))
+            let storeReply = try DaemonStoreWire.decodeReply(#require(reply.payload))
+            let decoded = try JSONDecoder().decode(
+                DaemonGetPageReply.self, from: #require(storeReply.result))
+            #expect(decoded.page.id == page.id.rawValue)
+            #expect(decoded.bodyByteCount == Data(body.utf8).count)
+        }
         await grpc.close()
     }
 

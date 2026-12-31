@@ -4,6 +4,7 @@ import GRPCCore
 import GRPCProtobuf
 import SwiftProtobuf
 import WikiDaemonGRPCContract
+import WikiFSTypes
 import WikiAPIContract
 import WikiAPIGRPC
 
@@ -281,6 +282,9 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         } catch let failure as AppDaemonFailure {
             throw WikiApiFailure(failure).googleRPCStatus(serverInstanceID: serverInstanceID)
         } catch {
+            // This boundary previously swallowed the error before mapping it.
+            DebugLog.store(
+                "wikiapi-boundary: wiki.api.v1 handler threw \(String(describing: type(of: error))): \(error)")
             // Unknown seam failure: honest INTERNAL, never a guessed family.
             throw WikiApiFailure(
                 code: .internalError, reason: .unavailable,

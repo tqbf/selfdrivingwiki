@@ -36,13 +36,30 @@ private func grpcStoreResult(
         wikiID: wikiID, operation: operation, stamp: stamp, payload: payload)
     let reply = await daemon.storeOperationData(
         wikiID: wikiID, request: envelope, connectionID: session.connectionID)
-    let domainReply = try JSONDecoder().decode(DaemonDomainReply.self, from: reply)
+    let domainReply: DaemonDomainReply
+    do {
+        domainReply = try JSONDecoder().decode(DaemonDomainReply.self, from: reply)
+    } catch {
+        // This boundary previously swallowed the decode error; log it and rethrow unchanged.
+        DebugLog.store(
+            "wikiapi-store: reply decode failed for \(operation): \(error); "
+                + "reply bytes=\(reply.count)")
+        throw error
+    }
     guard let storeReply = domainReply.payload else {
         throw AppDaemonFailure(
             code: .storeUnexpected,
             message: domainReply.error?.message ?? "store domain reply carried no payload")
     }
-    return try GRPCStoreMapping.decodedResult(from: storeReply)
+    do {
+        return try GRPCStoreMapping.decodedResult(from: storeReply)
+    } catch {
+        // This boundary previously swallowed the decode error; log it and rethrow unchanged.
+        DebugLog.store(
+            "wikiapi-store: reply decode failed for \(operation): \(error); "
+                + "reply bytes=\(reply.count)")
+        throw error
+    }
 }
 
 /// The GetPage read through the daemon's store dispatch, decoded to the
@@ -65,22 +82,30 @@ func getPageRead(
         return (AppDaemonGetPageReply(), nil)
     }
     let staging = daemon.storeCommandExecutor().payloadStaging
-    return try GRPCStoreMapping.getPageReplyWithHeadVersion(result) { handle in
-        do {
-            _ = try staging.resolve(id: handle.id, connectionID: session.connectionID)
-            let first = try staging.read(DaemonPayloadReadRequest(handleID: handle.id, chunkIndex: 0))
-            var bytes = first.bytes
-            for chunkIndex in 1..<first.chunkCount {
-                let chunk = try staging.read(
-                    DaemonPayloadReadRequest(handleID: handle.id, chunkIndex: chunkIndex))
-                bytes.append(chunk.bytes)
+    do {
+        return try GRPCStoreMapping.getPageReplyWithHeadVersion(result) { handle in
+            do {
+                _ = try staging.resolve(id: handle.id, connectionID: session.connectionID)
+                let first = try staging.read(DaemonPayloadReadRequest(handleID: handle.id, chunkIndex: 0))
+                var bytes = first.bytes
+                for chunkIndex in 1..<first.chunkCount {
+                    let chunk = try staging.read(
+                        DaemonPayloadReadRequest(handleID: handle.id, chunkIndex: chunkIndex))
+                    bytes.append(chunk.bytes)
+                }
+                return bytes
+            } catch let error as DaemonStoreError {
+                // This boundary previously swallowed the error; log it before the conversion.
+                DebugLog.store("wikiapi-getPage: staged body read failed: \(error)")
+                throw AppDaemonFailure(
+                    code: .storeUnexpected,
+                    message: "Could not read staged page body: \(error.localizedDescription)")
             }
-            return bytes
-        } catch let error as DaemonStoreError {
-            throw AppDaemonFailure(
-                code: .storeUnexpected,
-                message: "Could not read staged page body: \(error.localizedDescription)")
         }
+    } catch {
+        // This boundary previously swallowed the error; log it and rethrow unchanged.
+        DebugLog.store("wikiapi-getPage: reply mapping failed: \(error)")
+        throw error
     }
 }
 

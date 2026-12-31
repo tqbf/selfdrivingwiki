@@ -160,7 +160,18 @@ public struct GRPCStoreTransport: RemoteWikiStoreTransport {
     }
 
     public func send(_ request: DaemonDomainRequest) async throws -> DaemonDomainReply {
-        try await sendWithPageBody(request).reply
+        try await sendWithPageBody(request, propagateUnauthenticated: false).reply
+    }
+
+    /// The exact-arity `RemoteWikiStoreTransport` witness. The type's own
+    /// declaration must be the unambiguous match for `send` and for the protocol:
+    /// without it, a one-argument `sendWithPageBody` call resolves to the
+    /// protocol's default implementation (an exact match beats a defaulted
+    /// argument), which calls `send` back — infinite async recursion.
+    public func sendWithPageBody(
+        _ request: DaemonDomainRequest
+    ) async throws -> (reply: DaemonDomainReply, pageBody: Data?) {
+        try await sendWithPageBody(request, propagateUnauthenticated: false)
     }
 
     func sendWithPageBody(

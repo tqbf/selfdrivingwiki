@@ -84,6 +84,140 @@ struct RemoteWikiStoreTests {
         }
     }
 
+    /// The `.getPage` seam with the inline-body contract made strict: the
+    /// reply AND the body ride `sendWithPageBody`, while `send` refuses both
+    /// legs of the fallback the bug built (the metadata-only send and the
+    /// fabricated payload-read of the reply's handle).
+    private struct InlinePageBodyTransport: RemoteWikiStoreTransport {
+        let daemon: WikiDaemon
+        let inlineBody: Data
+
+        struct Violation: Error, CustomStringConvertible {
+            let operation: String
+            var description: String {
+                "transport received \(operation) through send; the page body "
+                    + "must ride sendWithPageBody's inline leg"
+            }
+        }
+
+        var connectionIdentifier: String? { nil }
+
+        func send(
+            _ request: DaemonDomainRequest
+        ) async throws -> DaemonDomainReply {
+            if request.operation == DaemonStoreOperation.getPage.rawValue
+                || request.operation == DaemonStoreOperation.payloadRead.rawValue {
+                throw Violation(operation: request.operation)
+            }
+            return await daemon.storeCommandExecutor().handleStoreOperation(request)
+        }
+
+        func sendWithPageBody(
+            _ request: DaemonDomainRequest
+        ) async throws -> (reply: DaemonDomainReply, pageBody: Data?) {
+            guard request.operation == DaemonStoreOperation.getPage.rawValue else {
+                return (try await send(request), nil)
+            }
+            let reply = await daemon.storeCommandExecutor().handleStoreOperation(request)
+            return (reply, inlineBody)
+        }
+    }
+
+    /// Records every operation the store asks it to send and refuses the
+    /// byte-count pre-check outright: the inline artifact's bytes ride the
+    /// request, so the remote store must answer locally, never over the
+    /// wire.
+    private struct RendererByteCountRecordingTransport: RemoteWikiStoreTransport {
+        let daemon: WikiDaemon
+        let sentOperations: SentOperationLog
+
+        struct Violation: Error, CustomStringConvertible {
+            let operation: String
+            var description: String {
+                "rendererInputByteCount reached the wire; the remote store "
+                    + "must answer inline artifacts locally"
+            }
+        }
+
+        var connectionIdentifier: String? { nil }
+
+        func send(
+            _ request: DaemonDomainRequest
+        ) async throws -> DaemonDomainReply {
+            await sentOperations.record(request.operation)
+            if request.operation == DaemonStoreOperation.rendererInputByteCount.rawValue {
+                throw Violation(operation: request.operation)
+            }
+            return await daemon.storeCommandExecutor().handleStoreOperation(request)
+        }
+    }
+
+    /// Thread-safe record of the operations a transport was asked to send.
+    private actor SentOperationLog {
+        private var operations: [String] = []
+
+        func record(_ operation: String) {
+            operations.append(operation)
+        }
+
+        var sent: [String] { operations }
+    }
+
+    /// `getPage` must take the inline body the transport hands it and never
+    /// fall back to a payload-read of the reply's handle — the gRPC reply's
+    /// handle id names the pinned version, a payload handle that was never
+    /// staged, so the daemon rejects the read and the app reconnects forever.
+    @Test func getPageTakesTheInlineBodyAndNeverReadsTheHandle() async throws {
+        let container = try makeContainer()
+        let daemon = makeDaemon(container)
+        let wikiID = try fixtureWiki(daemon)
+        let body = "inline body text"
+        let page = try await commitPage(daemon, wikiID: wikiID, title: "Inline Body", body: body)
+        let remote = RemoteWikiStore(
+            transport: InlinePageBodyTransport(daemon: daemon, inlineBody: Data(body.utf8)),
+            wikiID: wikiID)
+        let loaded = try await remote.getPage(id: page.id)
+        #expect(loaded.id == page.id)
+        #expect(loaded.bodyMarkdown == body)
+    }
+
+    /// Inline artifacts carry their own bytes, so the remote store's
+    /// byte-count pre-check must be answered locally: the wire mapping has
+    /// no inline-artifact case and would reject the send (#1484 — the gap
+    /// that made fenced-block renderers fall back to source).
+    @Test func rendererInputByteCountAnswersInlineArtifactsWithoutTheWire() async throws {
+        let pageID = PageID(rawValue: "01HTESTPAGE000000000000001")
+        let pageVersionID = PageVersionID(rawValue: "01HTESTPV00000000000000001")
+        let bytes = Data("{\"nodes\":[],\"edges\":[]}".utf8)
+        let block = try MarkdownFencedBlock(
+            documentIdentity: .init(pageID: pageID, pageVersionID: pageVersionID),
+            parserOrdinal: 0,
+            rawInfoString: "jsoncanvas",
+            bytes: bytes)
+        let blockID = try #require(block.blockID)
+        let artifact = try RendererEmbeddedContent.InlineArtifact(
+            pageID: pageID,
+            pageVersionID: pageVersionID,
+            blockID: blockID,
+            fenceAlias: RendererFenceAlias(rawValue: "jsoncanvas")!,
+            mimeType: .init(rawValue: "application/json")!,
+            bytes: bytes)
+
+        let container = try makeContainer()
+        let daemon = makeDaemon(container)
+        let wikiID = try fixtureWiki(daemon)
+        let sentOperations = SentOperationLog()
+        let remote = RemoteWikiStore(
+            transport: RendererByteCountRecordingTransport(
+                daemon: daemon, sentOperations: sentOperations),
+            wikiID: wikiID)
+
+        let count = try await remote.rendererInputByteCount(.inlineArtifact(artifact))
+        #expect(count == bytes.count)
+        let sent = await sentOperations.sent
+        #expect(!sent.contains(DaemonStoreOperation.rendererInputByteCount.rawValue))
+    }
+
     /// Seed one page through the daemon's admitted store seam.
     @discardableResult
     private func commitPage(

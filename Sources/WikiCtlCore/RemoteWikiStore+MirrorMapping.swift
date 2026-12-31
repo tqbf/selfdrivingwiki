@@ -654,6 +654,9 @@ enum RemoteStoreMirrorMapping {
     /// Core → wire bridge input. `.inlineArtifact` is a typed rejection: the
     /// block-id mirror carries no parser ordinal (see the executor's
     /// `coreRendererInput` — the same limitation binds both directions).
+    /// The remote store answers inline artifacts locally before reaching
+    /// the wire (see `RemoteWikiStore.rendererInputByteCount`), so this
+    /// rejection only guards other wire callers.
     static func wireRendererInput(
         _ value: RendererBridgeInput
     ) throws -> DaemonRendererBridgeInput {

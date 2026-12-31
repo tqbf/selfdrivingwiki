@@ -30,9 +30,19 @@ public actor LazyGRPCStoreTransport: RemoteWikiStoreTransport {
     public nonisolated var connectionIdentifier: String? { nil }
 
     public func send(_ request: DaemonDomainRequest) async throws -> DaemonDomainReply {
+        try await sendWithPageBody(request).reply
+    }
+
+    /// Forwards the whole result — the reply AND the inline page body. A
+    /// reply-only forward drops the body, and the store then reads the
+    /// reply's payload handle, whose id names the pinned version: a handle
+    /// that was never staged.
+    public func sendWithPageBody(
+        _ request: DaemonDomainRequest
+    ) async throws -> (reply: DaemonDomainReply, pageBody: Data?) {
         let (id, session) = try await admittedSession()
         do {
-            return try await session.transport.sendWithPageBody(request, propagateUnauthenticated: true).reply
+            return try await session.transport.sendWithPageBody(request, propagateUnauthenticated: true)
         } catch let failure as AppDaemonFailure where failure.isDaemonSessionRejection
             || (failure.code == .unauthenticated && opening?.id != id) {
             try Task.checkCancellation()
@@ -42,11 +52,11 @@ public actor LazyGRPCStoreTransport: RemoteWikiStoreTransport {
                 session.client.close()
             }
             let (_, replacement) = try await admittedSession()
-            return try await replacement.transport.send(request)
+            return try await replacement.transport.sendWithPageBody(request, propagateUnauthenticated: true)
         } catch let failure as AppDaemonFailure where failure.code == .unauthenticated && !failure.isTransportFailure {
             let reply = DaemonStoreReply(result: nil, error: failure.storeError)
-            return .init(version: request.version, requestID: request.requestID, family: request.family,
-                         operation: request.operation, payload: try DaemonStoreWire.encode(reply))
+            return (.init(version: request.version, requestID: request.requestID, family: request.family,
+                          operation: request.operation, payload: try DaemonStoreWire.encode(reply)), nil)
         }
     }
 
