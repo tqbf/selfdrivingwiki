@@ -45,6 +45,34 @@ final class GRPCQueueEngineProxy: QueueEngineClient {
         try await queueCommands.enqueue(request)
     }
 
+    /// Submit one import whose input is content the app holds in memory —
+    /// the app-facing entry of the `wiki.api.v1` upload adoption (Phase 2
+    /// item 4 of plans/single-application-api.md). Content at or below the
+    /// daemon's `max_inline_bytes` rides the SubmitJob request itself;
+    /// larger content stages through the upload session and the request
+    /// references the sealed upload with its digest. `dedupeKey` is the
+    /// idempotency key (nil means a fresh key, no replay intent — the same
+    /// convention the enqueue path applies to `request.dedupeKey`): the
+    /// same key with the same content replays to the original job. The job
+    /// ledger is the record of import work (D7); the caller maps the
+    /// returned job to its queue item through the snapshot when the UI
+    /// needs the row. The no-content enqueue path above is untouched.
+    @discardableResult
+    func enqueueContent(
+        wikiID: WikiID,
+        queue: QueueKind,
+        displayName: String,
+        mediaType: String,
+        content: Data,
+        dedupeKey: QueueItemDedupeKey?
+    ) async throws -> JobID {
+        let submission = SubmissionID(
+            rawValue: dedupeKey?.rawValue ?? ULID.generate())
+        return try await queueCommands.submitContent(
+            wikiID: wikiID, queue: queue, displayName: displayName,
+            mediaType: mediaType, content: content, submission: submission)
+    }
+
     func cancelItem(_ id: QueueItem.ID) async throws {
         do {
             try await queueCommands.cancelItem(id)

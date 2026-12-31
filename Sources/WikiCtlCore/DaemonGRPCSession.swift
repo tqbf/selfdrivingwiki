@@ -153,6 +153,8 @@ public struct GRPCQueueOwnershipClient: Sendable {
 
 public struct GRPCQueueCommandClient: Sendable {
     private let session: GRPCQueueSession
+    /// The session-cached inline bound box (``InlineBoundCache``).
+    private let inlineBounds: InlineBoundCache
 
     public init(
         session: AppDaemonSessionClient,
@@ -163,6 +165,26 @@ public struct GRPCQueueCommandClient: Sendable {
 
     public init(session: GRPCQueueSession) {
         self.session = session
+        self.inlineBounds = InlineBoundCache()
+    }
+
+    /// The session-cached `max_inline_bytes` behind a reference box: the
+    /// command client is a struct copied freely, and the capabilities
+    /// fetch must happen once per client lifetime — the session's
+    /// lifetime — not once per submission.
+    /// `cached` is the one mutable field and `lock` guards every read and
+    /// write of it, so the unchecked conformance is safe.
+    // swiftlint:disable:next unchecked_sendable
+    private final class InlineBoundCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cached: UInt64?
+
+        func bound(fetch: @Sendable () async throws -> UInt64) async throws -> UInt64 {
+            if let cached = lock.withLock({ cached }) { return cached }
+            let bound = try await fetch()
+            lock.withLock { cached = bound }
+            return bound
+        }
     }
 
     public func enqueue(_ request: QueueItemRequest) async throws -> QueueItem.ID {
@@ -185,6 +207,52 @@ public struct GRPCQueueCommandClient: Sendable {
         // detail under the job). The submit handler enqueued the item
         // before it acknowledged, so the item is in the store now.
         return try await Self.queueItemID(forJobID: JobID(rawValue: jobID), in: snapshot())
+    }
+
+    /// Submit one import job whose input is content the app holds in
+    /// memory (the upload adoption's submission path, Phase 2 item 4).
+    /// Content at or below the session's `max_inline_bytes` (read from the
+    /// capabilities reply, cached per session) rides the `inline` arm;
+    /// larger content stages through the upload session and rides the
+    /// `upload` arm referencing the sealed upload with its SHA-256 — the
+    /// input identity the contract records, so the same bytes sent either
+    /// way have the same identity.
+    ///
+    /// Idempotency survives the split: `uploadRequestID` is derived from
+    /// the submission key, so a replayed submission reuses (or, after
+    /// expiry, re-creates) the same upload instead of staging a second
+    /// one, and the identical-body replay returns the original job — the
+    /// server compares the recorded command before it looks at any upload.
+    public func submitContent(
+        wikiID: WikiID,
+        queue: QueueKind,
+        displayName: String,
+        mediaType: String,
+        content: Data,
+        submission: SubmissionID
+    ) async throws -> JobID {
+        let bounds = inlineBounds
+        return try await session.call { client -> JobID in
+            let wikiAPI = WikiApiSessionClient(session: client)
+            // The inline bound comes from the session's capabilities reply
+            // (the contract's stated source), cached per session — one
+            // GetCapabilities per client lifetime, never a hardcoded
+            // number.
+            let inlineBound = try await bounds.bound {
+                try await wikiAPI.capabilities().maxInlineBytes
+            }
+            let request = try await Self.contentSubmitRequest(
+                wikiAPI: wikiAPI, inlineBound: inlineBound, wikiID: wikiID,
+                queue: queue, displayName: displayName, mediaType: mediaType,
+                content: content, submission: submission)
+            let reply = try await wikiAPI.submitJob(request)
+            let jobID = reply.job.jobID.value
+            guard !jobID.isEmpty else {
+                throw AppDaemonFailure(
+                    code: .unavailable, message: "SubmitJob reply is missing the job id")
+            }
+            return JobID(rawValue: jobID)
+        }
     }
 
     /// The `wiki.api.v1` `SubmitJobRequest` for one app enqueue. The queue
@@ -210,6 +278,60 @@ public struct GRPCQueueCommandClient: Sendable {
                 $0.importOptions = options
             }
         }
+    }
+
+    /// The `wiki.api.v1` `SubmitJobRequest` for content the app holds in
+    /// memory. `inlineBound` is the session's cached `max_inline_bytes`
+    /// (read from the capabilities reply — the contract's stated source):
+    /// at or below it the content rides `inline` exactly as the wire
+    /// defines, above it the content stages through the upload session
+    /// under an `upload_request_id` derived from the submission key and
+    /// rides `upload` with the sealed upload's digest.
+    static func contentSubmitRequest(
+        wikiAPI: WikiApiSessionClient,
+        inlineBound: UInt64,
+        wikiID: WikiID,
+        queue: QueueKind,
+        displayName: String,
+        mediaType: String,
+        content: Data,
+        submission: SubmissionID
+    ) async throws -> WikiAPISubmitJobRequest {
+        let input: WikiAPISubmitJobRequest.OneOf_Input
+        if UInt64(content.count) <= inlineBound {
+            input = .inline(.with {
+                $0.displayName = displayName
+                $0.mediaType = mediaType
+                $0.data = content
+            })
+        } else {
+            let sealed = try await wikiAPI.stageUpload(
+                wikiID: wikiID,
+                uploadRequestID: Self.uploadRequestID(for: submission),
+                displayName: displayName, mediaType: mediaType, content: content)
+            input = .upload(.with {
+                $0.uploadID = .with { $0.value = sealed.uploadID.rawValue }
+                $0.sha256 = sealed.sha256
+            })
+        }
+        return WikiAPISubmitJobRequest.with {
+            $0.wikiID = .with { $0.value = wikiID.rawValue }
+            $0.submissionID = .with { $0.value = submission.rawValue }
+            $0.input = input
+            $0.intent = queue.canonical == .extraction
+                ? .convert(WikiAPIConvertIntent()) : .ingest(WikiAPIIngestIntent())
+        }
+    }
+
+    /// The upload session's idempotency key for one submission, derived
+    /// from the submission key so a replayed submission reuses the same
+    /// upload (the contract's BeginUpload rule: the same
+    /// `upload_request_id` with the same metadata returns the same
+    /// unexpired upload) instead of staging a second one. The prefix keeps
+    /// the derived key readable as an upload-family id in logs; the
+    /// contract only requires the client to generate it.
+    static func uploadRequestID(for submission: SubmissionID) -> String {
+        "upload-" + submission.rawValue
     }
 
     /// The additive `import_options` for one payload (D8): every
