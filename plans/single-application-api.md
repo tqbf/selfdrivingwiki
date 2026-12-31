@@ -1,6 +1,6 @@
 # One application API
 
-Status: **Phases 0, 1, 3, and 4 are implemented. Phase 2 is in progress.**
+Status: **Phases 0, 1, 2, 3, and 4 are implemented.**
 Every operation of `wiki.api.v1` is served on the socket. The application
 server serves the reads behind the trusted proxy. The app reads pages,
 page lists, and wikis through `wiki.api.v1`, and submits, cancels, and
@@ -14,8 +14,11 @@ app–daemon copies —
 served to the app twice anymore, and no RPC carries a `pending-public`
 tag. The app–daemon workload
 contract is gRPC only, and XPC carries admission and the service
-lifecycle. Adoption of uploads remains in
-Phase 2. Phase 5 remains gated by its
+lifecycle. The app adopted the upload session on 2026-12-31:
+submissions whose content exceeds `max_inline_bytes` stage through
+`BeginUpload`/`WriteUpload`/`FinishUpload` and submit `UploadInput` with
+the sealed upload's digest, completing Phase 2 item 4. Phase 5 remains
+gated by its
 conditions. Decisions D1–D10 were settled in planning on 2026-12-26.
 
 ## Why this plan exists

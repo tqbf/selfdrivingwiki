@@ -1,4 +1,5 @@
 #if os(macOS)
+import CryptoKit
 import Foundation
 import GRPCCore
 import Testing
@@ -6,7 +7,10 @@ import WikiDaemonGRPC
 import WikiDaemonGRPCContract
 import WikiAPIContract
 import WikiAPIGRPC
+@testable import WikiCtlCore
+import WikiFSCore
 import WikiFSTypes
+import wikid
 
 /// Behavioral contract of the app's typed `wiki.api.v1` session client
 /// (the adoption vehicle of `plans/single-application-api.md` Phase 2
@@ -53,6 +57,23 @@ struct WikiApiSessionClientTests {
 
         var recordedPageListings: [AppDaemonListPagesRequest] {
             lock.withLock { pageListings }
+        }
+    }
+
+    /// Records the bytes the jobs engine's `createSource` seam receives,
+    /// so the real-path submission test can assert the job pipeline got
+    /// exactly the uploaded content — the daemon hands the sealed upload's
+    /// verified bytes to that seam.
+    private final class SourceRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var recorded: [Data] = []
+
+        func record(_ bytes: Data) {
+            lock.withLock { recorded.append(bytes) }
+        }
+
+        var all: [Data] {
+            lock.withLock { recorded }
         }
     }
 
@@ -139,13 +160,63 @@ struct WikiApiSessionClientTests {
         let container: URL
         let listener: DaemonGRPCListener
         let store: DaemonSessionStore
+        /// The real queue store behind the wired jobs seam; nil on the
+        /// read-only fixture.
+        let queueStore: QueueStore?
+        /// What the jobs engine's createSource seam received.
+        let sources: SourceRecorder?
 
         static func make(recorder: ReadRecorder) async throws -> Harness {
+            try await make(recorder: recorder, wiringJobs: false)
+        }
+
+        /// `wiringJobs` mounts the REAL upload sessions and job operations
+        /// (the submission path's server side) against a real QueueStore —
+        /// the conformance harness's shape — so upload and submission
+        /// tests run the production paths, not fixture stubs.
+        static func make(recorder: ReadRecorder, wiringJobs: Bool) async throws -> Harness {
             let suffix = String(format: "%08llx", UInt64.random(in: 0 ..< UInt64.max))
             let base = URL(fileURLWithPath: "/tmp/wg-wikiapi-client-\(suffix)", isDirectory: true)
             try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
             let store = DaemonSessionStore()
             let hub = DaemonRegistryEventHub()
+
+            var queueStore: QueueStore?
+            var sources: SourceRecorder?
+            var uploads: WikiApiServiceProvider.Uploads = .unwired("Uploads")
+            var jobs: WikiApiServiceProvider.Jobs = .unwired("Jobs")
+            if wiringJobs {
+                let queue = try QueueStore(
+                    databaseURL: base.appendingPathComponent("queue.sqlite", isDirectory: false))
+                let uploadSessions = WikiApiUploadSessions()
+                let sourceRecorder = SourceRecorder()
+                let engine = WikiApiJobEngine(
+                    enqueue: { _, request, dedupeKey in
+                        // The Phase 1 enqueue path: the store creates the
+                        // QUEUED job row and links queue_items.job_id in
+                        // one call.
+                        try queue.enqueue(QueueItemRequest(
+                            queue: request.queue, wikiID: request.wikiID,
+                            payload: request.payload, dedupeKey: dedupeKey,
+                            retryOfJobID: request.retryOfJobID)).id
+                    },
+                    cancel: { _, itemID in
+                        try queue.markCancelled(id: itemID)
+                    },
+                    retry: { _, itemID in
+                        try queue.retryItem(id: itemID)
+                    },
+                    createSource: { _, command in
+                        sourceRecorder.record(command.bytes)
+                        return SourceID(rawValue: ULID.generate())
+                    })
+                queueStore = queue
+                sources = sourceRecorder
+                uploads = .sessions(uploadSessions)
+                jobs = WikiApiJobOperations.jobs(
+                    queueStore: queue, uploadSessions: uploadSessions, engine: engine)
+            }
+
             let provider = AppDaemonServiceProvider(
                 store: store,
                 hub: hub,
@@ -156,7 +227,9 @@ struct WikiApiSessionClientTests {
                 reads: fixtureReads(recorder: recorder),
                 // The production socket wiring names the session store's
                 // per-process instance (DaemonGRPCAdmissionCoordinator).
-                serverInstanceID: store.daemonInstanceID)
+                serverInstanceID: store.daemonInstanceID,
+                uploads: uploads,
+                jobs: jobs)
             let listener = try DaemonGRPCListener(
                 containerDirectory: base,
                 provider: provider,
@@ -164,7 +237,9 @@ struct WikiApiSessionClientTests {
                 onShutdown: { store.revokeAll(); hub.closeAll() })
             try listener.start()
             try await listener.waitUntilServing(timeout: .seconds(10))
-            return Harness(container: base, listener: listener, store: store)
+            return Harness(
+                container: base, listener: listener, store: store,
+                queueStore: queueStore, sources: sources)
         }
 
         /// Mint one admitted session and the clients on top of it: the
@@ -208,6 +283,27 @@ struct WikiApiSessionClientTests {
         let (session, wikiAPI) = try await harness.makeClients(connectionID: connectionID)
         do {
             try await body(wikiAPI, recorder)
+        } catch {
+            await harness.stop(session: session)
+            throw error
+        }
+        await harness.stop(session: session)
+    }
+
+    /// The upload-adoption variant: the harness wires the REAL upload
+    /// sessions and job operations, and the body gets the session client
+    /// (for the queue command client) and the queue store (for job-count
+    /// assertions) beside the wiki.api.v1 client.
+    private func withUploadClients(
+        connectionID: String,
+        _ body: (WikiApiSessionClient, AppDaemonSessionClient, QueueStore, SourceRecorder)
+            async throws -> Void
+    ) async throws {
+        let harness = try await Harness.make(recorder: ReadRecorder(), wiringJobs: true)
+        let (session, wikiAPI) = try await harness.makeClients(connectionID: connectionID)
+        do {
+            try await body(
+                wikiAPI, session, harness.queueStore!, harness.sources!)
         } catch {
             await harness.stop(session: session)
             throw error
@@ -380,6 +476,179 @@ struct WikiApiSessionClientTests {
                 limit: 1024)
             #expect(tail.data == expected.subdata(in: 8 ..< expected.count))
             #expect(tail.nextOffset == UInt64(expected.count))
+        }
+    }
+
+    // MARK: - Upload session (the app's upload adoption)
+
+    @Test("beginUpload is idempotent on the same request id and metadata")
+    func beginUploadReplaysTheSameUpload() async throws {
+        try await withUploadClients(connectionID: "begin-idempotent") { wikiAPI, _, _, _ in
+            let wikiID = WikiID(rawValue: Self.fixtureWikiID)
+            let first = try await wikiAPI.beginUpload(
+                wikiID: wikiID, uploadRequestID: "client-begin-1",
+                displayName: "fixture.md", mediaType: "text/markdown", totalBytes: 12)
+            // The same key with the same metadata returns the SAME
+            // unexpired upload: id, expiry, and chunk bound.
+            let replay = try await wikiAPI.beginUpload(
+                wikiID: wikiID, uploadRequestID: "client-begin-1",
+                displayName: "fixture.md", mediaType: "text/markdown", totalBytes: 12)
+            #expect(replay.uploadID == first.uploadID)
+            #expect(replay.expiresAt.date == first.expiresAt.date)
+            #expect(replay.maxChunkBytes == first.maxChunkBytes)
+
+            // Different metadata under the same key is REASON_INVALID_REQUEST.
+            do {
+                _ = try await wikiAPI.beginUpload(
+                    wikiID: wikiID, uploadRequestID: "client-begin-1",
+                    displayName: "fixture.md", mediaType: "text/markdown", totalBytes: 13)
+                Issue.record("a different total under the same key must fail")
+            } catch let failure as AppDaemonFailure {
+                #expect(failure.code == .invalidRequest)
+            }
+        }
+    }
+
+    @Test("beginUpload above the server's upload bound is REASON_TOO_LARGE")
+    func beginUploadTooLargeSurfacesResourceExhausted() async throws {
+        try await withUploadClients(connectionID: "begin-too-large") { wikiAPI, _, _, _ in
+            // The bound comes from the capabilities reply — the contract's
+            // stated source — which also exercises the session cache.
+            let capabilities = try await wikiAPI.capabilities()
+            do {
+                _ = try await wikiAPI.beginUpload(
+                    wikiID: WikiID(rawValue: Self.fixtureWikiID),
+                    uploadRequestID: "client-too-large",
+                    displayName: "big.bin", mediaType: "application/octet-stream",
+                    totalBytes: capabilities.maxUploadBytes + 1)
+                Issue.record("a total above max_upload_bytes must fail")
+            } catch let failure as AppDaemonFailure {
+                // The wire's REASON_TOO_LARGE maps onto the app's
+                // resourceExhausted code.
+                #expect(failure.code == .resourceExhausted)
+            }
+        }
+    }
+
+    @Test("finishUpload with a wrong digest fails typed and the server discards the upload")
+    func finishUploadDigestMismatchFailsAndDiscards() async throws {
+        try await withUploadClients(connectionID: "finish-digest") { wikiAPI, _, _, _ in
+            let wikiID = WikiID(rawValue: Self.fixtureWikiID)
+            let bytes = Data("content whose finish will carry the wrong digest".utf8)
+            let begun = try await wikiAPI.beginUpload(
+                wikiID: wikiID, uploadRequestID: "client-digest",
+                displayName: "fixture.md", mediaType: "text/markdown",
+                totalBytes: UInt64(bytes.count))
+            let uploadID = UploadID(rawValue: begun.uploadID.value)
+            _ = try await wikiAPI.writeUpload(
+                wikiID: wikiID, uploadID: uploadID, offset: 0, data: bytes)
+
+            let wrongDigest = Data(SHA256.hash(data: Data("different".utf8)))
+            do {
+                _ = try await wikiAPI.finishUpload(
+                    wikiID: wikiID, uploadID: uploadID, sha256: wrongDigest)
+                Issue.record("a digest mismatch must fail")
+            } catch let failure as AppDaemonFailure {
+                // A contract rejection through the existing unary mapping:
+                // the conservative unavailable code, and NOT retryable —
+                // the contract's retryable is never permission to replay
+                // a write.
+                #expect(failure.code == .unavailable)
+                #expect(!failure.retryable)
+            }
+
+            // The server discarded the upload: a status read no longer
+            // finds it.
+            do {
+                _ = try await wikiAPI.writeUpload(
+                    wikiID: wikiID, uploadID: uploadID, offset: 0, data: Data())
+                Issue.record("a discarded upload must be gone")
+            } catch let failure as AppDaemonFailure {
+                #expect(failure.code == .unavailable)
+                #expect(!failure.retryable)
+            }
+        }
+    }
+
+    @Test("stageUpload seals the content and a repeat finish returns the same reply")
+    func stageUploadSealsIdempotently() async throws {
+        try await withUploadClients(connectionID: "finish-seal") { wikiAPI, _, _, _ in
+            let wikiID = WikiID(rawValue: Self.fixtureWikiID)
+            let bytes = Data("content that seals cleanly".utf8)
+            let sealed = try await wikiAPI.stageUpload(
+                wikiID: wikiID, uploadRequestID: "client-seal",
+                displayName: "fixture.md", mediaType: "text/markdown", content: bytes)
+            #expect(sealed.totalBytes == UInt64(bytes.count))
+            #expect(sealed.sha256 == Data(SHA256.hash(data: bytes)))
+
+            // A repeat finish with the same digest returns the same reply.
+            let again = try await wikiAPI.finishUpload(
+                wikiID: wikiID, uploadID: sealed.uploadID, sha256: sealed.sha256)
+            #expect(again.uploadID.value == sealed.uploadID.rawValue)
+            #expect(again.totalBytes == sealed.totalBytes)
+            #expect(again.sha256 == sealed.sha256)
+            #expect(again.expiresAt.date == sealed.expiresAt)
+        }
+    }
+
+    // MARK: - Real-path submission (the upload arm end to end)
+
+    @Test("a submission above the inline bound runs on the exact bytes, replays, and leaves the upload unconsumed")
+    func contentSubmissionAboveTheInlineBoundRunsTheRealPath() async throws {
+        try await withUploadClients(connectionID: "submit-upload-path") {
+            wikiAPI, session, queueStore, sources in
+            let wikiID = WikiID(rawValue: Self.fixtureWikiID)
+            // One byte above the session's inline bound: the split must
+            // stage this through the upload session, not ride it inline.
+            let capabilities = try await wikiAPI.capabilities()
+            let content = Data((0 ..< Int(capabilities.maxInlineBytes) + 1).map {
+                UInt8(truncatingIfNeeded: $0)
+            })
+            let submission = SubmissionID(rawValue: "01JSUBMISSIONUPLOAD00000000001")
+            let commands = GRPCQueueCommandClient(session: session)
+
+            let acceptedJob = try await commands.submitContent(
+                wikiID: wikiID, queue: .extraction, displayName: "big.md",
+                mediaType: "text/markdown", content: content, submission: submission)
+            #expect(!acceptedJob.rawValue.isEmpty)
+            // The job pipeline received EXACTLY the uploaded bytes: the
+            // daemon handed the sealed upload's verified bytes to the
+            // engine's createSource seam.
+            #expect(sources.all == [content])
+
+            // The byte-identical replay (same SubmissionId, same content)
+            // returns the original job: the recorded command is compared
+            // before any upload check, so the sealed upload's state never
+            // blocks it.
+            let replayJob = try await commands.submitContent(
+                wikiID: wikiID, queue: .extraction, displayName: "big.md",
+                mediaType: "text/markdown", content: content, submission: submission)
+            #expect(replayJob == acceptedJob)
+            #expect(try queueStore.jobs(wikiID: wikiID).count == 1)
+
+            // The ownership rule: a job input NEVER consumes the upload.
+            // The same sealed upload — found again under the derived
+            // upload_request_id — is still usable by another submission id,
+            // and the server re-verifies the digest over the stored bytes
+            // at that acceptance, which also proves the bytes are intact.
+            let staged = try await wikiAPI.beginUpload(
+                wikiID: wikiID,
+                uploadRequestID: GRPCQueueCommandClient.uploadRequestID(for: submission),
+                displayName: "big.md", mediaType: "text/markdown",
+                totalBytes: UInt64(content.count))
+            let digest = Data(SHA256.hash(data: content))
+            let second = try await wikiAPI.submitJob(WikiAPISubmitJobRequest.with {
+                $0.wikiID = .with { $0.value = wikiID.rawValue }
+                $0.submissionID = .with { $0.value = "01JSUBMISSIONUPLOAD00000000002" }
+                $0.upload = .with {
+                    $0.uploadID = .with { $0.value = staged.uploadID.value }
+                    $0.sha256 = digest
+                }
+                $0.convert = .init()
+            })
+            #expect(second.job.jobID.value != acceptedJob.rawValue)
+            #expect(second.job.state == .queued)
+            #expect(try queueStore.jobs(wikiID: wikiID).count == 2)
         }
     }
 

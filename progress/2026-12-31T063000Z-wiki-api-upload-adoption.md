@@ -1,0 +1,77 @@
+---
+timestamp: 2026-12-31T063000Z
+title: wiki.api.v1 upload session adoption
+branch: feature/wiki-api-upload-adoption
+status: complete
+---
+
+# wiki.api.v1 upload session adoption
+
+## Progress
+
+The app now uses the `wiki.api.v1` upload session. This completes Phase 2
+item 4 of `plans/single-application-api.md`; every Phase 2 item is done.
+
+`WikiApiSessionClient` (Sources/WikiDaemonGRPC/WikiApiSessionClient.swift)
+gained `beginUpload`, `writeUpload`, `finishUpload`, and a `stageUpload`
+helper. The helper implements the contract's own mechanics: begin under a
+client-generated `upload_request_id`, read the committed prefix with an
+empty-data status write, write the remaining bytes in chunks bounded by the
+begin reply's `max_chunk_bytes`, and finish with the content's SHA-256. A
+repeat finish with the same digest returns the same sealed reply, so a
+replayed submission re-stages without writing over committed bytes. A new
+`UploadID` type keeps upload ids out of every other id namespace. The
+capabilities reply is cached per session, and the failure mapping changed
+for contract rejections: the reasons this client now serves (uploads and
+jobs) surface as `AppDaemonFailure` with `retryable == false`, because the
+contract marks `retryable` true only for `UNAVAILABLE` and
+`DEADLINE_EXCEEDED`, and it is never permission to replay a write.
+
+`GRPCQueueCommandClient` (Sources/WikiCtlCore/DaemonGRPCSession.swift)
+gained `submitContent`. Content at or below the session's
+`max_inline_bytes` rides the `inline` arm. Content above it stages through
+the upload session under an `upload_request_id` derived from the
+submission key, and the request rides the `upload` arm with the sealed
+upload's digest. The bound comes from the capabilities reply, cached per
+session in a shared box, so no number is hardcoded. The existing enqueue
+path is untouched: a `QueueItemRequest` still submits the `source` arm
+byte for byte as before.
+
+The upload adoption retires no app–daemon RPC: the payload staging trio
+stays for internal store operations, and `GetCapabilities` stays the
+session handshake. The plan's status paragraph and the `PLAN.md` row now
+say Phase 2 is complete, with the five transport-dependent conformance
+scenarios still waiting for gRPC-Web.
+
+## Verification
+
+- `make build` passed. The app built and signed.
+- `make test` passed. Full suite, exit 0.
+- `WIKIFS_APP_TESTS=1 swift build --build-tests -j 2` passed in 226.20 s.
+- Client suite: `scripts/test-with-watchdog.sh --filter
+  WikiApiSessionClientTests` passed, 13 tests in 1 suite. The five new
+  tests cover idempotent `beginUpload` (same request id returns the same
+  unexpired upload, different metadata fails `REASON_INVALID_REQUEST`),
+  `REASON_TOO_LARGE` above `max_upload_bytes` surfacing as
+  `resourceExhausted`, the finish digest mismatch surfacing typed and
+  non-retryable followed by the server's discard, `stageUpload` sealing
+  with an idempotent repeat finish, and the real-path submission.
+- Real-path submission test: content one byte above the inline bound
+  stages through the upload session, the job pipeline receives exactly
+  the uploaded bytes (the engine's `createSource` seam records them), a
+  byte-identical replay returns the original job, and the same sealed
+  upload still backs a second submission under a new submission id — a
+  job input never consumes an upload.
+- Serialized socket split with the full `--filter` from
+  `.github/workflows/ci.yml` (all suites including the five conformance
+  suites): 134 tests in 13 suites passed across 2 run summaries; the
+  opt-in execution and run-summary gates passed.
+- `swift test --filter 'DocumentationContractTests|WikiAPIContractTests'`
+  passed: 32 tests in 3 suites plus 1 test in 1 suite.
+- `make check-app-daemon-proto` passed: ALL PASSED.
+- `make check-wiki-api-proto` passed: ALL PASSED.
+
+Every compile and test ran alone under the memory protocol, gated by
+`memory_pressure` (free percentage stayed at 59–62%), with `-j 2` on
+direct `swift build` invocations and a 15-minute hard timeout on the two
+long runs.

@@ -1,10 +1,24 @@
 #if os(macOS)
+import CryptoKit
 import Foundation
 import GRPCCore
 import GRPCNIOTransportHTTP2Posix
+import SwiftProtobuf
 import WikiAPIContract
 import WikiAPIGRPC
 import WikiFSTypes
+
+/// The typed identity of one upload session (the contract's `UploadId`
+/// wrapper). The contract's wrapper rule makes id namespaces
+/// non-interchangeable; this type keeps an upload id from comparing equal
+/// to a page, source, or job id.
+public struct UploadID: Hashable, Sendable {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+}
 
 /// The typed `wiki.api.v1` session client for the app (decision D4 of
 /// `plans/single-application-api.md`: when both contracts have an
@@ -34,6 +48,11 @@ public final class WikiApiSessionClient: @unchecked Sendable {
 
     private let session: AppDaemonSessionClient
     private let stub: WikiAPIWikiApi.Client<HTTP2ClientTransport.Posix>
+    /// The session-cached capabilities reply (``capabilities()``). The
+    /// class is `@unchecked Sendable` because `stub` is immutable after
+    /// init; this cache is the one new mutable field and guards itself.
+    private let capabilitiesLock = NSLock()
+    private var cachedCapabilities: WikiAPIGetCapabilitiesReply?
 
     /// Build on an already-bootstrapped (or bootstrapping) app–daemon
     /// session client. Workload calls fail unauthenticated until the
@@ -183,6 +202,151 @@ public final class WikiApiSessionClient: @unchecked Sendable {
         }
     }
 
+    // MARK: - Upload session (the app's upload adoption, Phase 2 item 4
+    // of plans/single-application-api.md; the contract's rules are
+    // plans/application-protocol-v1.md §"Uploads")
+
+    /// One sealed upload: the reference a `SubmitJobRequest` `upload` arm
+    /// carries, with the digest the contract requires beside it.
+    public struct SealedUpload: Sendable, Equatable {
+        public let uploadID: UploadID
+        public let totalBytes: UInt64
+        public let sha256: Data
+        public let expiresAt: Date
+    }
+
+    /// The `wiki.api.v1` capabilities, fetched once per session client and
+    /// cached for its lifetime. The bounds the submission path reads
+    /// (`max_inline_bytes`, `max_upload_bytes`, `max_chunk_bytes`) are
+    /// process constants on the daemon, so the cache is the contract's
+    /// stated source without a `GetCapabilities` round trip per call. The
+    /// un-cached wire call stays available as ``getCapabilities()``.
+    public func capabilities() async throws -> WikiAPIGetCapabilitiesReply {
+        if let cached = capabilitiesLock.withLock({ cachedCapabilities }) {
+            return cached
+        }
+        let reply = try await getCapabilities()
+        capabilitiesLock.withLock { cachedCapabilities = reply }
+        return reply
+    }
+
+    /// Begin one upload session: a temporary staging area for one input,
+    /// owned by this caller and this wiki. `uploadRequestID` is the
+    /// client-generated idempotency key — the same key with the same
+    /// display name, media type, and total size returns the same unexpired
+    /// upload, different metadata is `REASON_INVALID_REQUEST`, and after
+    /// the upload expires or is discarded the same key creates a new
+    /// upload. `totalBytes` above the server's `max_upload_bytes` is
+    /// `REASON_TOO_LARGE`. The reply carries the upload id, the expiry,
+    /// and the chunk bound every write must respect.
+    public func beginUpload(
+        wikiID: WikiID, uploadRequestID: String, displayName: String,
+        mediaType: String, totalBytes: UInt64
+    ) async throws -> WikiAPIBeginUploadReply {
+        try await unary(WikiAPIBeginUploadRequest.with { request in
+            request.wikiID = .with { $0.value = wikiID.rawValue }
+            request.uploadRequestID = uploadRequestID
+            request.displayName = displayName
+            request.mediaType = mediaType
+            request.totalBytes = totalBytes
+        }) { request, options in
+            try await self.stub.beginUpload(request: request, options: options)
+        }
+    }
+
+    /// Write one chunk at `offset`, under the rules the server enforces:
+    /// `offset == committed_offset` appends; a replay whose whole byte
+    /// range lies inside the committed prefix must carry equal bytes,
+    /// anything else is `REASON_UPLOAD_OFFSET_MISMATCH`; a write that
+    /// would pass the declared total is `REASON_UPLOAD_SIZE_MISMATCH`.
+    /// Empty `data` is a status read — the offset is ignored and the reply
+    /// reports `committed_offset` — which is also valid on a sealed
+    /// upload (only a non-empty write is refused after sealing).
+    public func writeUpload(
+        wikiID: WikiID, uploadID: UploadID, offset: UInt64, data: Data
+    ) async throws -> WikiAPIWriteUploadReply {
+        try await unary(WikiAPIWriteUploadRequest.with { request in
+            request.wikiID = .with { $0.value = wikiID.rawValue }
+            request.uploadID = .with { $0.value = uploadID.rawValue }
+            request.offset = offset
+            request.data = data
+        }) { request, options in
+            try await self.stub.writeUpload(request: request, options: options)
+        }
+    }
+
+    /// Seal one upload: the server requires the committed prefix to equal
+    /// the declared total (`REASON_UPLOAD_SIZE_MISMATCH`), then verifies
+    /// the SHA-256 of the whole content — a mismatch is
+    /// `REASON_UPLOAD_DIGEST_MISMATCH` and the server discards the upload.
+    /// A success seals it, and a repeat with the same digest returns the
+    /// same reply. Sealing does not bind the upload to a job: a job that
+    /// accepts it takes durable ownership of the bytes, and the sealed
+    /// upload stays usable by other submission ids until its expiry.
+    public func finishUpload(
+        wikiID: WikiID, uploadID: UploadID, sha256: Data
+    ) async throws -> WikiAPIFinishUploadReply {
+        try await unary(WikiAPIFinishUploadRequest.with { request in
+            request.wikiID = .with { $0.value = wikiID.rawValue }
+            request.uploadID = .with { $0.value = uploadID.rawValue }
+            request.sha256 = sha256
+        }) { request, options in
+            try await self.stub.finishUpload(request: request, options: options)
+        }
+    }
+
+    /// Stage the whole content as one sealed upload: begin (idempotent on
+    /// `uploadRequestID`), resume from the committed prefix a status read
+    /// reports, write the remaining bytes in chunks bounded by the begin
+    /// reply's `max_chunk_bytes`, and finish with the content's SHA-256.
+    /// Finishing is idempotent for the same digest, so re-staging an
+    /// already-sealed upload — a replayed submission's path — returns the
+    /// sealed reply unchanged without writing over committed bytes.
+    public func stageUpload(
+        wikiID: WikiID, uploadRequestID: String, displayName: String,
+        mediaType: String, content: Data
+    ) async throws -> SealedUpload {
+        let begun = try await beginUpload(
+            wikiID: wikiID, uploadRequestID: uploadRequestID,
+            displayName: displayName, mediaType: mediaType,
+            totalBytes: UInt64(content.count))
+        let uploadID = UploadID(rawValue: begun.uploadID.value)
+        // The status read (empty data, offset ignored) reports how much of
+        // this upload is already committed: nothing on a fresh upload, the
+        // prefix of a replayed one.
+        var committed = try await writeUpload(
+            wikiID: wikiID, uploadID: uploadID, offset: 0, data: Data()
+        ).committedOffset
+        let chunkBound = Int(begun.maxChunkBytes)
+        guard chunkBound > 0 else {
+            throw AppDaemonFailure(
+                code: .unavailable,
+                message: "BeginUpload reply carries no usable chunk bound")
+        }
+        while committed < UInt64(content.count) {
+            let end = min(Int(committed) + chunkBound, content.count)
+            let written = try await writeUpload(
+                wikiID: wikiID, uploadID: uploadID, offset: committed,
+                data: content.subdata(in: Int(committed)..<end))
+            // A reply that makes no progress would loop forever; the
+            // server's append rule (offset == committed) makes a stall a
+            // reply defect, not a retryable state.
+            guard written.committedOffset > committed else {
+                throw AppDaemonFailure(
+                    code: .unavailable,
+                    message: "WriteUpload reply did not advance the committed offset")
+            }
+            committed = written.committedOffset
+        }
+        let digest = Data(SHA256.hash(data: content))
+        let sealed = try await finishUpload(
+            wikiID: wikiID, uploadID: uploadID, sha256: digest)
+        return SealedUpload(
+            uploadID: UploadID(rawValue: sealed.uploadID.value),
+            totalBytes: sealed.totalBytes, sha256: sealed.sha256,
+            expiresAt: sealed.expiresAt.date)
+    }
+
     // MARK: - Internals
 
     private func unary<Request: Sendable, Reply>(
@@ -275,13 +439,17 @@ public final class WikiApiSessionClient: @unchecked Sendable {
         // The app–daemon vocabulary has no unimplemented code; the bare
         // status fallback maps unknown codes to .unavailable too.
         case .notImplemented: return failure(.unavailable)
-        // Uploads/jobs reasons (this client serves reads) and unknown
-        // numeric values never map to a guessed family.
+        // Contract rejections this client's reads, jobs, and uploads can
+        // hit, plus unknown numeric values: no guessed family (the
+        // conservative unavailable code carries the server's message), and
+        // `retryable` stays false — the contract's `retryable` is true
+        // only for UNAVAILABLE and DEADLINE_EXCEEDED, and it is never
+        // permission to replay a write.
         case .unspecified, .permissionDenied, .jobNotFound, .uploadNotFound,
              .submissionConflict, .uploadOffsetMismatch, .uploadNotFinished,
              .uploadExpired, .uploadSizeMismatch, .uploadDigestMismatch,
              .conflictChanged, .actionNotPermitted, .UNRECOGNIZED:
-            return failure(.unavailable)
+            return failure(.unavailable, retryable: false)
         }
     }
 }
