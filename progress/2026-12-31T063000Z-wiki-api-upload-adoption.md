@@ -37,6 +37,16 @@ session in a shared box, so no number is hardcoded. The existing enqueue
 path is untouched: a `QueueItemRequest` still submits the `source` arm
 byte for byte as before.
 
+The app-facing wiring (round 2): `GRPCQueueEngineProxy` — the enqueue
+entry every app view uses — gained `enqueueContent`, the production
+caller that routes content-carrying submissions through `submitContent`.
+The proxy's no-content enqueue forwards exactly as before. A new
+`QueueContentSubmissionTests` suite (Tests/WikiFSAppTests/, registered in
+both `ci.yml` filter lines) drives the real proxy over the live socket:
+content one byte above the inline bound, the job pipeline receiving
+exactly the submitted bytes, and the byte-identical replay under the same
+dedupe key returning the original job.
+
 The upload adoption retires no app–daemon RPC: the payload staging trio
 stays for internal store operations, and `GetCapabilities` stays the
 session handshake. The plan's status paragraph and the `PLAN.md` row now
@@ -70,6 +80,20 @@ scenarios still waiting for gRPC-Web.
   passed: 32 tests in 3 suites plus 1 test in 1 suite.
 - `make check-app-daemon-proto` passed: ALL PASSED.
 - `make check-wiki-api-proto` passed: ALL PASSED.
+
+Round 2 (production wiring after the round-1 verification):
+- `GRPCQueueEngineProxy.enqueueContent` — the app's enqueue entry — now
+  routes content-carrying submissions through `submitContent`; the
+  no-content enqueue path is byte-for-byte unchanged.
+- `QueueContentSubmissionTests` (Tests/WikiFSAppTests/): passed, 1 test —
+  the real proxy over the live socket submitted content one byte above
+  the inline bound, the job pipeline received exactly the submitted
+  bytes, and the byte-identical replay under the same dedupe key
+  returned the original job.
+- `WIKIFS_APP_TESTS=1 swift build --build-tests -j 2` passed (16.20 s)
+  with the proxy wiring and the new suite in place.
+- The serialized socket split (see gate lines above) was re-run with the
+  new suite appended to the `ci.yml` filter.
 
 Every compile and test ran alone under the memory protocol, gated by
 `memory_pressure` (free percentage stayed at 59–62%), with `-j 2` on

@@ -14,11 +14,12 @@ app–daemon copies —
 served to the app twice anymore, and no RPC carries a `pending-public`
 tag. The app–daemon workload
 contract is gRPC only, and XPC carries admission and the service
-lifecycle. The app adopted the upload session on 2026-12-31:
-submissions whose content exceeds `max_inline_bytes` stage through
-`BeginUpload`/`WriteUpload`/`FinishUpload` and submit `UploadInput` with
-the sealed upload's digest, completing Phase 2 item 4. Phase 5 remains
-gated by its
+lifecycle. The app adopted the upload session on 2026-12-31: its enqueue
+entry (`GRPCQueueEngineProxy.enqueueContent`) routes content-carrying
+submissions through the split — content above `max_inline_bytes` stages
+through `BeginUpload`/`WriteUpload`/`FinishUpload` and submits
+`UploadInput` with the sealed upload's digest — completing Phase 2
+item 4. Phase 5 remains gated by its
 conditions. Decisions D1–D10 were settled in planning on 2026-12-26.
 
 ## Why this plan exists
