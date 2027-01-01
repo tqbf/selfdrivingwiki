@@ -447,7 +447,13 @@ public enum SearchSocketIO {
         }
         let timer = DispatchSource.makeTimerSource(queue: queue)
         guard box.attach(continuation: continuation, source: source, timer: timer) else {
-            // Cancelled before arming; the continuation already ran.
+            // A dispatch source cannot be released while inactive: libdispatch
+            // aborts with "BUG IN CLIENT OF LIBDISPATCH: Release of an inactive object".
+            // Activate-then-cancel makes sources that never reached resume() releasable.
+            source.activate()
+            source.cancel()
+            timer.activate()
+            timer.cancel()
             return
         }
         source.setEventHandler { box.settle(nil) }
@@ -480,6 +486,21 @@ public enum SearchSocketIO {
         private var timer: DispatchSourceProtocol?
 
         init() {}
+
+        deinit {
+            lock.lock()
+            let source = source
+            let timer = timer
+            lock.unlock()
+
+            // A dispatch source cannot be released while inactive: libdispatch
+            // aborts with "BUG IN CLIENT OF LIBDISPATCH: Release of an inactive object".
+            // Activate-then-cancel makes any retained, never-resumed source releasable.
+            source?.activate()
+            source?.cancel()
+            timer?.activate()
+            timer?.cancel()
+        }
 
         /// Arms the box. Returns false when the box had ALREADY settled (the
         /// caller must skip arming its dispatch objects); in that case the
