@@ -483,6 +483,10 @@ public enum Base64Codec {
             throw GRPCWebFramingError.malformedBase64
         }
 
+        /// Whether the decoded stream is complete (no leftover unpadded
+        /// quantum). Read-only, so a caller can check without a copy-back.
+        public var isComplete: Bool { quantum.isEmpty }
+
         private static func decodeQuantum(_ quantum: [UInt8]) throws -> [UInt8] {
             // Exactly four chars; the sentinel marks '='.
             let pad0 = quantum[0] == paddingSentinel
