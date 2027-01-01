@@ -12,6 +12,34 @@ scope the previous stand-in context carried, and every ownership key for a
 proxy caller resolves to the login. The round-1 verifier flagged the
 wording mismatch. The code did not change.
 
+Amendment 2 (2027-01-01, chunk B implementation): Step 3 item 9's
+investigation resolved. grpc-swift-2's server executor writes response
+metadata only after a handler RETURNS
+(`ServerRPCExecutor._processRPC` writes `.metadata(contents.metadata)`
+before running the response producer), and the HTTP/2 transport answers a
+status sent while the server stream is idle with a trailers-only response
+(`GRPCStreamStateMachine.serverSend`, `formTrailersOnly` from
+`clientOpenServerIdle`). Therefore EVERY typed failure of a unary handler
+— including the admission rejection, which `WikiApiServiceProvider.wire`
+throws before any dispatch — reaches the gRPC-Web listener with NO upstream
+response headers, and the body-trailer-block form is naturally reachable
+ONLY for a server-streaming call that delivers at least one message before
+failing. One form is unreachable for unary calls, so the listener gained
+the explicit rule the plan anticipated: a typed failure that is not
+UNAUTHENTICATED (the call was admitted and answered from the service
+logic) answers with the BODY TRAILER BLOCK — the U44 form, in both
+framings; the typed UNAUTHENTICATED admission rejection (the call failed
+before the server processed any message — the contract's definition of the
+trailers-only case) answers TRAILERS-ONLY with the detail in the response
+headers — the U46 form; a streaming failure after the upstream committed
+headers answers with the body trailer block; every listener-owned
+rejection is a transport failure, trailers-only and never a detail. The
+U44 fixture triggers a typed handler failure; the U46 fixture triggers the
+admission rejection (an application listener whose proxy credential the
+gRPC-Web listener does not hold). Both are real paths through the real
+application listener. `GRPCWebListener`'s doc comment records the same
+finding.
+
 ## Why this plan exists
 
 Phase 4 of the plan of record

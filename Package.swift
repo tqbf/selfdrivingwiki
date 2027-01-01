@@ -73,6 +73,13 @@ let package = Package(
         .package(url: "https://github.com/grpc/grpc-swift-2", from: "2.4.4"),
         .package(url: "https://github.com/grpc/grpc-swift-protobuf", from: "2.5.0"),
         .package(url: "https://github.com/grpc/grpc-swift-nio-transport", from: "2.10.0"),
+        // Direct dependency for the gRPC-Web listener (Phase 4,
+        // plans/application-server-grpc-web.md Step 3): the HTTP/1.1 framing
+        // surface the gRPC-Web transport speaks. 2.96.0 is the floor the
+        // transport needs; the resolved pin (2.101.3, already in the graph
+        // through grpc-swift-nio-transport) satisfies it — never pinned
+        // exactly.
+        .package(url: "https://github.com/apple/swift-nio", from: "2.96.0"),
         .package(url: "https://github.com/apple/swift-protobuf", from: "1.41.0"),
     ],
     targets: [
@@ -369,6 +376,14 @@ let package = Package(
                 // in Console.app per the house logging rule.
                 "WikiFSTypes",
                 .product(name: "GRPCNIOTransportHTTP2Posix", package: "grpc-swift-nio-transport",
+                         condition: .when(platforms: [.macOS])),
+                // The gRPC-Web listener's HTTP/1.1 surface (same
+                // macOS-conditional edge as the HTTP/2 transport above).
+                .product(name: "NIOCore", package: "swift-nio",
+                         condition: .when(platforms: [.macOS])),
+                .product(name: "NIOHTTP1", package: "swift-nio",
+                         condition: .when(platforms: [.macOS])),
+                .product(name: "NIOPosix", package: "swift-nio",
                          condition: .when(platforms: [.macOS])),
             ],
             path: "Sources/WikiDaemonGRPC",

@@ -654,6 +654,11 @@ _ = bootTask
 /// started; nil unless `--serve-application-api` was given. Process exit
 /// tears the TCP listener down with it (loopback TCP has no unlink step).
 var applicationAPIServer: ApplicationServerListener?
+/// The gRPC-Web listener (plans/application-server-grpc-web.md Step 4),
+/// held for process lifetime; nil unless `--grpc-web-port` was given. It
+/// starts only after the application listener reports readiness and stops
+/// before it.
+var grpcWebServer: GRPCWebListener?
 #endif
 
 let runLoop = RunLoop.current
@@ -741,12 +746,18 @@ private func makeGRPCAdmissionCoordinator(
 struct ApplicationAPISetup {
 
     /// Typing errors only; a message never carries the credential value.
-    enum SetupError: Error, CustomStringConvertible {
+    enum SetupError: Error, Equatable, CustomStringConvertible {
         case invalidPortFlag(raw: String)
         case missingCredential
         case credentialFileUnreadable(path: String)
         case credentialFileTooOpen(path: String)
         case emptyCredentialFile(path: String)
+        case grpcWebRequiresApplicationAPI
+        case invalidGrpcWebPortFlag(raw: String)
+        case grpcWebPortWithoutCallers
+        case callersFileUnreadable(path: String)
+        case callersFileTooOpen(path: String)
+        case invalidCallersFile(path: String, reason: String)
 
         var description: String {
             switch self {
@@ -766,14 +777,49 @@ struct ApplicationAPISetup {
                     + "restrict it to mode 0600"
             case .emptyCredentialFile(let path):
                 return "the proxy credential file at \(path) is empty"
+            case .grpcWebRequiresApplicationAPI:
+                return
+                    "\(ApplicationAPISetup.grpcWebPortFlag) requires "
+                    + "\(ApplicationAPISetup.enableFlag): the gRPC-Web listener forwards "
+                    + "every call to the application listener, so it cannot serve alone"
+            case .invalidGrpcWebPortFlag(let raw):
+                return
+                    "\(ApplicationAPISetup.grpcWebPortFlag) needs a port number 0–65535, got \(raw)"
+            case .grpcWebPortWithoutCallers:
+                return
+                    "\(ApplicationAPISetup.grpcWebPortFlag) needs the caller credential map in "
+                    + "\(ApplicationAPISetup.grpcWebCallersFlag) <path> or "
+                    + "\(ApplicationAPISetup.callersFileEnvironmentVariable)=<path>; one caller "
+                    + "per line as `login:secret`, blank lines and `#` comments skipped, "
+                    + "the secret is everything after the first colon"
+            case .callersFileUnreadable(let path):
+                return "could not read the gRPC-Web caller credential file at \(path)"
+            case .callersFileTooOpen(let path):
+                return
+                    "the gRPC-Web caller credential file at \(path) is group- or "
+                    + "world-readable; restrict it to mode 0600"
+            case .invalidCallersFile(let path, let reason):
+                return "the gRPC-Web caller credential file at \(path) is invalid: \(reason)"
             }
         }
     }
 
     static let enableFlag = "--serve-application-api"
     static let portFlag = "--application-api-port"
+    /// The gRPC-Web listener's TCP port (P1, plans/application-server-grpc-web.md).
+    /// Requires `--serve-application-api`; off without it.
+    static let grpcWebPortFlag = "--grpc-web-port"
+    /// The per-caller credential map file (P3): one caller per line, bound
+    /// as `login:secret`. Blank lines and `#` comments are skipped; the
+    /// secret is everything after the FIRST colon (a secret may contain
+    /// colons); whitespace around the login and at the line edges is
+    /// trimmed, whitespace INSIDE the secret is significant. An ambiguous
+    /// map — one secret bound to two logins — fails startup, because the
+    /// presented secret is the ONLY caller identifier on this tier.
+    static let grpcWebCallersFlag = "--grpc-web-callers"
     static let credentialEnvironmentVariable = "WIKID_APPLICATION_API_PROXY_CREDENTIAL"
     static let credentialFileEnvironmentVariable = "WIKID_APPLICATION_API_PROXY_CREDENTIAL_FILE"
+    static let callersFileEnvironmentVariable = "WIKID_GRPC_WEB_CALLERS_FILE"
 
     /// The TCP port to bind (0 = OS-assigned ephemeral port).
     let port: UInt16
@@ -781,12 +827,27 @@ struct ApplicationAPISetup {
     /// The proxy's shared credential. Secret: never logged.
     let proxyCredential: String
 
+    /// The gRPC-Web listener's port; nil when the listener is off.
+    let grpcWebPort: UInt16?
+
+    /// The gRPC-Web per-caller credential map; nil when the listener is off.
+    let grpcWebCallerCredentials: GRPCWebCallerCredentials?
+
     /// Parse the daemon's arguments and environment. Returns nil when the
-    /// listener is not enabled; throws when enabled but misconfigured.
+    /// listener is not enabled; throws when enabled but misconfigured —
+    /// including `--grpc-web-port` without `--serve-application-api`.
     static func parse(
         arguments: [String], environment: [String: String]
     ) throws -> ApplicationAPISetup? {
-        guard arguments.contains(enableFlag) else { return nil }
+        let grpcWebRequested = arguments.contains(grpcWebPortFlag)
+        guard arguments.contains(enableFlag) else {
+            // The gRPC-Web listener cannot serve without the application
+            // listener it forwards to (P1).
+            if grpcWebRequested {
+                throw SetupError.grpcWebRequiresApplicationAPI
+            }
+            return nil
+        }
         var port: UInt16 = 0
         if let flagIndex = arguments.firstIndex(of: portFlag) {
             let raw = arguments[flagIndex...].dropFirst().first
@@ -794,6 +855,14 @@ struct ApplicationAPISetup {
                 throw SetupError.invalidPortFlag(raw: raw ?? "(missing)")
             }
             port = parsed
+        }
+        var grpcWebPort: UInt16?
+        if let flagIndex = arguments.firstIndex(of: grpcWebPortFlag) {
+            let raw = arguments[flagIndex...].dropFirst().first
+            guard let raw, let parsed = UInt16(raw) else {
+                throw SetupError.invalidGrpcWebPortFlag(raw: raw ?? "(missing)")
+            }
+            grpcWebPort = parsed
         }
         let credential: String
         if let filePath = environment[credentialFileEnvironmentVariable], !filePath.isEmpty {
@@ -803,7 +872,19 @@ struct ApplicationAPISetup {
         } else {
             throw SetupError.missingCredential
         }
-        return ApplicationAPISetup(port: port, proxyCredential: credential)
+        var callerCredentials: GRPCWebCallerCredentials?
+        if grpcWebPort != nil {
+            let flagIndex = arguments.firstIndex(of: grpcWebCallersFlag)
+            let flagPath = flagIndex.map { arguments[$0...].dropFirst().first } ?? nil
+            let path = flagPath ?? environment[callersFileEnvironmentVariable]
+            guard let path, !path.isEmpty else {
+                throw SetupError.grpcWebPortWithoutCallers
+            }
+            callerCredentials = try readCallersFile(at: path)
+        }
+        return ApplicationAPISetup(
+            port: port, proxyCredential: credential,
+            grpcWebPort: grpcWebPort, grpcWebCallerCredentials: callerCredentials)
     }
 
     /// First line of a mode-0600 (or tighter) file. The strict permission
@@ -834,6 +915,34 @@ struct ApplicationAPISetup {
             throw SetupError.emptyCredentialFile(path: path)
         }
         return line
+    }
+
+    /// The gRPC-Web caller credential map file: one caller per line, bound
+    /// as `login:secret` (the format `grpcWebPortWithoutCallers`'s message
+    /// and the `--grpc-web-callers` flag documentation describe). The same
+    /// mode-0600 rule as the proxy credential file: these are SECRETS.
+    private static func readCallersFile(at path: String) throws -> GRPCWebCallerCredentials {
+        let attributes: [FileAttributeKey: Any]
+        do {
+            attributes = try FileManager.default.attributesOfItem(atPath: path)
+        } catch {
+            throw SetupError.callersFileUnreadable(path: path)
+        }
+        if let permissions = (attributes[.posixPermissions] as? NSNumber)?.uint32Value,
+           permissions & 0o077 != 0 {
+            throw SetupError.callersFileTooOpen(path: path)
+        }
+        let contents: String
+        do {
+            contents = try String(contentsOfFile: path, encoding: .utf8)
+        } catch {
+            throw SetupError.callersFileUnreadable(path: path)
+        }
+        do {
+            return try GRPCWebCallerCredentials.parse(contents)
+        } catch {
+            throw SetupError.invalidCallersFile(path: path, reason: String(describing: error))
+        }
     }
 }
 
@@ -881,14 +990,31 @@ private func startApplicationAPIServer(
         wikiAPIProvider: provider)
     try listener.start()
     applicationAPIServer = listener
-    Task<Void, Never> { [listener] in
+    Task<Void, Never> { [listener, setup] in
         do {
             try await listener.waitUntilServing(timeout: .seconds(10))
             let port = listener.listeningPort().map(String.init) ?? "unknown"
             // The credential is NEVER part of any startup line.
             DebugLog.store("wikid: application-api listener serving on 127.0.0.1:\(port)")
+            // The gRPC-Web listener starts strictly AFTER the application
+            // listener reports readiness (the ephemeral-port case included:
+            // the upstream port is the DISCOVERED one), and stops before it.
+            if let grpcWebPort = setup.grpcWebPort,
+               let callerCredentials = setup.grpcWebCallerCredentials {
+                let configuration = GRPCWebListener.Configuration(
+                    port: grpcWebPort,
+                    applicationAPIPort: listener.listeningPort() ?? setup.port,
+                    proxyCredential: setup.proxyCredential,
+                    callerCredentials: callerCredentials)
+                let webListener = GRPCWebListener(configuration: configuration)
+                try webListener.start()
+                grpcWebServer = webListener
+                try await webListener.waitUntilServing(timeout: .seconds(10))
+                let webPort = webListener.listeningPort().map(String.init) ?? "unknown"
+                DebugLog.store("wikid: grpc-web listener serving on 127.0.0.1:\(webPort)")
+            }
         } catch {
-            DebugLog.store("wikid: application-api listener failed readiness: \(error)")
+            DebugLog.store("wikid: application-api/grpc-web listener failed readiness: \(error)")
         }
     }
 }
