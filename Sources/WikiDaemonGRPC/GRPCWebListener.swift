@@ -435,11 +435,20 @@ public final class GRPCWebListener: @unchecked Sendable {
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelOption(ChannelOptions.socketOption(.tcp_nodelay), value: 1)
             .childChannelInitializer { [weak self] channel in
-                channel.pipeline.configureHTTPServerPipeline(
+                // Hoist the listener capture OUT of the @Sendable flatMap
+                // closure below (CI run 53113707031, Swift 6.3.3: a weak
+                // optional may not cross into concurrently-executing code).
+                // A nil listener means the listener was stopped; the bind
+                // fails typed instead of half-configuring the pipeline.
+                guard let listener = self else {
+                    return channel.eventLoop.makeFailedFuture(
+                        DaemonGRPCSocketError.serverStopped)
+                }
+                return channel.pipeline.configureHTTPServerPipeline(
                     withPipeliningAssistance: true,
                     withErrorHandling: true)
                 .flatMap {
-                    channel.pipeline.addHandler(GRPCWebConnectionHandler(listener: self))
+                    channel.pipeline.addHandler(GRPCWebConnectionHandler(listener: listener))
                 }
             }
         let bindFuture = bootstrap.bind(host: configuration.host, port: Int(configuration.port))
@@ -1214,7 +1223,13 @@ final class GRPCWebResponseSink: @unchecked Sendable {
 /// codec, and forwards the call on its own task. A client disconnect cancels
 /// the upstream call; the writer gate propagates NIO's writability as
 /// backpressure into the upstream consumption.
-private final class GRPCWebConnectionHandler: ChannelInboundHandler {
+///
+/// Sendable because NIO touches a channel handler only on its channel's
+/// event loop, and every mutable field here (`active`, `rejected`,
+/// `forwardingTask`) is confined to that loop; `listener` and `gate` are
+/// let-bound references to types that are Sendable themselves.
+// swiftlint:disable:next unchecked_sendable
+private final class GRPCWebConnectionHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
 
