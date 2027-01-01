@@ -766,11 +766,13 @@ advertised by the `job_watch` feature. A server without it fails with
 
 These are the checks for the first server implementation. The
 implementation ran them against the local daemon on 2026-12-29
-(`progress/2026-12-29T121200Z-conformance-run.md`). Each scenario has a
-real-path test in `Tests/WikiFSAppTests/WikiApiConformance*Tests.swift`,
-and the test title carries the scenario's unit tag (`U16`, `U51`).
-50 of the 55 scenarios have a passing real-path test. Scenarios 18, 26, 43,
-44, and 46 need gRPC-Web, a browser, or a proxy, and wait for that transport.
+(`progress/2026-12-29T121200Z-conformance-run.md`). The five scenarios
+that waited for a gRPC-Web transport gained real-path tests on 2027-01-01
+(`progress/2027-01-01T093500Z-grpc-web-conformance.md`). Each scenario has
+a real-path test in `Tests/WikiFSAppTests/WikiApiConformance*Tests.swift`,
+and the test title carries the scenario's unit tag (`U16`, `U51`). All 55
+scenarios have a passing real-path test. Scenarios 18, 26, 43, 44, and 46
+run in `WikiApiConformanceWebTests` through the gRPC-Web listener.
 
 | Scenario | Required observation |
 | --- | --- |
