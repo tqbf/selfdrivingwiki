@@ -217,7 +217,7 @@ jobs:
         # failed the process-owner readiness test). Serialized here like the
         # other live-server families; they still run in `make test`.
         timeout-minutes: 15
-        run: scripts/ci-retry.sh env SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect 'WikiApi socket reads|GRPC-Web listener' --filter 'WikiApiSocketTests|WikiApiUploadSocketTests|WikiApiJobSocketTests|WikiApiAuthorizationTests|ApplicationServerProxyTests|WikiApiSessionClientTests|AppDaemonEventFamiliesTests|GRPCQueueControlSocketTests|WikiApiConformanceUploadTests|WikiApiConformanceJobLifecycleTests|WikiApiConformanceRestartTests|WikiApiConformanceListingTests|WikiApiConformanceConflictTests|QueueContentSubmissionTests|GRPCWebListenerTests'
+        run: scripts/ci-retry.sh env SWIFT_TEST_NUM_WORKERS=1 scripts/test-optin-app-tests-reconciled.sh --expect 'WikiApi socket reads|GRPC-Web listener|WikiApi conformance web' --filter 'WikiApiSocketTests|WikiApiUploadSocketTests|WikiApiJobSocketTests|WikiApiAuthorizationTests|ApplicationServerProxyTests|WikiApiSessionClientTests|AppDaemonEventFamiliesTests|GRPCQueueControlSocketTests|WikiApiConformanceUploadTests|WikiApiConformanceJobLifecycleTests|WikiApiConformanceRestartTests|WikiApiConformanceListingTests|WikiApiConformanceConflictTests|QueueContentSubmissionTests|GRPCWebListenerTests|WikiApiConformanceWebTests'
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.0'
