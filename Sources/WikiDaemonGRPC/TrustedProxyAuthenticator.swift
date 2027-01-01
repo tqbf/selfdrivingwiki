@@ -12,7 +12,7 @@ import WikiDaemonGRPCContract
 /// concern and is NOT part of this type: this is the server side of that
 /// contract.
 ///
-/// The admission decision is the value ``SessionAuthorizer`` resolves for a
+/// The admission decision is the value ``WikiApiAuthorizer`` resolves for a
 /// request, so the application-server listener and the Unix-socket listener
 /// share ONE authorization path (D10): transport-specific authentication
 /// (socket session bearer vs proxy credential + assertion) in front of the
@@ -23,9 +23,9 @@ import WikiDaemonGRPCContract
 /// UNAUTHENTICATED with exactly one typed `wiki.api.v1` `ErrorDetail`, so
 /// nothing an unauthenticated caller learns narrows the search.
 ///
-/// The shared credential is a secret: it is never logged, never placed in a
-/// reply, and never carried in a `DaemonSessionStore.SessionContext` (whose
-/// `credentialHex` feeds stream registration in the app–daemon service).
+/// The shared credential is a secret: it is never logged and never placed in
+/// a reply. It is not part of the admitted caller either — the caller carries
+/// only the asserted login and the connection identifier.
 public struct TrustedProxyAuthenticator: Sendable {
 
     /// Deployment configuration. The metadata key names are a deployment
@@ -60,45 +60,40 @@ public struct TrustedProxyAuthenticator: Sendable {
 
     public let configuration: Configuration
 
-    /// A non-secret marker stored in the session contexts this
-    /// authenticator mints (never the credential itself).
-    static let credentialLabel = "trusted-proxy"
-
     public init(configuration: Configuration) {
         self.configuration = configuration
     }
 
-    /// The request's admitted identity, or nil when the proxy failed to
+    /// The request's admitted caller, or nil when the proxy failed to
     /// authenticate: the credential metadata is absent, duplicated, or does
     /// not match (constant-time), or the identity assertion is absent,
     /// duplicated, or empty.
     ///
-    /// The returned context carries the ASSERTED LOGIN as its
-    /// `connectionID` — for a proxy-admitted call the admitted identity is
-    /// the asserted caller — and the non-secret ``credentialLabel`` as its
-    /// `credentialHex` (a proxy session is never registered in the session
-    /// store, so the field's stream-registration use cannot arise here).
-    public func sessionContext(
+    /// The admitted caller carries the ASSERTED LOGIN as its `login` (for a
+    /// proxy-admitted call the admitted identity is the asserted caller) and
+    /// the asserted login as its connection identifier — the proxy transport
+    /// exposes no per-connection id, and distinct asserted logins are the
+    /// distinct connection scopes the wiki.api.v1 path keys staging cleanup
+    /// on (P5, "as it does today").
+    public func admittedCaller(
         from metadata: GRPCCore.Metadata
-    ) -> DaemonSessionStore.SessionContext? {
+    ) -> WikiApiServiceProvider.JobCaller? {
         guard let login = assertedLogin(from: metadata) else { return nil }
-        return sessionContext(forAssertedLogin: login)
+        return admittedCaller(forAssertedLogin: login)
     }
 
-    /// The admitted identity for an already-asserted login. Separate so the
-    /// ``SessionAuthorizer`` proxy bridge mints the SAME context shape from
+    /// The admitted caller for an already-asserted login. Separate so the
+    /// ``WikiApiAuthorizer`` proxy bridge resolves the SAME caller shape from
     /// either entry point.
-    public func sessionContext(
+    public func admittedCaller(
         forAssertedLogin login: String
-    ) -> DaemonSessionStore.SessionContext? {
+    ) -> WikiApiServiceProvider.JobCaller? {
         guard !login.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-        return DaemonSessionStore.SessionContext(
-            credentialHex: Self.credentialLabel,
-            connectionID: login)
+        return WikiApiServiceProvider.JobCaller(login: login, connectionID: login)
     }
 
     /// The asserted caller login, or nil when admission fails (see
-    /// ``sessionContext(from:)``). Kept separate so the application-server
+    /// ``admittedCaller(from:)``). Kept separate so the application-server
     /// principal supplier can read the assertion from the same metadata the
     /// authorizer already validated.
     public func assertedLogin(from metadata: GRPCCore.Metadata) -> String? {

@@ -474,7 +474,7 @@ private struct TestHarness {
             containerDirectory: resolved,
             provider: provider,
             wikiAPIProvider: WikiApiServiceProvider(
-                authorizer: SessionAuthorizer(store: store),
+                authorizer: WikiApiAuthorizer(store: store),
                 principal: { _ in WikiApiServiceProvider.Principal(login: NSUserName()) },
                 reads: .init()),
             onShutdown: { store.revokeAll(); hub.closeAll() })

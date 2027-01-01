@@ -12,6 +12,10 @@ import GRPCCore
 /// the same authorization code. The validation itself stays a seam:
 /// production wraps `DaemonSessionStore.validate(bearerHex:)`; tests can
 /// inject their own.
+///
+/// This type serves the app–daemon service (P5: its `SessionContext` does
+/// not change). The `wiki.api.v1` provider resolves the admitted caller
+/// through ``WikiApiAuthorizer`` instead.
 public struct SessionAuthorizer: Sendable {
 
     /// Validates one bearer hex credential; nil means missing, unknown,
@@ -19,11 +23,9 @@ public struct SessionAuthorizer: Sendable {
     /// `DaemonSessionStore.validate(bearerHex:)`.
     public typealias Validator = @Sendable (String) -> DaemonSessionStore.SessionContext?
 
-    /// The credential validator (socket semantics: a session bearer; the
-    /// proxy bridge: an already-admitted asserted login).
+    /// The credential validator (socket semantics: a session bearer).
     private let validate: Validator
-    /// The whole-request admission (default: shared bearer parse + validate;
-    /// the trusted-proxy mount replaces it with its own two-key decision).
+    /// The whole-request admission (default: shared bearer parse + validate).
     private let admit: @Sendable (GRPCCore.Metadata) -> DaemonSessionStore.SessionContext?
 
     /// Production: validate against the daemon's session store.
@@ -35,16 +37,6 @@ public struct SessionAuthorizer: Sendable {
     public init(validate: @escaping Validator) {
         self.validate = validate
         self.admit = { metadata in Self.bearerHex(from: metadata).flatMap(validate) }
-    }
-
-    /// Trusted-proxy mounts (D10, Phase 4): the authenticator owns the whole
-    /// admission decision — the proxy's shared credential in its configured
-    /// metadata key and the caller identity assertion in its configured key
-    /// — so the loopback listener and the socket run the SAME authorization
-    /// shape with transport-specific authentication in front.
-    public init(authenticatingWith proxy: TrustedProxyAuthenticator) {
-        self.validate = { proxy.sessionContext(forAssertedLogin: $0) }
-        self.admit = { proxy.sessionContext(from: $0) }
     }
 
     private init(

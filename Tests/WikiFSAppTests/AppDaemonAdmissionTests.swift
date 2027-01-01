@@ -27,7 +27,7 @@ struct AppDaemonAdmissionTests {
                 containerDirectory: harness.container,
                 provider: harness.makeReplacementProvider(),
                 wikiAPIProvider: WikiApiServiceProvider(
-                    authorizer: SessionAuthorizer(store: DaemonSessionStore()),
+                    authorizer: WikiApiAuthorizer(store: DaemonSessionStore()),
                     principal: { _ in WikiApiServiceProvider.Principal(login: NSUserName()) },
                     reads: .init()),
                 onShutdown: {})
@@ -307,7 +307,7 @@ private struct TestHarness {
             containerDirectory: resolved,
             provider: provider,
             wikiAPIProvider: WikiApiServiceProvider(
-                authorizer: SessionAuthorizer(store: store),
+                authorizer: WikiApiAuthorizer(store: store),
                 principal: { _ in WikiApiServiceProvider.Principal(login: NSUserName()) },
                 reads: .init()),
             onShutdown: { store.revokeAll(); hub.closeAll() })

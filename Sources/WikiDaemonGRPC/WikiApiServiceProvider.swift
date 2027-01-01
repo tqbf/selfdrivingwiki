@@ -15,7 +15,8 @@ import WikiAPIGRPC
 /// source.
 ///
 /// Process-specific knowledge is injected through the initializer: the
-/// session authorizer (the ONE shared check of D10), the principal supplier,
+/// admitted-caller resolver (the ONE shared wiki.api.v1 check of D10, which
+/// resolves the caller P5's seams take), the principal supplier,
 /// and the read seams in ``Reads``. The class holds no daemon lifecycle
 /// object, no XPC connection, and no session store — the seams speak in the
 /// same reply shapes the app–daemon read handlers return, and this class owns
@@ -157,56 +158,56 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
     }
 
     /// The process-specific reads, in the same reply shapes the app–daemon
-    /// read handlers return. Every closure receives the authenticated
-    /// session context first — the seam style of `AppDaemonServiceProvider`
-    /// — so a mount can scope connection-local state; a read that ignores
-    /// the context simply discards it. Not-found is expressed as data (an
+    /// read handlers return. Every closure receives the admitted caller
+    /// first — the caller identity the transport boundary resolved (P5) —
+    /// so a mount can scope caller-local state; a read that ignores the
+    /// caller simply discards it. Not-found is expressed as data (an
     /// absent page / nil record), never as a thrown app–daemon failure;
     /// thrown failures are translated (see ``WikiApiFailure``).
     public struct Reads: Sendable {
         /// The wiki registry, MRU-ordered — the app–daemon ListWikis reply.
-        public var listWikis: @Sendable (DaemonSessionStore.SessionContext) async throws
+        public var listWikis: @Sendable (JobCaller) async throws
             -> AppDaemonListWikisReply
         /// One page read: the app–daemon reply with the head version id the
         /// SAME store read resolved (``PageRead``). An absent `page` marks
         /// not-found; a nil `headVersionID` leaves the version pins unset —
         /// the documented "cannot resolve it" signal.
-        public var getPage: @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetPageRequest) async throws
+        public var getPage: @Sendable (JobCaller, AppDaemonGetPageRequest) async throws
             -> PageRead
         /// One page listing: summary rows plus the continuation token.
-        public var listPages: @Sendable (DaemonSessionStore.SessionContext, AppDaemonListPagesRequest) async throws
+        public var listPages: @Sendable (JobCaller, AppDaemonListPagesRequest) async throws
             -> AppDaemonListPagesReply
         /// One source record, or nil when the source does not exist.
-        public var getSource: @Sendable (DaemonSessionStore.SessionContext, String, String) async throws
+        public var getSource: @Sendable (JobCaller, String, String) async throws
             -> SourceRecord?
         /// Full stored bytes for one reference, or nil when the wiki, page,
         /// source, or named version does not exist. The `String` is the
         /// request's wiki id.
-        public var readContent: @Sendable (DaemonSessionStore.SessionContext, String, ContentTarget) async throws
+        public var readContent: @Sendable (JobCaller, String, ContentTarget) async throws
             -> ContentBytes?
 
         public init(
-            listWikis: @escaping @Sendable (DaemonSessionStore.SessionContext) async throws
+            listWikis: @escaping @Sendable (JobCaller) async throws
                 -> AppDaemonListWikisReply = { _ in
                     throw WikiApiFailure(code: .unavailable, reason: .unavailable,
                                          message: "listWikis is not wired", retryable: true)
                 },
-            getPage: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonGetPageRequest) async throws
+            getPage: @escaping @Sendable (JobCaller, AppDaemonGetPageRequest) async throws
                 -> PageRead = { _, _ in
                     throw WikiApiFailure(code: .unavailable, reason: .unavailable,
                                          message: "getPage is not wired", retryable: true)
                 },
-            listPages: @escaping @Sendable (DaemonSessionStore.SessionContext, AppDaemonListPagesRequest) async throws
+            listPages: @escaping @Sendable (JobCaller, AppDaemonListPagesRequest) async throws
                 -> AppDaemonListPagesReply = { _, _ in
                     throw WikiApiFailure(code: .unavailable, reason: .unavailable,
                                          message: "listPages is not wired", retryable: true)
                 },
-            getSource: @escaping @Sendable (DaemonSessionStore.SessionContext, String, String) async throws
+            getSource: @escaping @Sendable (JobCaller, String, String) async throws
                 -> SourceRecord? = { _, _, _ in
                     throw WikiApiFailure(code: .unavailable, reason: .unavailable,
                                          message: "getSource is not wired", retryable: true)
                 },
-            readContent: @escaping @Sendable (DaemonSessionStore.SessionContext, String, ContentTarget) async throws
+            readContent: @escaping @Sendable (JobCaller, String, ContentTarget) async throws
                 -> ContentBytes? = { _, _, _ in
                     throw WikiApiFailure(code: .unavailable, reason: .unavailable,
                                          message: "readContent is not wired", retryable: true)
@@ -222,14 +223,15 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
 
     // MARK: - State
 
-    /// The ONE shared authorization check (D10).
-    private let authorizer: SessionAuthorizer
-    /// The caller's principal, resolved per request FROM the authenticated
-    /// session context (Phase 4, D9): the transport boundary authenticates
-    /// first, and the principal is a function of what it admitted — on the
-    /// socket the local account that runs the daemon (display name absent),
-    /// on the application-server listener the proxy's asserted login.
-    private let principal: @Sendable (DaemonSessionStore.SessionContext) -> Principal
+    /// The ONE shared wiki.api.v1 authorization check (D10): it resolves the
+    /// request's admitted caller (P5).
+    private let authorizer: WikiApiAuthorizer
+    /// The caller's principal, resolved per request FROM the admitted caller
+    /// (Phase 4, D9): the transport boundary authenticates first, and the
+    /// principal is a function of what it admitted — on the socket the local
+    /// account that runs the daemon (display name absent), on the
+    /// application-server listener the proxy's asserted login.
+    private let principal: @Sendable (JobCaller) -> Principal
     private let reads: Reads
     /// The upload staging seam (contract § Uploads).
     private let uploads: Uploads
@@ -242,8 +244,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
     private let serverInstanceID: String?
 
     public init(
-        authorizer: SessionAuthorizer,
-        principal: @escaping @Sendable (DaemonSessionStore.SessionContext) -> Principal,
+        authorizer: WikiApiAuthorizer,
+        principal: @escaping @Sendable (JobCaller) -> Principal,
         reads: Reads,
         serverInstanceID: String? = nil,
         // Appended last (the established default-param order): the seams
@@ -261,22 +263,23 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
 
     // MARK: - Plumbing
 
-    /// Authenticate BEFORE any workload dispatch, run the body, and convert
-    /// every failure to the contract's status with exactly one
-    /// `WikiAPIErrorDetail` (D6: the wiki.api.v1 detail type — a seam's
-    /// app–daemon failure is translated here, never leaked).
+    /// Authenticate BEFORE any workload dispatch, resolve the request's ONE
+    /// admitted caller (P5), run the body, and convert every failure to the
+    /// contract's status with exactly one `WikiAPIErrorDetail` (D6: the
+    /// wiki.api.v1 detail type — a seam's app–daemon failure is translated
+    /// here, never leaked).
     private func wire<T>(
         _ metadata: GRPCCore.Metadata,
-        _ body: (DaemonSessionStore.SessionContext) async throws -> T
+        _ body: (JobCaller) async throws -> T
     ) async throws -> T {
-        guard let session = authorizer.sessionContext(from: metadata) else {
+        guard let caller = authorizer.admittedCaller(from: metadata) else {
             throw WikiApiFailure(
                 code: .unauthenticated, reason: .unauthenticated,
                 message: "Missing, expired, or revoked session credential")
                 .googleRPCStatus(serverInstanceID: serverInstanceID)
         }
         do {
-            return try await body(session)
+            return try await body(caller)
         } catch let failure as WikiApiFailure {
             throw failure.googleRPCStatus(serverInstanceID: serverInstanceID)
         } catch let failure as AppDaemonFailure {
@@ -299,8 +302,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIGetCapabilitiesRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIGetCapabilitiesReply> {
-        try await wire(request.metadata) { session in
-            let principal = self.principal(session)
+        try await wire(request.metadata) { caller in
+            let principal = self.principal(caller)
             let reply = WikiAPIGetCapabilitiesReply.with {
                 $0.contractVersion = Self.contractVersion
                 $0.principal = .with {
@@ -333,8 +336,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIListWikisRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIListWikisReply> {
-        try await wire(request.metadata) { session in
-            let reply = try await reads.listWikis(session)
+        try await wire(request.metadata) { caller in
+            let reply = try await reads.listWikis(caller)
             let mapped = WikiAPIListWikisReply.with {
                 $0.wikis = reply.wikis.map { descriptor in
                     .with {
@@ -363,7 +366,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIGetSourceRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIGetSourceReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("GetSource requires a wiki id")
@@ -372,7 +375,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                 throw WikiApiFailure.invalidRequest("GetSource requires a source id")
             }
             guard let record = try await reads.getSource(
-                session, message.wikiID.value, message.sourceID.value)
+                caller, message.wikiID.value, message.sourceID.value)
             else {
                 throw WikiApiFailure.notFound(
                     reason: .sourceNotFound,
@@ -403,7 +406,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIGetPageRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIGetPageReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("GetPage requires a wiki id")
@@ -424,7 +427,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                 $0.wikiID = .with { $0.value = message.wikiID.value }
                 $0.pageID = .with { $0.value = message.pageID.value }
             }
-            let read = try await reads.getPage(session, appRequest)
+            let read = try await reads.getPage(caller, appRequest)
             let reply = read.reply
             guard reply.hasPage else {
                 throw WikiApiFailure.notFound(
@@ -484,7 +487,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIListPagesRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIListPagesReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("ListPages requires a wiki id")
@@ -505,7 +508,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                 // serves the whole remaining listing in one page.
                 if message.hasPageCursor { $0.continuationToken = message.pageCursor }
             }
-            let reply = try await reads.listPages(session, appRequest)
+            let reply = try await reads.listPages(caller, appRequest)
             let mapped = WikiAPIListPagesReply.with {
                 $0.pages = reply.pages.map { row in
                     .with {
@@ -527,7 +530,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIReadContentRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIReadContentReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("ReadContent requires a wiki id")
@@ -547,13 +550,13 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             let bytes: ContentBytes
             switch target {
             case .conflictText(let jobID, let conflictTarget, let role, let revision):
-                bytes = try await jobs.conflictText(session, .init(
-                    caller: caller(session), wikiID: message.wikiID.value,
+                bytes = try await jobs.conflictText(caller, .init(
+                    caller: caller, wikiID: message.wikiID.value,
                     jobID: jobID, target: conflictTarget, role: role,
                     revision: revision))
             default:
                 guard let read = try await reads.readContent(
-                    session, message.wikiID.value, target) else {
+                    caller, message.wikiID.value, target) else {
                     throw Self.contentNotFound(target, wikiID: message.wikiID.value)
                 }
                 bytes = read
@@ -671,13 +674,6 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
 
     // MARK: - Uploads
 
-    /// The caller for one upload or job operation: the transport-resolved
-    /// principal (never a request field — the contract forbids identity
-    /// fields in requests) plus the session's connection id.
-    private func caller(_ session: DaemonSessionStore.SessionContext) -> JobCaller {
-        JobCaller(login: principal(session).login, connectionID: session.connectionID)
-    }
-
     /// The 4 MiB transport bound is the listener's job; these are the
     /// contract's declared upload bounds this provider enforces.
     public static let maxInlineBytes: UInt64 = 1024 * 1024
@@ -690,7 +686,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIBeginUploadRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIBeginUploadReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("BeginUpload requires a wiki id")
@@ -706,8 +702,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                     message: "BeginUpload declares \(message.totalBytes) bytes, "
                         + "above the \(Self.maxUploadBytes)-byte bound")
             }
-            let result = try await uploads.begin(session, .init(
-                caller: caller(session), wikiID: message.wikiID.value,
+            let result = try await uploads.begin(caller, .init(
+                caller: caller, wikiID: message.wikiID.value,
                 uploadRequestID: message.uploadRequestID,
                 displayName: message.displayName, mediaType: message.mediaType,
                 totalBytes: message.totalBytes))
@@ -724,7 +720,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIWriteUploadRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIWriteUploadReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("WriteUpload requires a wiki id")
@@ -742,8 +738,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                     message: "WriteUpload chunk carries \(message.data.count) bytes, "
                         + "above max_chunk_bytes \(Self.maxChunkBytes)")
             }
-            let result = try await uploads.write(session, .init(
-                caller: caller(session), wikiID: message.wikiID.value,
+            let result = try await uploads.write(caller, .init(
+                caller: caller, wikiID: message.wikiID.value,
                 uploadID: message.uploadID.value, offset: message.offset,
                 data: message.data))
             let reply = WikiAPIWriteUploadReply.with {
@@ -759,7 +755,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIFinishUploadRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIFinishUploadReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("FinishUpload requires a wiki id")
@@ -771,8 +767,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                 throw WikiApiFailure.invalidRequest(
                     "FinishUpload requires the 32-byte SHA-256 of the whole content")
             }
-            let result = try await uploads.finish(session, .init(
-                caller: caller(session), wikiID: message.wikiID.value,
+            let result = try await uploads.finish(caller, .init(
+                caller: caller, wikiID: message.wikiID.value,
                 uploadID: message.uploadID.value, sha256: message.sha256))
             let reply = WikiAPIFinishUploadReply.with {
                 $0.uploadID = .with { $0.value = result.uploadID }
@@ -790,7 +786,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPISubmitJobRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPISubmitJobReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("SubmitJob requires a wiki id")
@@ -856,8 +852,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
                         "SubmitJob import_options transcription and workload intents require the convert intent")
                 }
             }
-            let record = try await jobs.submit(session, .init(
-                caller: caller(session), wikiID: message.wikiID.value,
+            let record = try await jobs.submit(caller, .init(
+                caller: caller, wikiID: message.wikiID.value,
                 submissionID: message.submissionID.value,
                 input: input, intent: intent, options: options))
             return GRPCCore.ServerResponse(message: .with { $0.job = Self.wireJob(record) })
@@ -917,7 +913,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIFindSubmissionRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIFindSubmissionReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("FindSubmission requires a wiki id")
@@ -927,8 +923,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             }
             // Absent job means no record for this caller — never an error;
             // a client may call FindSubmission freely after a lost reply.
-            let record = try await jobs.find(session, .init(
-                caller: caller(session), wikiID: message.wikiID.value,
+            let record = try await jobs.find(caller, .init(
+                caller: caller, wikiID: message.wikiID.value,
                 submissionID: message.submissionID.value))
             let reply = WikiAPIFindSubmissionReply.with { reply in
                 if let record { reply.job = Self.wireJob(record) }
@@ -941,7 +937,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIListJobsRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIListJobsReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("ListJobs requires a wiki id")
@@ -960,8 +956,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             let pageSize = message.pageSize == 0
                 ? Self.defaultPageSize
                 : min(message.pageSize, Self.maxPageSize)
-            let (records, nextCursor) = try await jobs.list(session, .init(
-                caller: caller(session), wikiID: message.wikiID.value,
+            let (records, nextCursor) = try await jobs.list(caller, .init(
+                caller: caller, wikiID: message.wikiID.value,
                 // The guard above rejected the non-concrete values.
                 states: message.states.compactMap { Self.jobStateRawByWire[$0] },
                 pageSize: pageSize,
@@ -1026,7 +1022,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIGetJobRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIGetJobReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("GetJob requires a wiki id")
@@ -1034,8 +1030,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             guard !message.jobID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("GetJob requires a job id")
             }
-            let record = try await jobs.get(session, .init(
-                caller: caller(session), wikiID: message.wikiID.value,
+            let record = try await jobs.get(caller, .init(
+                caller: caller, wikiID: message.wikiID.value,
                 jobID: message.jobID.value))
             return GRPCCore.ServerResponse(message: .with { $0.job = Self.wireJob(record) })
         }
@@ -1045,7 +1041,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPICancelJobRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPICancelJobReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("CancelJob requires a wiki id")
@@ -1055,8 +1051,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             }
             // Always safe to call: the seam returns the finished job for a
             // finished state instead of an error (contract § Cancellation).
-            let record = try await jobs.cancel(session, .init(
-                caller: caller(session), wikiID: message.wikiID.value,
+            let record = try await jobs.cancel(caller, .init(
+                caller: caller, wikiID: message.wikiID.value,
                 jobID: message.jobID.value))
             return GRPCCore.ServerResponse(message: .with { $0.job = Self.wireJob(record) })
         }
@@ -1066,7 +1062,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIRetryJobRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIRetryJobReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("RetryJob requires a wiki id")
@@ -1077,8 +1073,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             guard !message.submissionID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("RetryJob requires a submission id")
             }
-            let record = try await jobs.retry(session, .init(
-                caller: caller(session), wikiID: message.wikiID.value,
+            let record = try await jobs.retry(caller, .init(
+                caller: caller, wikiID: message.wikiID.value,
                 jobID: message.jobID.value, submissionID: message.submissionID.value))
             return GRPCCore.ServerResponse(message: .with { $0.job = Self.wireJob(record) })
         }
@@ -1090,7 +1086,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIListJobChangesRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIListJobChangesReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("ListJobChanges requires a wiki id")
@@ -1101,8 +1097,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             let pageSize = message.pageSize == 0
                 ? Self.defaultPageSize
                 : min(message.pageSize, Self.maxPageSize)
-            let (changes, nextCursor) = try await jobs.listChanges(session, .init(
-                caller: caller(session), wikiID: message.wikiID.value,
+            let (changes, nextCursor) = try await jobs.listChanges(caller, .init(
+                caller: caller, wikiID: message.wikiID.value,
                 jobID: message.jobID.value,
                 pageSize: pageSize,
                 cursor: message.hasPageCursor ? message.pageCursor : nil))
@@ -1138,7 +1134,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIListJobConflictsRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIListJobConflictsReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("ListJobConflicts requires a wiki id")
@@ -1149,8 +1145,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             let pageSize = message.pageSize == 0
                 ? Self.defaultPageSize
                 : min(message.pageSize, Self.maxPageSize)
-            let (rows, nextCursor) = try await jobs.listConflicts(session, .init(
-                caller: caller(session), wikiID: message.wikiID.value,
+            let (rows, nextCursor) = try await jobs.listConflicts(caller, .init(
+                caller: caller, wikiID: message.wikiID.value,
                 jobID: message.jobID.value,
                 pageSize: pageSize,
                 cursor: message.hasPageCursor ? message.pageCursor : nil))
@@ -1194,7 +1190,7 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         request: GRPCCore.ServerRequest<WikiAPIResolveJobConflictRequest>,
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.ServerResponse<WikiAPIResolveJobConflictReply> {
-        try await wire(request.metadata) { session in
+        try await wire(request.metadata) { caller in
             let message = request.message
             guard !message.wikiID.value.isEmpty else {
                 throw WikiApiFailure.invalidRequest("ResolveJobConflict requires a wiki id")
@@ -1249,8 +1245,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
             case nil:
                 throw WikiApiFailure.invalidRequest("ResolveJobConflict requires one resolution")
             }
-            let record = try await jobs.resolve(session, .init(
-                caller: caller(session), wikiID: message.wikiID.value,
+            let record = try await jobs.resolve(caller, .init(
+                caller: caller, wikiID: message.wikiID.value,
                 jobID: message.jobID.value, target: target,
                 revision: message.revision, resolution: resolution))
             return GRPCCore.ServerResponse(message: .with { $0.job = Self.wireJob(record) })
@@ -1274,8 +1270,8 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         context: GRPCCore.ServerContext
     ) async throws -> GRPCCore.StreamingServerResponse<WikiAPIJobEvent> {
         // Authenticated FIRST (the same wire() gate as every unary call);
-        // the stream body then runs under the session it admitted.
-        guard let session = authorizer.sessionContext(from: request.metadata) else {
+        // the stream body then runs under the admitted caller it resolved.
+        guard let caller = authorizer.admittedCaller(from: request.metadata) else {
             throw WikiApiFailure(
                 code: .unauthenticated, reason: .unauthenticated,
                 message: "Missing, expired, or revoked session credential")
@@ -1308,14 +1304,14 @@ public final class WikiApiServiceProvider: WikiAPIWikiApi.ServiceProtocol, Senda
         )
         do {
             // Registration keyed by a unique per-stream id scoped to THIS
-            // caller — never the session context's credentialHex, which is a
-            // constant for every proxy-admitted call. Opened atomically with
+            // caller login — the ownership key (P5), never a transport
+            // credential. Opened atomically with
             // the replay snapshot, so no event can fall between replay and
             // live. The typed failures (bad epoch, beyond retention) convert
             // to the contract's rich status HERE, outside the streaming
             // body, where error mapping would otherwise lose the detail.
             opened = try hub.openStream(
-                callerLogin: principal(session).login, wikiID: message.wikiID.value,
+                callerLogin: caller.login, wikiID: message.wikiID.value,
                 resumeCursor: resume)
         } catch let failure as WikiApiFailure {
             throw failure.googleRPCStatus(serverInstanceID: serverInstanceID)

@@ -25,13 +25,13 @@ func fixtureWikiApiReads(
         listWikis: { _ in AppDaemonListWikisReply() },
         // The production GetPage wiring: ONE dispatch (``getPageRead``)
         // serves the reply and the head version id it publishes.
-        getPage: { session, request in
+        getPage: { caller, request in
             let (reply, headVersionID) = try await getPageRead(
-                daemon, session: session, request: request)
+                daemon, session: caller.daemonScopeContext, request: request)
             return WikiApiServiceProvider.PageRead(
                 reply: reply, headVersionID: headVersionID)
         },
-        listPages: { session, request in try await handlers.listPages(session, request) },
+        listPages: { caller, request in try await handlers.listPages(caller.daemonScopeContext, request) },
         readContent: { _, wikiID, target in
             guard case .pageBody(let pageID, let versionID) = target else { return nil }
             let store = try await daemon.domainCommandStore(wikiID: WikiID(rawValue: wikiID))
@@ -702,7 +702,7 @@ struct GRPCStoreDispatchTests {
             containerDirectory: directory,
             provider: provider,
             wikiAPIProvider: WikiApiServiceProvider(
-                authorizer: SessionAuthorizer(store: sessions),
+                authorizer: WikiApiAuthorizer(store: sessions),
                 principal: { _ in WikiApiServiceProvider.Principal(login: NSUserName()) },
                 reads: daemon.map { fixtureWikiApiReads(handlers: handlers, daemon: $0) } ?? .init())) {
             sessions.revokeAll()

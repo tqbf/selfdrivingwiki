@@ -60,7 +60,7 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         wikiAPISourceReads: ((inout WikiApiServiceProvider.Reads) -> Void)? = nil,
         wikiAPIStoreResolver: (@Sendable (WikiID) -> GRDBWikiStore?)? = nil,
         wikiAPIEnqueueRequest: @escaping @Sendable (
-            DaemonSessionStore.SessionContext, QueueItemRequest, QueueItemDedupeKey
+            WikiApiServiceProvider.JobCaller, QueueItemRequest, QueueItemDedupeKey
         ) async throws -> QueueItemID
     ) throws {
         let store = DaemonSessionStore()
@@ -132,7 +132,7 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         storeResolver: (@Sendable (WikiID) -> GRDBWikiStore?)? = nil,
         eventHub: WikiApiJobEventHub? = nil,
         enqueueRequest: @escaping @Sendable (
-            DaemonSessionStore.SessionContext, QueueItemRequest, QueueItemDedupeKey
+            WikiApiServiceProvider.JobCaller, QueueItemRequest, QueueItemDedupeKey
         ) async throws -> QueueItemID
     ) -> (appDaemon: AppDaemonServiceProvider, wikiAPI: WikiApiServiceProvider) {
         var handlers = registryMutations ?? AppDaemonServiceProvider.Handlers(listWikis: listWikisHandler)
@@ -201,7 +201,7 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
         // handler cannot carry it, and a RetryJob must create its new job
         // with retry_of).
         enqueueRequest: @escaping @Sendable (
-            DaemonSessionStore.SessionContext, QueueItemRequest, QueueItemDedupeKey
+            WikiApiServiceProvider.JobCaller, QueueItemRequest, QueueItemDedupeKey
         ) async throws -> QueueItemID
     ) -> WikiApiServiceProvider {
         var reads = WikiApiServiceProvider.Reads(
@@ -211,25 +211,28 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
             // that publish version pins override it via sourceReads with the
             // ONE-dispatch pair (``getPageRead``). nil is the documented
             // absence signal, never a synthesized id.
-            getPage: { session, request in
+            getPage: { caller, request in
                 WikiApiServiceProvider.PageRead(
-                    reply: try await handlers.getPage(session, request),
+                    reply: try await handlers.getPage(caller.daemonScopeContext, request),
                     headVersionID: nil)
             },
-            listPages: { session, request in try await handlers.listPages(session, request) })
+            listPages: { caller, request in
+                try await handlers.listPages(caller.daemonScopeContext, request) })
         sourceReads?(&reads)
-        let authorizer: SessionAuthorizer
-        let principal: @Sendable (DaemonSessionStore.SessionContext)
+        let callerAuthorizer: WikiApiAuthorizer
+        let principal: @Sendable (WikiApiServiceProvider.JobCaller)
             -> WikiApiServiceProvider.Principal
         switch authentication {
         case .socketSession:
-            authorizer = SessionAuthorizer(store: store)
-            principal = { _ in WikiApiServiceProvider.Principal(login: NSUserName()) }
+            // The admitted caller: the local account login (D9) with the
+            // REAL socket connection identifier, resolved from session
+            // admission per request (P5).
+            callerAuthorizer = WikiApiAuthorizer(store: store)
+            principal = { caller in WikiApiServiceProvider.Principal(login: caller.login) }
         case .trustedProxy(let proxy):
-            authorizer = SessionAuthorizer(authenticatingWith: proxy)
-            // The proxy-admitted session context carries the asserted login
-            // as its connection id (see TrustedProxyAuthenticator).
-            principal = { session in WikiApiServiceProvider.Principal(login: session.connectionID) }
+            // The admitted caller: the proxy's asserted login (P5).
+            callerAuthorizer = WikiApiAuthorizer(authenticatingWith: proxy)
+            principal = { caller in WikiApiServiceProvider.Principal(login: caller.login) }
         }
         // One upload session store serves the socket mount (D3: the
         // application-server mount creates its own or shares this one).
@@ -246,7 +249,7 @@ final class DaemonGRPCAdmissionCoordinator: @unchecked Sendable {
             jobs = .unwired("Jobs")
         }
         return WikiApiServiceProvider(
-            authorizer: authorizer,
+            authorizer: callerAuthorizer,
             principal: principal,
             reads: reads,
             serverInstanceID: store.daemonInstanceID,

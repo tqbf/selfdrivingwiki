@@ -84,7 +84,7 @@ struct QueueContentSubmissionTests {
                 store: store, hub: hub,
                 handlers: .init(listWikis: { AppDaemonListWikisReply() }))
             let wikiAPI = WikiApiServiceProvider(
-                authorizer: SessionAuthorizer(store: store),
+                authorizer: WikiApiAuthorizer(store: store),
                 principal: { _ in WikiApiServiceProvider.Principal(login: NSUserName()) },
                 reads: .init(),
                 serverInstanceID: store.daemonInstanceID,

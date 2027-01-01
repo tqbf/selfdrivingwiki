@@ -1,12 +1,16 @@
 #if os(macOS)
+import CryptoKit
 import Foundation
 import GRPCCore
 import GRPCNIOTransportHTTP2Posix
 import Testing
+@testable import wikid
 import WikiDaemonGRPC
 import WikiDaemonGRPCContract
 import WikiAPIContract
 import WikiAPIGRPC
+import WikiFSCore
+import WikiFSTypes
 
 /// The fixture data both authorization suites drive: the same wiki, page,
 /// source, and bytes the socket suite serves, expressed in the app–daemon
@@ -91,17 +95,17 @@ enum AuthorizationFixture {
 
     /// The D9 socket principal: the local account, no display name.
     static func socketPrincipal(
-        _ session: DaemonSessionStore.SessionContext
+        _ caller: WikiApiServiceProvider.JobCaller
     ) -> WikiApiServiceProvider.Principal {
         .init(login: NSUserName())
     }
 
     /// The trusted-proxy principal: the proxy's asserted login, carried by
-    /// the admitted session context as its connection id.
+    /// the admitted caller as its login.
     static func proxyPrincipal(
-        _ session: DaemonSessionStore.SessionContext
+        _ caller: WikiApiServiceProvider.JobCaller
     ) -> WikiApiServiceProvider.Principal {
-        .init(login: session.connectionID)
+        .init(login: caller.login)
     }
 }
 
@@ -260,6 +264,109 @@ private final class AuthorizationClient: @unchecked Sendable {
                 metadata: Self.metadata(auth)),
             options: Self.callOptions())
     }
+
+    // MARK: Upload + submission + watch (the coexistence test's surface)
+
+    func beginUpload(
+        wikiID: String, uploadRequestID: String, totalBytes: UInt64, auth: Auth
+    ) async throws -> WikiAPIBeginUploadReply {
+        try await stub.beginUpload(
+            request: ClientRequest(
+                message: WikiAPIBeginUploadRequest.with {
+                    $0.wikiID = .with { $0.value = wikiID }
+                    $0.uploadRequestID = uploadRequestID
+                    $0.displayName = "coexistence.pdf"
+                    $0.mediaType = "application/pdf"
+                    $0.totalBytes = totalBytes
+                },
+                metadata: Self.metadata(auth)),
+            options: Self.callOptions())
+    }
+
+    func writeUpload(
+        wikiID: String, uploadID: String, data: Data, auth: Auth
+    ) async throws -> WikiAPIWriteUploadReply {
+        try await stub.writeUpload(
+            request: ClientRequest(
+                message: WikiAPIWriteUploadRequest.with {
+                    $0.wikiID = .with { $0.value = wikiID }
+                    $0.uploadID = .with { $0.value = uploadID }
+                    $0.offset = 0
+                    $0.data = data
+                },
+                metadata: Self.metadata(auth)),
+            options: Self.callOptions())
+    }
+
+    func finishUpload(
+        wikiID: String, uploadID: String, sha256: Data, auth: Auth
+    ) async throws -> WikiAPIFinishUploadReply {
+        try await stub.finishUpload(
+            request: ClientRequest(
+                message: WikiAPIFinishUploadRequest.with {
+                    $0.wikiID = .with { $0.value = wikiID }
+                    $0.uploadID = .with { $0.value = uploadID }
+                    $0.sha256 = sha256
+                },
+                metadata: Self.metadata(auth)),
+            options: Self.callOptions())
+    }
+
+    func submitUploadJob(
+        wikiID: String, submissionID: String, uploadID: String, sha256: Data, auth: Auth
+    ) async throws -> WikiAPISubmitJobReply {
+        try await stub.submitJob(
+            request: ClientRequest(
+                message: WikiAPISubmitJobRequest.with {
+                    $0.wikiID = .with { $0.value = wikiID }
+                    $0.submissionID = .with { $0.value = submissionID }
+                    $0.upload = .with {
+                        $0.uploadID = .with { $0.value = uploadID }
+                        $0.sha256 = sha256
+                    }
+                    $0.convert = .init()
+                },
+                metadata: Self.metadata(auth)),
+            options: Self.callOptions())
+    }
+
+    func findSubmission(
+        wikiID: String, submissionID: String, auth: Auth
+    ) async throws -> WikiAPIFindSubmissionReply {
+        try await stub.findSubmission(
+            request: ClientRequest(
+                message: WikiAPIFindSubmissionRequest.with {
+                    $0.wikiID = .with { $0.value = wikiID }
+                    $0.submissionID = .with { $0.value = submissionID }
+                },
+                metadata: Self.metadata(auth)),
+            options: Self.callOptions())
+    }
+
+    /// Open a WatchJobs stream and keep it open until the caller cancels the
+    /// returned Task (the stream stays registered while it consumes).
+    func watchJobsOpen(wikiID: String, auth: Auth) -> Task<Void, Never> {
+        Task {
+            do {
+                _ = try await stub.watchJobs(
+                    request: ClientRequest(
+                        message: WikiAPIWatchJobsRequest.with {
+                            $0.wikiID = .with { $0.value = wikiID }
+                        },
+                        metadata: Self.metadata(auth)),
+                    options: Self.callOptions()
+                ) { response in
+                    for try await _ in response.messages {}
+                    return [WikiAPIJobEvent]()
+                }
+            } catch is CancellationError {
+                // The test cancelled the stream to end the scenario.
+            } catch {
+                // A stream that failed after registering is not a coexistence
+                // finding; the streamCount assertions pinned registration.
+            }
+        }
+    }
 }
 
 /// Unpack the rich status and require exactly one typed detail with the
@@ -332,7 +439,7 @@ struct WikiApiAuthorizationTests {
                     hub: hub,
                     handlers: .init(listWikis: { AppDaemonListWikisReply() }))
                 let wikiAPI = WikiApiServiceProvider(
-                    authorizer: SessionAuthorizer(store: store),
+                    authorizer: WikiApiAuthorizer(store: store),
                     principal: AuthorizationFixture.socketPrincipal,
                     reads: AuthorizationFixture.reads())
                 let listener = try DaemonGRPCListener(
@@ -361,7 +468,7 @@ struct WikiApiAuthorizationTests {
                 let proxy = TrustedProxyAuthenticator(
                     configuration: .init(sharedCredential: AuthorizationFixture.proxyCredential))
                 let wikiAPI = WikiApiServiceProvider(
-                    authorizer: SessionAuthorizer(authenticatingWith: proxy),
+                    authorizer: WikiApiAuthorizer(authenticatingWith: proxy),
                     principal: AuthorizationFixture.proxyPrincipal,
                     reads: AuthorizationFixture.reads())
                 let listener = ApplicationServerListener(
@@ -538,7 +645,7 @@ struct ApplicationServerProxyTests {
                 .init(sharedCredential: AuthorizationFixture.proxyCredential)
         ) async throws -> Harness {
             let wikiAPI = WikiApiServiceProvider(
-                authorizer: SessionAuthorizer(authenticatingWith: TrustedProxyAuthenticator(
+                authorizer: WikiApiAuthorizer(authenticatingWith: TrustedProxyAuthenticator(
                     configuration: configuration)),
                 principal: AuthorizationFixture.proxyPrincipal,
                 reads: AuthorizationFixture.reads())
@@ -698,7 +805,7 @@ struct ApplicationServerProxyTests {
                 headVersionID: nil)
         }
         let wikiAPI = WikiApiServiceProvider(
-            authorizer: SessionAuthorizer(authenticatingWith: TrustedProxyAuthenticator(
+            authorizer: WikiApiAuthorizer(authenticatingWith: TrustedProxyAuthenticator(
                 configuration: .init(sharedCredential: AuthorizationFixture.proxyCredential))),
             principal: AuthorizationFixture.proxyPrincipal,
             reads: reads)
@@ -724,6 +831,139 @@ struct ApplicationServerProxyTests {
         } catch {
             _ = try requireDetail(error, code: .notFound, reason: .pageNotFound)
         }
+    }
+
+    // MARK: - Admitted-caller coexistence (P5)
+
+    /// Two proxy callers — two different asserted logins — work at the same
+    /// time through the application listener: each opens an upload, submits a
+    /// job, and watches the SAME wiki. Receipts, uploads, and streams stay
+    /// distinct because ownership keys on the admitted caller's login (P5);
+    /// a constant caller field would collapse every pair into one.
+    @Test("Two proxy callers coexist: distinct uploads, receipts, and streams")
+    func twoProxyCallersCoexist() async throws {
+        let suffix = String(format: "%08llx", UInt64.random(in: 0 ..< UInt64.max))
+        let base = URL(fileURLWithPath: "/tmp/wg-proxy-coexist-\(suffix)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer {
+            // Best-effort temp cleanup; a leftover dir cannot fail an
+            // assertion.
+            // swiftlint:disable:next silent_try_optional
+            try? FileManager.default.removeItem(at: base)
+        }
+        let queueStore = try QueueStore(
+            databaseURL: base.appendingPathComponent("queue.sqlite", isDirectory: false))
+        let uploadSessions = WikiApiUploadSessions()
+        let eventHub = WikiApiJobEventHub()
+        let engine = WikiApiJobEngine(
+            enqueue: { _, request, dedupeKey in
+                try queueStore.enqueue(QueueItemRequest(
+                    queue: request.queue, wikiID: request.wikiID,
+                    payload: request.payload, dedupeKey: dedupeKey,
+                    retryOfJobID: request.retryOfJobID)).id
+            },
+            cancel: { _, itemID in try queueStore.markCancelled(id: itemID) },
+            retry: { _, itemID in try queueStore.retryItem(id: itemID) },
+            createSource: { _, _ in SourceID(rawValue: ULID.generate()) })
+        let wikiAPI = WikiApiServiceProvider(
+            authorizer: WikiApiAuthorizer(authenticatingWith: TrustedProxyAuthenticator(
+                configuration: .init(sharedCredential: AuthorizationFixture.proxyCredential))),
+            principal: AuthorizationFixture.proxyPrincipal,
+            reads: AuthorizationFixture.reads(),
+            uploads: .sessions(uploadSessions),
+            jobs: WikiApiJobOperations.jobs(
+                queueStore: queueStore, uploadSessions: uploadSessions,
+                engine: engine, eventHub: eventHub))
+        let listener = ApplicationServerListener(
+            configuration: .init(port: 0), wikiAPIProvider: wikiAPI)
+        try listener.start()
+        try await listener.waitUntilServing(timeout: .seconds(10))
+        defer { Task { await listener.stop() } }
+        guard let port = listener.listeningPort() else {
+            Issue.record("loopback listener reported no bound port")
+            return
+        }
+
+        let callerA = try AuthorizationClient(loopbackPort: port)
+        let callerB = try AuthorizationClient(loopbackPort: port)
+        defer { callerA.close(); callerB.close() }
+        let loginA = "proxy-coexist-caller-a"
+        let loginB = "proxy-coexist-caller-b"
+        let authA = AuthorizationClient.Auth.proxy(
+            credential: AuthorizationFixture.proxyCredential, caller: loginA)
+        let authB = AuthorizationClient.Auth.proxy(
+            credential: AuthorizationFixture.proxyCredential, caller: loginB)
+
+        let wikiID = AuthorizationFixture.wikiID
+        // The SAME upload request id and the SAME submission id from BOTH
+        // callers — the coexistence case a shared caller identity would
+        // collapse into one upload, one receipt, one stream.
+        let sharedUploadRequestID = "coexist-shared-upload-request"
+        let sharedSubmissionID = ULID.generate()
+        let bytes = Data("coexistence upload bytes".utf8)
+        let digest = Data(SHA256.hash(data: bytes))
+
+        // Uploads stay distinct: the request-id idempotency key includes the
+        // caller login, so the same request id under two logins yields two
+        // uploads.
+        let beginA = try await callerA.beginUpload(
+            wikiID: wikiID, uploadRequestID: sharedUploadRequestID,
+            totalBytes: UInt64(bytes.count), auth: authA)
+        let beginB = try await callerB.beginUpload(
+            wikiID: wikiID, uploadRequestID: sharedUploadRequestID,
+            totalBytes: UInt64(bytes.count), auth: authB)
+        #expect(beginA.uploadID.value != beginB.uploadID.value)
+
+        // Upload ownership is the caller login: one caller cannot seal the
+        // other's upload.
+        do {
+            _ = try await callerB.finishUpload(
+                wikiID: wikiID, uploadID: beginA.uploadID.value, sha256: digest, auth: authB)
+            Issue.record("caller B must not seal caller A's upload")
+        } catch {
+            _ = try requireDetail(error, code: .notFound, reason: .uploadNotFound)
+        }
+
+        _ = try await callerA.writeUpload(
+            wikiID: wikiID, uploadID: beginA.uploadID.value, data: bytes, auth: authA)
+        _ = try await callerB.writeUpload(
+            wikiID: wikiID, uploadID: beginB.uploadID.value, data: bytes, auth: authB)
+        _ = try await callerA.finishUpload(
+            wikiID: wikiID, uploadID: beginA.uploadID.value, sha256: digest, auth: authA)
+        _ = try await callerB.finishUpload(
+            wikiID: wikiID, uploadID: beginB.uploadID.value, sha256: digest, auth: authB)
+
+        // Both watch streams open BEFORE the submissions, so both
+        // registrations coexist on the same wiki while the jobs are created.
+        let streamA = callerA.watchJobsOpen(wikiID: wikiID, auth: authA)
+        let streamB = callerB.watchJobsOpen(wikiID: wikiID, auth: authB)
+        defer { streamA.cancel(); streamB.cancel() }
+        for _ in 0 ..< 200 {
+            if eventHub.streamCount(wikiID: wikiID) >= 2 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(eventHub.streamCount(callerLogin: loginA, wikiID: wikiID) == 1)
+        #expect(eventHub.streamCount(callerLogin: loginB, wikiID: wikiID) == 1)
+
+        // Receipts stay distinct: the same submission id under two logins is
+        // TWO jobs, never one.
+        let submitA = try await callerA.submitUploadJob(
+            wikiID: wikiID, submissionID: sharedSubmissionID,
+            uploadID: beginA.uploadID.value, sha256: digest, auth: authA)
+        let submitB = try await callerB.submitUploadJob(
+            wikiID: wikiID, submissionID: sharedSubmissionID,
+            uploadID: beginB.uploadID.value, sha256: digest, auth: authB)
+        #expect(submitA.job.jobID.value != submitB.job.jobID.value)
+
+        // Each caller's read-only lookup sees ONLY its own submission.
+        let foundA = try await callerA.findSubmission(
+            wikiID: wikiID, submissionID: sharedSubmissionID, auth: authA)
+        let foundB = try await callerB.findSubmission(
+            wikiID: wikiID, submissionID: sharedSubmissionID, auth: authB)
+        #expect(foundA.hasJob)
+        #expect(foundB.hasJob)
+        #expect(foundA.job.jobID.value == submitA.job.jobID.value)
+        #expect(foundB.job.jobID.value == submitB.job.jobID.value)
     }
 }
 #endif

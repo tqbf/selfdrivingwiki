@@ -222,7 +222,7 @@ struct WikiApiSessionClientTests {
                 hub: hub,
                 handlers: .init(listWikis: { AppDaemonListWikisReply() }))
             let wikiAPI = WikiApiServiceProvider(
-                authorizer: SessionAuthorizer(store: store),
+                authorizer: WikiApiAuthorizer(store: store),
                 principal: { _ in WikiApiServiceProvider.Principal(login: NSUserName()) },
                 reads: fixtureReads(recorder: recorder),
                 // The production socket wiring names the session store's

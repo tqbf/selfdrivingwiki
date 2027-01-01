@@ -715,7 +715,7 @@ private func makeGRPCAdmissionCoordinator(
         // The job surface's enqueue runs the full QueueItemRequest through
         // the daemon's OWN queue engine — the ledger-only retryOfJobID a
         // RetryJob records never rides the wire-shaped enqueueItem handler.
-        wikiAPIEnqueueRequest: { session, request, dedupeKey in
+        wikiAPIEnqueueRequest: { caller, request, dedupeKey in
             let input = QueueItemRequest(
                 queue: request.queue, wikiID: request.wikiID,
                 payload: request.payload, dedupeKey: dedupeKey,
@@ -861,7 +861,7 @@ private func startApplicationAPIServer(
         // the caller context differs, the served surface does not.
         storeResolver: { wikiID in daemon.wikiAPIStoreIfPrepared(wikiID: wikiID) },
         eventHub: coordinator.jobEventHub,
-        enqueueRequest: { session, request, dedupeKey in
+        enqueueRequest: { caller, request, dedupeKey in
             let input = QueueItemRequest(
                 queue: request.queue, wikiID: request.wikiID,
                 payload: request.payload, dedupeKey: dedupeKey,
@@ -978,9 +978,9 @@ func makeWikiAPISourceReads(
         // store snapshot, so a page edited concurrently cannot pair older
         // metadata with a newer id — the removed two-read race; there is no
         // second read to reintroduce it.
-        reads.getPage = { session, request in
+        reads.getPage = { caller, request in
             let (reply, headVersionID) = try await getPageRead(
-                daemon, session: session, request: request)
+                daemon, session: caller.daemonScopeContext, request: request)
             return WikiApiServiceProvider.PageRead(
                 reply: reply, headVersionID: headVersionID)
         }

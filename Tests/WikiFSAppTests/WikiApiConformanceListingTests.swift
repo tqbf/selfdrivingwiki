@@ -187,10 +187,11 @@ struct WikiApiConformanceListingTests {
                 }
             }
             let wikiAPI = WikiApiServiceProvider(
-                authorizer: SessionAuthorizer(store: store),
-                principal: { _ in
-                    WikiApiServiceProvider.Principal(
-                        login: WikiApiConformanceListingTests.fixtureCaller)
+                authorizer: WikiApiAuthorizer(
+                    store: store,
+                    localLogin: { WikiApiConformanceListingTests.fixtureCaller }),
+                principal: { caller in
+                    WikiApiServiceProvider.Principal(login: caller.login)
                 },
                 reads: reads,
                 uploads: .sessions(uploadSessions),

@@ -112,21 +112,21 @@ extension WikiApiServiceProvider {
         }
 
         public var begin:
-            @Sendable (DaemonSessionStore.SessionContext, BeginCommand) async throws
+            @Sendable (JobCaller, BeginCommand) async throws
                 -> BeginResult
         public var write:
-            @Sendable (DaemonSessionStore.SessionContext, WriteCommand) async throws
+            @Sendable (JobCaller, WriteCommand) async throws
                 -> WriteResult
         public var finish:
-            @Sendable (DaemonSessionStore.SessionContext, FinishCommand) async throws
+            @Sendable (JobCaller, FinishCommand) async throws
                 -> FinishResult
 
         public init(
-            begin: @escaping @Sendable (DaemonSessionStore.SessionContext, BeginCommand) async throws
+            begin: @escaping @Sendable (JobCaller, BeginCommand) async throws
                 -> BeginResult,
-            write: @escaping @Sendable (DaemonSessionStore.SessionContext, WriteCommand) async throws
+            write: @escaping @Sendable (JobCaller, WriteCommand) async throws
                 -> WriteResult,
-            finish: @escaping @Sendable (DaemonSessionStore.SessionContext, FinishCommand) async throws
+            finish: @escaping @Sendable (JobCaller, FinishCommand) async throws
                 -> FinishResult
         ) {
             self.begin = begin
