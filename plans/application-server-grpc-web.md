@@ -4,6 +4,14 @@ Status: **planned — no implementation yet**. Planning settled decisions P1–P
 on 2026-12-31. A plan review on the same day repaired this plan. This text
 includes those repairs.
 
+Amendment 1 (2027-01-01, chunk A verification): P5's proxy connection
+identifier is the asserted login. The original wording promised "the
+listener's connection identifier", which the HTTP/2 transport does not
+expose to the service layer. The asserted login preserves the connection
+scope the previous stand-in context carried, and every ownership key for a
+proxy caller resolves to the login. The round-1 verifier flagged the
+wording mismatch. The code did not change.
+
 ## Why this plan exists
 
 Phase 4 of the plan of record
@@ -144,10 +152,13 @@ reference client exercises the wire exactly.
 `wiki.api.v1` path resolves one admitted caller at the provider boundary.
 The socket path derives it from session admission: the local account login
 and the real socket connection identifier. The proxy path derives it from
-the assertion: the asserted login and the listener's connection identifier.
-Receipts, uploads, and stream ownership key on the caller login. Staging
-cleanup keys on the connection identifier, as it does today. The app–daemon
-service keeps its own `SessionContext` and does not change.
+the assertion: the asserted login. The asserted login also serves as the
+connection identifier, because the HTTP/2 transport exposes no
+per-connection identifier to the service layer. This is the connection
+scope the previous stand-in context carried. Receipts, uploads, and stream
+ownership key on the caller login. Staging cleanup keys on the connection
+identifier, as it does today. The app–daemon service keeps its own
+`SessionContext` and does not change.
 
 ## The five waiting scenarios
 
