@@ -154,15 +154,96 @@ extension GRPCStoreMapping {
     }
     private static func sourceMarkdownVersionHeader(_ value: DaemonSourceMarkdownVersionHeader) -> AppDaemonSourceMarkdownVersionHeader { .with { $0.id = value.id; $0.sourceID = value.sourceID; if let v = value.parentID { $0.parentID = v }; switch value.origin { case .extraction: $0.origin = .extraction; case .user: $0.origin = .user; case .revert: $0.origin = .revert; case .source: $0.origin = .source; case .transcript: $0.origin = .transcript }; $0.mimeType = value.mimeType; if let v = value.note { $0.note = v }; $0.createdAt = .init(date: value.createdAt); if let v = value.activityID { $0.activityID = v }; if let v = value.sourceVersionID { $0.sourceVersionID = v }; if let v = value.blobHash { $0.blobHash = v }; if let v = value.technique { $0.technique = v } } }
     private static func transcriptPage(_ value: DaemonChatTranscriptPage) throws -> AppDaemonChatTranscriptPage {
-        // TODO(step-3-parity): the transcript item oneof (four item structs)
-        // is not mapped yet. A non-empty page would silently lose durable
-        // history, so it fails loudly instead; genuinely empty pages pass.
-        guard value.items.isEmpty else {
-            throw AppDaemonFailure(
-                code: .storeUnexpected,
-                message: "transcript item mapping is not implemented")
+        var page = AppDaemonChatTranscriptPage()
+        page.items = try value.items.map(persistedTranscriptItem)
+        page.checkpoint = .with { $0.rawValue = value.checkpoint.rawValue }
+        if let nextCursor = value.nextCursor {
+            page.nextCursor = .with { $0.rawValue = nextCursor.rawValue }
         }
-        return .with { $0.items = []; $0.checkpoint = .with { $0.rawValue = value.checkpoint.rawValue }; if let v = value.nextCursor { $0.nextCursor = .with { $0.rawValue = v.rawValue } } }
+        return page
+    }
+
+    private static func persistedTranscriptItem(
+        _ value: DaemonPersistedChatTranscriptItem
+    ) throws -> AppDaemonPersistedChatTranscriptItem {
+        var item = AppDaemonPersistedChatTranscriptItem()
+        item.cursor = .with { $0.rawValue = value.cursor.rawValue }
+        item.item = try transcriptItem(value.item)
+        if let projectedEventJSON = value.projectedEventJSON {
+            item.projectedEventJson = projectedEventJSON
+        }
+        item.projectedPlainText = value.projectedPlainText
+        item.createdAt = .init(date: value.createdAt)
+        if let summary = value.summary { item.summary = summary }
+        return item
+    }
+
+    private static func transcriptItem(
+        _ value: DaemonChatTranscriptItem
+    ) throws -> AppDaemonChatTranscriptItem {
+        var item = AppDaemonChatTranscriptItem()
+        switch value {
+        case .message(let message):
+            item.message = .with {
+                $0.messageID = message.messageID
+                $0.turnID.value = message.turnID
+                $0.role = switch message.role {
+                case .user: .user
+                case .assistant: .assistant
+                case .reasoning: .reasoning
+                }
+                $0.text = message.text
+                $0.createdAt = .init(date: message.createdAt)
+            }
+        case .toolCall(let toolCall):
+            item.toolCall = .with {
+                $0.toolCallID = toolCall.toolCallID
+                $0.turnID.value = toolCall.turnID
+                $0.toolName = toolCall.toolName
+                $0.status = switch toolCall.status {
+                case .pending: .pending
+                case .running: .running
+                case .completed: .completed
+                case .failed: .failed
+                case .cancelled: .cancelled
+                }
+                if let detail = toolCall.detail { $0.detail = detail }
+                if let output = toolCall.output { $0.output = output }
+                if let permissionRequestID = toolCall.permissionRequestID {
+                    $0.permissionRequestID = permissionRequestID
+                }
+                $0.updatedAt = .init(date: toolCall.updatedAt)
+            }
+        case .systemNotice(let notice):
+            item.systemNotice = .with {
+                $0.noticeID = notice.noticeID
+                if let turnID = notice.turnID { $0.turnID.value = turnID }
+                $0.kind = switch notice.kind {
+                case .session: .session
+                case .recovery: .recovery
+                case .queue: .queue
+                case .diagnostics: .diagnostics
+                }
+                $0.title = notice.title
+                $0.message = notice.message
+                $0.createdAt = .init(date: notice.createdAt)
+            }
+        case .turnFailure(let failure):
+            item.turnFailure = .with {
+                $0.failureID = failure.failureID
+                $0.turnID.value = failure.turnID
+                $0.category = switch failure.category {
+                case .cancelled: .cancelled
+                case .interrupted: .interrupted
+                case .runtimeError: .runtimeError
+                case .permissionDenied: .permissionDenied
+                case .transportError: .transportError
+                }
+                $0.message = failure.message
+                $0.createdAt = .init(date: failure.createdAt)
+            }
+        }
+        return item
     }
     static func persistedChatTurn(_ value: DaemonPersistedChatTurn) throws -> AppDaemonPersistedChatTurn {
         var turn = AppDaemonPersistedChatTurn()

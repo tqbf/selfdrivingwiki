@@ -167,9 +167,8 @@ extension GRPCStoreTransport {
                 $0.limit = try limit(count)
                 if let after = input.after { $0.after.rawValue = after.rawValue }
             })), r.hasPage, r.page.hasCheckpoint else { throw listReplyFailure }
-            // Deferred: the daemon refuses pages that contain transcript items.
-            guard r.page.items.isEmpty else { throw AppDaemonFailure(code: .storeUnexpected, message: "List transcript item mapping is deferred") }
-            return try encode(DaemonReadChatTranscriptPageReply(page: .init(items: [],
+            let items = try r.page.items.map(storePersistedTranscriptItem)
+            return try encode(DaemonReadChatTranscriptPageReply(page: .init(items: items,
                 checkpoint: .init(rawValue: r.page.checkpoint.rawValue),
                 nextCursor: r.page.hasNextCursor ? .init(rawValue: r.page.nextCursor.rawValue) : nil), cursor: cursor(r.nextPageToken)))
         case .recentLogEntries:
@@ -246,6 +245,86 @@ extension GRPCStoreTransport {
         case .stagedBlob(let hash): return .stagedBlob(hash: hash)
         // The current daemon omits this required target.
         case nil: throw AppDaemonFailure(code: .storeUnexpected, message: "Workspace conflict reply is missing its target")
+        }
+    }
+
+    static func storePersistedTranscriptItem(
+        _ value: AppDaemonPersistedChatTranscriptItem
+    ) throws -> DaemonPersistedChatTranscriptItem {
+        guard value.hasCursor, value.hasItem, value.hasCreatedAt else {
+            throw listReplyFailure
+        }
+        return .init(
+            cursor: .init(rawValue: value.cursor.rawValue),
+            item: try storeTranscriptItem(value.item),
+            projectedEventJSON: value.hasProjectedEventJson ? value.projectedEventJson : nil,
+            projectedPlainText: value.projectedPlainText,
+            createdAt: value.createdAt.date,
+            summary: value.hasSummary ? value.summary : nil)
+    }
+
+    private static func storeTranscriptItem(
+        _ value: AppDaemonChatTranscriptItem
+    ) throws -> DaemonChatTranscriptItem {
+        switch value.item {
+        case .message(let message):
+            guard message.hasTurnID, message.hasCreatedAt else { throw listReplyFailure }
+            let role: DaemonChatTranscriptMessageRole = switch message.role {
+            case .user: .user
+            case .assistant: .assistant
+            case .reasoning: .reasoning
+            case .unspecified, .UNRECOGNIZED(_): throw listReplyFailure
+            }
+            return .message(.init(
+                messageID: message.messageID, turnID: message.turnID.value,
+                role: role, text: message.text, createdAt: message.createdAt.date))
+        case .toolCall(let toolCall):
+            guard toolCall.hasTurnID, toolCall.hasUpdatedAt else { throw listReplyFailure }
+            let status: DaemonChatToolCallStatus = switch toolCall.status {
+            case .pending: .pending
+            case .running: .running
+            case .completed: .completed
+            case .failed: .failed
+            case .cancelled: .cancelled
+            case .unspecified, .UNRECOGNIZED(_): throw listReplyFailure
+            }
+            return .toolCall(.init(
+                toolCallID: toolCall.toolCallID, turnID: toolCall.turnID.value,
+                toolName: toolCall.toolName, status: status,
+                detail: toolCall.hasDetail ? toolCall.detail : nil,
+                output: toolCall.hasOutput ? toolCall.output : nil,
+                permissionRequestID: toolCall.hasPermissionRequestID ? toolCall.permissionRequestID : nil,
+                updatedAt: toolCall.updatedAt.date))
+        case .systemNotice(let notice):
+            guard notice.hasCreatedAt else { throw listReplyFailure }
+            let kind: DaemonChatSystemNoticeKind = switch notice.kind {
+            case .session: .session
+            case .recovery: .recovery
+            case .queue: .queue
+            case .diagnostics: .diagnostics
+            case .unspecified, .UNRECOGNIZED(_): throw listReplyFailure
+            }
+            return .systemNotice(.init(
+                noticeID: notice.noticeID,
+                turnID: notice.hasTurnID ? notice.turnID.value : nil,
+                kind: kind, title: notice.title, message: notice.message,
+                createdAt: notice.createdAt.date))
+        case .turnFailure(let failure):
+            guard failure.hasTurnID, failure.hasCreatedAt else { throw listReplyFailure }
+            let category: DaemonChatTurnFailureCategory = switch failure.category {
+            case .cancelled: .cancelled
+            case .interrupted: .interrupted
+            case .runtimeError: .runtimeError
+            case .permissionDenied: .permissionDenied
+            case .transportError: .transportError
+            case .unspecified, .UNRECOGNIZED(_): throw listReplyFailure
+            }
+            return .turnFailure(.init(
+                failureID: failure.failureID, turnID: failure.turnID.value,
+                category: category, message: failure.message,
+                createdAt: failure.createdAt.date))
+        case nil:
+            throw listReplyFailure
         }
     }
 
