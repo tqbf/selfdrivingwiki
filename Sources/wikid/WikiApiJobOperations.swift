@@ -29,18 +29,18 @@ public struct WikiApiJobEngine: Sendable {
     /// job to. The dedupe key makes a repeat insert converge on the SAME
     /// item (any state) — SubmitJob's crash-safety under a lost reply.
     public var enqueue:
-        @Sendable (DaemonSessionStore.SessionContext, QueueItemRequest, QueueItemDedupeKey)
+        @Sendable (WikiApiServiceProvider.JobCaller, QueueItemRequest, QueueItemDedupeKey)
             async throws -> QueueItemID
 
     /// Cancel a queued or running item through the engine (the job mirrors
     /// to `CANCELLED` in the same write).
     public var cancel:
-        @Sendable (DaemonSessionStore.SessionContext, QueueItemID) async throws -> Void
+        @Sendable (WikiApiServiceProvider.JobCaller, QueueItemID) async throws -> Void
 
     /// Retry a failed or cancelled item through the engine (the job mirrors
     /// back to `QUEUED`).
     public var retry:
-        @Sendable (DaemonSessionStore.SessionContext, QueueItemID) async throws -> Void
+        @Sendable (WikiApiServiceProvider.JobCaller, QueueItemID) async throws -> Void
 
     /// Stage complete bytes through the session-scoped payload flow and
     /// create the source; returns the new source id. An inline or upload
@@ -61,7 +61,7 @@ public struct WikiApiJobEngine: Sendable {
     }
 
     public var createSource:
-        @Sendable (DaemonSessionStore.SessionContext, CreateSourceCommand) async throws
+        @Sendable (WikiApiServiceProvider.JobCaller, CreateSourceCommand) async throws
             -> SourceID
 
     /// Resolve one workspace conflict by writing the resolved body through
@@ -71,14 +71,14 @@ public struct WikiApiJobEngine: Sendable {
     /// proposal set; main changes at the merge. `pageID` nil = the
     /// wiki-index target.
     public var resolveWorkspaceConflict:
-        @Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID, PageID?, String)
+        @Sendable (WikiApiServiceProvider.JobCaller, String, WorkspaceID, PageID?, String)
             async throws -> Void
 
     /// Withdraw one conflict target (the contract's KeepCurrent resolution):
     /// the proposal is dropped so the republish never touches that target —
     /// it commits no version and is absent from the publication.
     public var withdrawConflict:
-        @Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID, PageID?)
+        @Sendable (WikiApiServiceProvider.JobCaller, String, WorkspaceID, PageID?)
             async throws -> Void
 
     /// Re-merge a conflicted workspace after its resolutions — the contract's
@@ -87,7 +87,7 @@ public struct WikiApiJobEngine: Sendable {
     /// versions and the committed index version, captured inside the merge
     /// transaction — never a later head read.
     public var retryMerge:
-        @Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID) async throws
+        @Sendable (WikiApiServiceProvider.JobCaller, String, WorkspaceID) async throws
             -> WorkspaceMergeOutcome
 
     /// Whether a page conflict's recorded main identity still matches main's
@@ -99,7 +99,7 @@ public struct WikiApiJobEngine: Sendable {
     /// Optional: fixture engines whose scenarios never resolve against a
     /// moved main may leave it unwired; the flow then skips the precheck.
     public var conflictReviewIsCurrent:
-        (@Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID, PageID)
+        (@Sendable (WikiApiServiceProvider.JobCaller, String, WorkspaceID, PageID)
             async throws -> Bool?)?
 
     /// Whether the index conflict's recorded main index version still equals
@@ -108,37 +108,37 @@ public struct WikiApiJobEngine: Sendable {
     /// resolve flow runs it BEFORE any resolution body is read or consumed.
     /// Optional for the same reason as `conflictReviewIsCurrent`.
     public var indexConflictReviewIsCurrent:
-        (@Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID)
+        (@Sendable (WikiApiServiceProvider.JobCaller, String, WorkspaceID)
             async throws -> Bool?)?
 
     public init(
-        enqueue: @escaping @Sendable (DaemonSessionStore.SessionContext, QueueItemRequest,
+        enqueue: @escaping @Sendable (WikiApiServiceProvider.JobCaller, QueueItemRequest,
                                       QueueItemDedupeKey) async throws -> QueueItemID,
-        cancel: @escaping @Sendable (DaemonSessionStore.SessionContext, QueueItemID) async throws -> Void,
-        retry: @escaping @Sendable (DaemonSessionStore.SessionContext, QueueItemID) async throws -> Void,
-        createSource: @escaping @Sendable (DaemonSessionStore.SessionContext, CreateSourceCommand)
+        cancel: @escaping @Sendable (WikiApiServiceProvider.JobCaller, QueueItemID) async throws -> Void,
+        retry: @escaping @Sendable (WikiApiServiceProvider.JobCaller, QueueItemID) async throws -> Void,
+        createSource: @escaping @Sendable (WikiApiServiceProvider.JobCaller, CreateSourceCommand)
             async throws -> SourceID,
-        resolveWorkspaceConflict: @escaping @Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID, PageID?, String)
+        resolveWorkspaceConflict: @escaping @Sendable (WikiApiServiceProvider.JobCaller, String, WorkspaceID, PageID?, String)
             async throws -> Void = { _, _, _, _, _ in
                 throw WikiApiFailure(
                     code: .unavailable, reason: .unavailable,
                     message: "resolveWorkspaceConflict is not wired", retryable: true)
             },
-        withdrawConflict: @escaping @Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID, PageID?)
+        withdrawConflict: @escaping @Sendable (WikiApiServiceProvider.JobCaller, String, WorkspaceID, PageID?)
             async throws -> Void = { _, _, _, _ in
                 throw WikiApiFailure(
                     code: .unavailable, reason: .unavailable,
                     message: "withdrawConflict is not wired", retryable: true)
             },
-        retryMerge: @escaping @Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID)
+        retryMerge: @escaping @Sendable (WikiApiServiceProvider.JobCaller, String, WorkspaceID)
             async throws -> WorkspaceMergeOutcome = { _, _, _ in
                 throw WikiApiFailure(
                     code: .unavailable, reason: .unavailable,
                     message: "retryMerge is not wired", retryable: true)
             },
-        conflictReviewIsCurrent: (@Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID, PageID)
+        conflictReviewIsCurrent: (@Sendable (WikiApiServiceProvider.JobCaller, String, WorkspaceID, PageID)
             async throws -> Bool?)? = nil,
-        indexConflictReviewIsCurrent: (@Sendable (DaemonSessionStore.SessionContext, String, WorkspaceID)
+        indexConflictReviewIsCurrent: (@Sendable (WikiApiServiceProvider.JobCaller, String, WorkspaceID)
             async throws -> Bool?)? = nil
     ) {
         self.enqueue = enqueue
@@ -150,6 +150,26 @@ public struct WikiApiJobEngine: Sendable {
         self.retryMerge = retryMerge
         self.conflictReviewIsCurrent = conflictReviewIsCurrent
         self.indexConflictReviewIsCurrent = indexConflictReviewIsCurrent
+    }
+}
+
+/// The admitted caller's app–daemon handler vocabulary (P5 boundary). The
+/// app–daemon Handlers closures the wiki.api.v1 job stack drives keep taking
+/// `DaemonSessionStore.SessionContext` — the app–daemon service does not
+/// change — and their daemon-side bodies read ONLY the connection identifier
+/// (the scope every store dispatch and payload-staging operation keys on).
+/// The conversion carries the admitted caller's connection identifier
+/// through, so staging cleanup keys on the same identifier it did before the
+/// migration. The credential field is absent: the wiki.api.v1 path carries
+/// no bearer credential, and nothing invoked below this boundary reads the
+/// field (stream registration — the one credentialHex consumer — is an
+/// app–daemon-service-only path).
+extension WikiApiServiceProvider.JobCaller {
+
+    /// The `SessionContext` the app–daemon handler closures take for this
+    /// caller: the caller's real connection identifier, no credential.
+    var daemonScopeContext: DaemonSessionStore.SessionContext {
+        DaemonSessionStore.SessionContext(credentialHex: "", connectionID: connectionID)
     }
 }
 
@@ -270,8 +290,8 @@ public enum WikiApiJobOperations {
             }
         }
         return WikiApiServiceProvider.Jobs(
-            submit: { session, command in
-                try await submit(session, command, queueStore: queueStore,
+            submit: { caller, command in
+                try await submit(caller, command, queueStore: queueStore,
                                  uploadSessions: uploadSessions, engine: engine)
             },
             find: { _, command in
@@ -284,11 +304,11 @@ public enum WikiApiJobOperations {
             get: { _, command in
                 try get(command, queueStore: queueStore)
             },
-            cancel: { session, command in
-                try await cancel(session, command, queueStore: queueStore, engine: engine)
+            cancel: { caller, command in
+                try await cancel(caller, command, queueStore: queueStore, engine: engine)
             },
-            retry: { session, command in
-                try await retry(session, command, queueStore: queueStore, engine: engine)
+            retry: { caller, command in
+                try await retry(caller, command, queueStore: queueStore, engine: engine)
             },
             listChanges: { _, command in
                 try listChanges(command, queueStore: queueStore,
@@ -297,8 +317,8 @@ public enum WikiApiJobOperations {
             listConflicts: { _, command in
                 try listConflicts(command, queueStore: queueStore)
             },
-            resolve: { session, command in
-                try await resolve(session, command, queueStore: queueStore,
+            resolve: { caller, command in
+                try await resolve(caller, command, queueStore: queueStore,
                                   uploadSessions: uploadSessions, engine: engine)
             },
             conflictText: { _, command in
@@ -316,13 +336,13 @@ public enum WikiApiJobOperations {
     /// (first-wins). The dedupe key makes racing repeats converge on one
     /// queue item and therefore one job.
     static func submit(
-        _ session: DaemonSessionStore.SessionContext,
+        _ caller: WikiApiServiceProvider.JobCaller,
         _ command: WikiApiServiceProvider.Jobs.SubmitCommand,
         queueStore: QueueStore,
         uploadSessions: WikiApiUploadSessions,
         engine: WikiApiJobEngine
     ) async throws -> WikiApiServiceProvider.JobRecord {
-        let caller = CallerID(rawValue: command.caller.login)
+        let callerID = CallerID(rawValue: command.caller.login)
         let wiki = WikiID(rawValue: command.wikiID)
         let submission = SubmissionID(rawValue: command.submissionID)
         // The recorded-command digest rides the replay check BEFORE any
@@ -334,7 +354,7 @@ public enum WikiApiJobOperations {
             kind: "submit", intent: command.intent, input: command.input,
             options: command.options)
         if let receipt = try queueStore.submissionReceipt(
-            callerID: caller, wikiID: wiki, submissionID: submission) {
+            callerID: callerID, wikiID: wiki, submissionID: submission) {
             if let recorded = receipt.commandDigest, recorded != digest {
                 throw Self.submissionConflict(receipt.jobID)
             }
@@ -355,7 +375,7 @@ public enum WikiApiJobOperations {
         if let existing = try queueStore.item(forDedupeKey: dedupeKey),
            let job = try queueStore.job(forQueueItemID: existing.id) {
             let receipt = try queueStore.recordSubmissionReceipt(
-                callerID: caller, wikiID: wiki, submissionID: submission, jobID: job.id,
+                callerID: callerID, wikiID: wiki, submissionID: submission, jobID: job.id,
                 commandDigest: digest)
             return try record(job, receipt: receipt, queueStore: queueStore)
         }
@@ -367,7 +387,7 @@ public enum WikiApiJobOperations {
         case .source(let sourceID, _):
             sourceIDs = [SourceID(rawValue: sourceID)]
         case .inline(let data, let name, let mediaType):
-            let source = try await engine.createSource(session, .init(
+            let source = try await engine.createSource(caller, .init(
                 wikiID: command.wikiID, bytes: data,
                 displayName: name, mediaType: mediaType))
             sourceIDs = [source]
@@ -380,7 +400,7 @@ public enum WikiApiJobOperations {
                     code: .failedPrecondition, reason: .uploadDigestMismatch,
                     message: "The request digest does not match the sealed upload \(uploadID)")
             }
-            let source = try await engine.createSource(session, .init(
+            let source = try await engine.createSource(caller, .init(
                 wikiID: command.wikiID, bytes: staged.bytes,
                 displayName: "", mediaType: ""))
             sourceIDs = [source]
@@ -418,7 +438,7 @@ public enum WikiApiJobOperations {
             }
         }
         let itemID = try await engine.enqueue(
-            session, QueueItemRequest(queue: queue, wikiID: wiki, payload: payload),
+            caller, QueueItemRequest(queue: queue, wikiID: wiki, payload: payload),
             dedupeKey)
         guard let job = try queueStore.job(forQueueItemID: itemID) else {
             throw WikiApiFailure(
@@ -426,7 +446,7 @@ public enum WikiApiJobOperations {
                 message: "The enqueue produced no linked job")
         }
         let receipt = try queueStore.recordSubmissionReceipt(
-            callerID: caller, wikiID: wiki, submissionID: submission, jobID: job.id,
+            callerID: callerID, wikiID: wiki, submissionID: submission, jobID: job.id,
             commandDigest: digest)
         return try record(job, receipt: receipt, queueStore: queueStore)
     }
@@ -629,7 +649,7 @@ public enum WikiApiJobOperations {
     // MARK: - CancelJob
 
     static func cancel(
-        _ session: DaemonSessionStore.SessionContext,
+        _ caller: WikiApiServiceProvider.JobCaller,
         _ command: WikiApiServiceProvider.Jobs.JobRefCommand,
         queueStore: QueueStore,
         engine: WikiApiJobEngine
@@ -654,7 +674,7 @@ public enum WikiApiJobOperations {
             let jobID = JobID(rawValue: job.id)
             if let item = try queueStore.item(forJobID: jobID),
                 item.state == .queued || item.state == .running {
-                try await engine.cancel(session, item.id)
+                try await engine.cancel(caller, item.id)
             }
             // reRead re-resolves the receipt, so the record is complete.
             return try reRead(jobID, queueStore: queueStore)
@@ -697,7 +717,7 @@ public enum WikiApiJobOperations {
     // MARK: - RetryJob
 
     static func retry(
-        _ session: DaemonSessionStore.SessionContext,
+        _ caller: WikiApiServiceProvider.JobCaller,
         _ command: WikiApiServiceProvider.Jobs.RetryCommand,
         queueStore: QueueStore,
         engine: WikiApiJobEngine
@@ -777,7 +797,7 @@ public enum WikiApiJobOperations {
         var request = QueueItemRequest(
             queue: item.queue, wikiID: retryWiki, payload: item.payload)
         request.retryOfJobID = originalJobID
-        let itemID = try await engine.enqueue(session, request, dedupeKey)
+        let itemID = try await engine.enqueue(caller, request, dedupeKey)
         guard let retryJob = try queueStore.job(forQueueItemID: itemID) else {
             throw WikiApiFailure(
                 code: .internalError, reason: .unavailable,
@@ -1022,7 +1042,7 @@ public enum WikiApiJobOperations {
     private static let decisionGate = DecisionGate()
 
     static func resolve(
-        _ session: DaemonSessionStore.SessionContext,
+        _ caller: WikiApiServiceProvider.JobCaller,
         _ command: WikiApiServiceProvider.Jobs.ResolveCommand,
         queueStore: QueueStore,
         uploadSessions: WikiApiUploadSessions,
@@ -1092,7 +1112,7 @@ public enum WikiApiJobOperations {
         switch command.resolution {
         case .keepCurrent:
             try await engine.withdrawConflict(
-                session, command.wikiID, workspaceID, targetPageID)
+                caller, command.wikiID, workspaceID, targetPageID)
         case .acceptProposed, .mergedBody, .mergedBodyUpload:
             // The wire's stale-review precheck (contract § Outcomes: a
             // mismatch "caused by an edit on main" between the client's
@@ -1107,7 +1127,7 @@ public enum WikiApiJobOperations {
             // absent because the page does not exist on main (§ Resolving).
             if let pageID = targetPageID,
                let conflictReviewIsCurrent = engine.conflictReviewIsCurrent,
-               try await conflictReviewIsCurrent(session, command.wikiID, workspaceID, pageID)
+               try await conflictReviewIsCurrent(caller, command.wikiID, workspaceID, pageID)
                    == false {
                 throw WikiApiFailure(
                     code: .failedPrecondition, reason: .conflictChanged,
@@ -1115,7 +1135,7 @@ public enum WikiApiJobOperations {
             }
             if targetPageID == nil,
                let indexConflictReviewIsCurrent = engine.indexConflictReviewIsCurrent,
-               try await indexConflictReviewIsCurrent(session, command.wikiID, workspaceID)
+               try await indexConflictReviewIsCurrent(caller, command.wikiID, workspaceID)
                    == false {
                 throw WikiApiFailure(
                     code: .failedPrecondition, reason: .conflictChanged,
@@ -1124,7 +1144,7 @@ public enum WikiApiJobOperations {
             let body = try await resolutionBody(
                 command, conflict: conflict, uploadSessions: uploadSessions)
             try await engine.resolveWorkspaceConflict(
-                session, command.wikiID, workspaceID, targetPageID, body)
+                caller, command.wikiID, workspaceID, targetPageID, body)
         }
 
         // The durable decision: receipt keyed by job, target, and the
@@ -1145,7 +1165,7 @@ public enum WikiApiJobOperations {
             do {
                 _ = try queueStore.setJobState(jobID, to: .running)
                 let merged = try await engine.retryMerge(
-                    session, command.wikiID, workspaceID)
+                    caller, command.wikiID, workspaceID)
                 if !merged.reConflicts.isEmpty {
                     // The republish conflicted again: record the fresh
                     // generation per target (a new token even for identical
@@ -1411,24 +1431,24 @@ extension WikiApiJobOperations {
         handlers: AppDaemonServiceProvider.Handlers,
         storeResolver: (@Sendable (WikiID) -> GRDBWikiStore?)? = nil,
         enqueueRequest: @escaping @Sendable (
-            DaemonSessionStore.SessionContext, QueueItemRequest, QueueItemDedupeKey
+            WikiApiServiceProvider.JobCaller, QueueItemRequest, QueueItemDedupeKey
         ) async throws -> QueueItemID
     ) -> WikiApiJobEngine {
         WikiApiJobEngine(
             enqueue: enqueueRequest,
-            cancel: { session, itemID in
-                _ = try await handlers.cancelItem(session, .with {
+            cancel: { caller, itemID in
+                _ = try await handlers.cancelItem(caller.daemonScopeContext, .with {
                     $0.itemID.value = itemID.rawValue
                 })
             },
-            retry: { session, itemID in
-                _ = try await handlers.retryItem(session, .with {
+            retry: { caller, itemID in
+                _ = try await handlers.retryItem(caller.daemonScopeContext, .with {
                     $0.itemID.value = itemID.rawValue
                 })
             },
-            createSource: { session, command in
+            createSource: { caller, command in
                 try await stageAndCreateSource(
-                    session, wikiID: command.wikiID, bytes: command.bytes,
+                    caller, wikiID: command.wikiID, bytes: command.bytes,
                     displayName: command.displayName, mediaType: command.mediaType,
                     handlers: handlers)
             },
@@ -1538,13 +1558,13 @@ extension WikiApiJobOperations {
     /// executor classifies from the filename, and the contract makes media
     /// types non-identity facts the server may refine.
     static func stageAndCreateSource(
-        _ session: DaemonSessionStore.SessionContext,
+        _ caller: WikiApiServiceProvider.JobCaller,
         wikiID: String, bytes: Data, displayName: String, mediaType: String,
         handlers: AppDaemonServiceProvider.Handlers
     ) async throws -> SourceID {
         let digest = SHA256.hash(data: bytes)
             .map { String(format: "%02x", $0) }.joined()
-        let begin = try await handlers.beginPayloadUpload(session, .with {
+        let begin = try await handlers.beginPayloadUpload(caller.daemonScopeContext, .with {
             $0.wikiID = .with { $0.value = wikiID }
             $0.purpose = "wiki-api-submit"
             $0.totalBytes = UInt64(bytes.count)
@@ -1564,7 +1584,7 @@ extension WikiApiJobOperations {
             copy.update(data: chunk)
             let runningHex = copy.finalize()
                 .map { String(format: "%02x", $0) }.joined()
-            _ = try await handlers.appendPayloadChunk(session, .with {
+            _ = try await handlers.appendPayloadChunk(caller.daemonScopeContext, .with {
                 $0.uploadID = uploadID
                 $0.chunkIndex = index
                 $0.chunk = chunk
@@ -1574,10 +1594,10 @@ extension WikiApiJobOperations {
             offset = end
             index += 1
         }
-        let commit = try await handlers.commitPayloadUpload(session, .with {
+        let commit = try await handlers.commitPayloadUpload(caller.daemonScopeContext, .with {
             $0.uploadID = uploadID
         })
-        let blob = try await handlers.storeBlob(session, .with {
+        let blob = try await handlers.storeBlob(caller.daemonScopeContext, .with {
             $0.wikiID = .with { $0.value = wikiID }
             $0.operation = .addSource(.with {
                 $0.filename = displayName.isEmpty ? "submission-upload" : displayName

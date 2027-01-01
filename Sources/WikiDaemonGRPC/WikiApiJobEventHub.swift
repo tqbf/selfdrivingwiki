@@ -8,10 +8,8 @@ import WikiDaemonGRPCContract
 /// plus per-stream registrations.
 ///
 /// Registration is keyed by a UNIQUE per-stream identifier (a UUID minted at
-/// subscribe time), never by `DaemonSessionStore.SessionContext.credentialHex`
-/// — a proxy-admitted call reuses that context with a CONSTANT
-/// `credentialHex` (`TrustedProxyAuthenticator`), so a key on that field
-/// would make every proxy caller's streams collide. Each stream carries the
+/// subscribe time), never by the caller login alone — two streams from one
+/// caller must coexist. Each stream carries the
 /// caller login it was opened for; two callers' streams on the same wiki are
 /// two independent registrations that each receive every event.
 ///

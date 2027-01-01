@@ -75,7 +75,8 @@ extension WikiApiServiceProvider {
     }
 
     /// The process-specific job operations, in the seam style of ``Reads``:
-    /// every closure receives the authenticated session context first.
+    /// every closure receives the admitted caller first — the caller identity
+    /// the transport boundary resolved (P5).
     /// Throwing failures are typed `WikiApiFailure` (translated app–daemon
     /// failures would lose the job reasons), so the adapter throws the
     /// contract's reasons directly.
@@ -435,7 +436,7 @@ extension WikiApiServiceProvider {
         /// import queue item linked by its `JobId`; a repeat under the same
         /// key returns the original job and writes no second receipt.
         public var submit:
-            @Sendable (DaemonSessionStore.SessionContext, SubmitCommand) async throws
+            @Sendable (JobCaller, SubmitCommand) async throws
                 -> JobRecord
 
         /// The job of one submission, or nil when this caller has no
@@ -443,42 +444,42 @@ extension WikiApiServiceProvider {
         /// read-only lookup that a client may call freely after a lost
         /// reply).
         public var find:
-            @Sendable (DaemonSessionStore.SessionContext, FindCommand) async throws
+            @Sendable (JobCaller, FindCommand) async throws
                 -> JobRecord?
 
         /// One keyset page of a wiki's jobs, acceptance newest first.
         public var list:
-            @Sendable (DaemonSessionStore.SessionContext, ListCommand) async throws
+            @Sendable (JobCaller, ListCommand) async throws
                 -> (jobs: [JobRecord], nextCursor: String?)
 
         /// One job. Unknown or foreign jobs fail `REASON_JOB_NOT_FOUND`.
         public var get:
-            @Sendable (DaemonSessionStore.SessionContext, JobRefCommand) async throws
+            @Sendable (JobCaller, JobRefCommand) async throws
                 -> JobRecord
 
         /// Record a cancellation. Idempotent: a cancel on a finished job
         /// returns that finished job and is not an error.
         public var cancel:
-            @Sendable (DaemonSessionStore.SessionContext, JobRefCommand) async throws
+            @Sendable (JobCaller, JobRefCommand) async throws
                 -> JobRecord
 
         /// Retry a failed job: a NEW job whose `retry_of` names the failed
         /// one (contract § Retry), created only from a `FAILED` job.
         /// Idempotent by caller, wiki, and the retry's own submission id.
         public var retry:
-            @Sendable (DaemonSessionStore.SessionContext, RetryCommand) async throws
+            @Sendable (JobCaller, RetryCommand) async throws
                 -> JobRecord
 
         /// One keyset page of a job's publication commits (contract §
         /// Publication): pages by PageId ascending, then the index.
         public var listChanges:
-            @Sendable (DaemonSessionStore.SessionContext, ChangesCommand) async throws
+            @Sendable (JobCaller, ChangesCommand) async throws
                 -> (changes: [CommittedChange], nextCursor: String?)
 
         /// One keyset page of a job's unresolved conflicts (contract §
         /// Conflict resolution): pages by PageId ascending, then the index.
         public var listConflicts:
-            @Sendable (DaemonSessionStore.SessionContext, ConflictsCommand) async throws
+            @Sendable (JobCaller, ConflictsCommand) async throws
                 -> (conflicts: [ConflictRow], nextCursor: String?)
 
         /// One serialized resolution decision (contract § Resolving and §
@@ -486,14 +487,14 @@ extension WikiApiServiceProvider {
         /// through the workspace resolve path, record the receipt, and
         /// requeue/republish when the last conflict resolved.
         public var resolve:
-            @Sendable (DaemonSessionStore.SessionContext, ResolveCommand) async throws
+            @Sendable (JobCaller, ResolveCommand) async throws
                 -> JobRecord
 
         /// One conflict text for a `ReadContent` ConflictText reference:
         /// recompute the token, fail `REASON_CONFLICT_CHANGED` on a stale
         /// one, and return the stored text.
         public var conflictText:
-            @Sendable (DaemonSessionStore.SessionContext, ConflictTextCommand) async throws
+            @Sendable (JobCaller, ConflictTextCommand) async throws
                 -> ContentBytes
 
         /// The job event hub backing `WatchJobs` and the `job_watch`
@@ -503,25 +504,25 @@ extension WikiApiServiceProvider {
         public var eventHub: WikiApiJobEventHub?
 
         public init(
-            submit: @escaping @Sendable (DaemonSessionStore.SessionContext, SubmitCommand) async throws
+            submit: @escaping @Sendable (JobCaller, SubmitCommand) async throws
                 -> JobRecord,
-            find: @escaping @Sendable (DaemonSessionStore.SessionContext, FindCommand) async throws
+            find: @escaping @Sendable (JobCaller, FindCommand) async throws
                 -> JobRecord?,
-            list: @escaping @Sendable (DaemonSessionStore.SessionContext, ListCommand) async throws
+            list: @escaping @Sendable (JobCaller, ListCommand) async throws
                 -> (jobs: [JobRecord], nextCursor: String?),
-            get: @escaping @Sendable (DaemonSessionStore.SessionContext, JobRefCommand) async throws
+            get: @escaping @Sendable (JobCaller, JobRefCommand) async throws
                 -> JobRecord,
-            cancel: @escaping @Sendable (DaemonSessionStore.SessionContext, JobRefCommand) async throws
+            cancel: @escaping @Sendable (JobCaller, JobRefCommand) async throws
                 -> JobRecord,
-            retry: @escaping @Sendable (DaemonSessionStore.SessionContext, RetryCommand) async throws
+            retry: @escaping @Sendable (JobCaller, RetryCommand) async throws
                 -> JobRecord,
-            listChanges: @escaping @Sendable (DaemonSessionStore.SessionContext, ChangesCommand) async throws
+            listChanges: @escaping @Sendable (JobCaller, ChangesCommand) async throws
                 -> (changes: [CommittedChange], nextCursor: String?),
-            listConflicts: @escaping @Sendable (DaemonSessionStore.SessionContext, ConflictsCommand) async throws
+            listConflicts: @escaping @Sendable (JobCaller, ConflictsCommand) async throws
                 -> (conflicts: [ConflictRow], nextCursor: String?),
-            resolve: @escaping @Sendable (DaemonSessionStore.SessionContext, ResolveCommand) async throws
+            resolve: @escaping @Sendable (JobCaller, ResolveCommand) async throws
                 -> JobRecord,
-            conflictText: @escaping @Sendable (DaemonSessionStore.SessionContext, ConflictTextCommand) async throws
+            conflictText: @escaping @Sendable (JobCaller, ConflictTextCommand) async throws
                 -> ContentBytes,
             eventHub: WikiApiJobEventHub? = nil
         ) {
