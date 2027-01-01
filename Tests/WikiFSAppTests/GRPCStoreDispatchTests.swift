@@ -31,7 +31,7 @@ func fixtureWikiApiReads(
             return WikiApiServiceProvider.PageRead(
                 reply: reply, headVersionID: headVersionID)
         },
-        listPages: { session, request in try await handlers.listPages(session, request) },
+        listPages: { caller, request in try await handlers.listPages(caller.daemonScopeContext, request) },
         readContent: { _, wikiID, target in
             guard case .pageBody(let pageID, let versionID) = target else { return nil }
             let store = try await daemon.domainCommandStore(wikiID: WikiID(rawValue: wikiID))
