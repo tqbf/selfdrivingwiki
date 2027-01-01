@@ -676,7 +676,7 @@ struct WikiApiConformanceUploadTests {
         // token, the job is still AWAITING_INPUT, and exactly one
         // resolution receipt (target A's) exists.
         let stillOpen = try await client.listJobConflicts(jobID, bearer: bearer)
-        #expect(stillOpen.conflicts.count == 1)
+        try #require(stillOpen.conflicts.count == 1)
         #expect(stillOpen.conflicts[0].target.page.value == pageB.rawValue)
         #expect(stillOpen.conflicts[0].revision == revisionB)
         let job = try await client.getJob(jobID, bearer: bearer)
@@ -733,7 +733,7 @@ struct WikiApiConformanceUploadTests {
         // same token, the job is still AWAITING_INPUT, and no resolution
         // receipt exists.
         let stillOpen = try await client.listJobConflicts(jobID, bearer: bearer)
-        #expect(stillOpen.conflicts.count == 1)
+        try #require(stillOpen.conflicts.count == 1)
         #expect(stillOpen.conflicts[0].revision == revision)
         let job = try await client.getJob(jobID, bearer: bearer)
         #expect(job.job.state == .awaitingInput)
