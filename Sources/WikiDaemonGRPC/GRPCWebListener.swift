@@ -444,8 +444,15 @@ public final class GRPCWebListener: @unchecked Sendable {
                     return channel.eventLoop.makeFailedFuture(
                         DaemonGRPCSocketError.serverStopped)
                 }
+                // Pipelining assistance is OFF: the gRPC-Web contract never
+                // pipelines (one request per connection; streaming responses
+                // close the connection), and the assistant's response
+                // buffering held a streaming body's frames until close,
+                // stalling the wire's interactivity (a watch stream's data
+                // frames must reach the caller as the upstream delivers
+                // them).
                 return channel.pipeline.configureHTTPServerPipeline(
-                    withPipeliningAssistance: true,
+                    withPipeliningAssistance: false,
                     withErrorHandling: true)
                 .flatMap {
                     channel.pipeline.addHandler(GRPCWebConnectionHandler(listener: listener))
