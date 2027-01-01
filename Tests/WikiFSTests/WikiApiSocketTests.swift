@@ -181,7 +181,7 @@ struct WikiApiSocketTests {
             // with its event hub — the same mount shape production runs, so
             // the all-served contract test can assert on the real wiring.
             let wikiAPI = WikiApiServiceProvider(
-                authorizer: SessionAuthorizer(store: store),
+                authorizer: WikiApiAuthorizer(store: store),
                 principal: { _ in WikiApiServiceProvider.Principal(login: NSUserName()) },
                 reads: fixtureReads(),
                 uploads: .sessions(WikiApiUploadSessions()),

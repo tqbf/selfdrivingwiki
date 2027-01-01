@@ -102,9 +102,11 @@ struct WikiApiConformanceUploadTests {
                 store: store, hub: hub,
                 handlers: .init(listWikis: { AppDaemonListWikisReply() }))
             let wikiAPI = WikiApiServiceProvider(
-                authorizer: SessionAuthorizer(store: store),
-                principal: { _ in
-                    WikiApiServiceProvider.Principal(login: WikiApiConformanceUploadTests.fixtureCaller)
+                authorizer: WikiApiAuthorizer(
+                    store: store,
+                    localLogin: { WikiApiConformanceUploadTests.fixtureCaller }),
+                principal: { caller in
+                    WikiApiServiceProvider.Principal(login: caller.login)
                 },
                 reads: .init(),
                 uploads: .sessions(uploadSessions),

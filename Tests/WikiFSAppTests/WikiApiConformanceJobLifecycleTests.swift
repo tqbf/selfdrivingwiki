@@ -160,9 +160,9 @@ struct WikiApiConformanceJobLifecycleTests {
             let callerBox = CallerBox(WikiApiConformanceJobLifecycleTests.fixtureCaller)
             let jobEventHub = WikiApiJobEventHub()
             let wikiAPI = WikiApiServiceProvider(
-                authorizer: SessionAuthorizer(store: store),
-                principal: { _ in
-                    WikiApiServiceProvider.Principal(login: callerBox.current)
+                authorizer: WikiApiAuthorizer(store: store, localLogin: { callerBox.current }),
+                principal: { caller in
+                    WikiApiServiceProvider.Principal(login: caller.login)
                 },
                 reads: reads,
                 uploads: .sessions(uploadSessions),

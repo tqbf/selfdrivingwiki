@@ -29,8 +29,12 @@ struct WikiApiConformanceConflictTests {
         let uploads: WikiApiUploadSessions
         let wikiID = WikiID(rawValue: ULID.generate())
         let caller = "conflict-fixture-user"
-        let session = DaemonSessionStore.SessionContext(
-            credentialHex: "fixture-credential", connectionID: "fixture-connection")
+        let connectionID = "fixture-connection"
+        /// The admitted caller the migrated job seams take (the command
+        /// builders carry the same login/connection pair).
+        var callerContext: WikiApiServiceProvider.JobCaller {
+            .init(login: caller, connectionID: connectionID)
+        }
 
         static func make() throws -> Fixture {
             let directory = FileManager.default.temporaryDirectory
@@ -365,7 +369,7 @@ struct WikiApiConformanceConflictTests {
         revisionHex: String, resolution: WikiApiServiceProvider.Jobs.ResolutionArm
     ) async throws -> WikiApiServiceProvider.JobRecord {
         try await WikiApiJobOperations.resolve(
-            staged.fixture.session,
+            staged.fixture.callerContext,
             resolveCommand(staged, target: target, revisionHex: revisionHex, resolution: resolution),
             queueStore: staged.fixture.queue,
             uploadSessions: staged.fixture.uploads,

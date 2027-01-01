@@ -66,7 +66,7 @@ struct WikiApiUploadSocketTests {
                 store: store, hub: hub,
                 handlers: .init(listWikis: { AppDaemonListWikisReply() }))
             let wikiAPI = WikiApiServiceProvider(
-                authorizer: SessionAuthorizer(store: store),
+                authorizer: WikiApiAuthorizer(store: store),
                 principal: { _ in WikiApiServiceProvider.Principal(login: WikiApiUploadSocketTests.fixtureCaller) },
                 reads: .init(),
                 uploads: .sessions(sessions))

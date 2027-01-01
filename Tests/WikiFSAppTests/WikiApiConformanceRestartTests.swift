@@ -1221,9 +1221,10 @@ extension WikiApiConformanceRestartTests {
             }
             let jobEventHub = WikiApiJobEventHub()
             let wikiAPI = WikiApiServiceProvider(
-                authorizer: SessionAuthorizer(store: store),
-                principal: { _ in
-                    WikiApiServiceProvider.Principal(login: "restart-fixture-caller")
+                authorizer: WikiApiAuthorizer(
+                    store: store, localLogin: { "restart-fixture-caller" }),
+                principal: { caller in
+                    WikiApiServiceProvider.Principal(login: caller.login)
                 },
                 reads: reads,
                 uploads: .sessions(WikiApiUploadSessions()),
