@@ -109,7 +109,7 @@ struct AgentToolsD4Tests {
 
     // MARK: - List order stays MRU
 
-    @Test func chatsList_isMostRecentlyUpdatedFirst() throws {
+    @Test func chatsList_isMostRecentlyUpdatedFirst() async throws {
         // The store query orders by updated_at DESC; the sidebar renders
         // store.chats as-is. Verify the model preserves that order so the most
         // recently touched chat is on top (no D4 reordering added).
@@ -119,7 +119,7 @@ struct AgentToolsD4Tests {
         // most-recently-updated *after* `second` is created.
         _ = try store.appendChatMessages(chatID: first.id, events: [.userText("bump")])
         let second = try store.createChat(kind: .edit, title: "Second")
-        model.reloadChats()
+        await model.reloadChatsAndWait()
 
         // `second` was created last → newest updated_at → first in the list.
         #expect(model.chats.first?.id == second.id)

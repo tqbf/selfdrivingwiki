@@ -251,7 +251,7 @@ struct ChatContinueD3Tests {
         let other = try store.createChat(kind: .edit, title: "Newer Chat")
         _ = try store.appendChatMessages(chatID: chat.id, events: [.userText("a"), .assistantText("b")])
         _ = try store.appendChatMessages(chatID: other.id, events: [.userText("c"), .assistantText("d")])
-        model.reloadChats()
+        await model.reloadChatsAndWait()
 
         // `other` was created later → it's on top initially.
         let initial = model.chats.sorted { $0.updatedAt > $1.updatedAt }
@@ -259,7 +259,7 @@ struct ChatContinueD3Tests {
 
         // Continuing `chat` appends to it, bumping its updatedAt past `other`.
         _ = try store.appendChatMessages(chatID: chat.id, events: [.userText("continue")])
-        model.reloadChats()
+        await model.reloadChatsAndWait()
 
         let after = model.chats.sorted { $0.updatedAt > $1.updatedAt }
         #expect(after.first?.id == chat.id)

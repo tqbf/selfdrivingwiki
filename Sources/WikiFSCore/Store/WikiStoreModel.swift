@@ -333,6 +333,13 @@ public final class WikiStoreModel {
         enqueueCoalescedReload()
     }
 
+    /// Enqueue a chat refresh and wait for the coalesced reload pass to finish.
+    /// This is useful when a caller must read the refreshed cache immediately.
+    public func reloadChatsAndWait() async {
+        enqueueCoalescedReload()
+        await reloadTask?.value
+    }
+
     private func reloadChatsAsync() async {
         guard let updatedChats = await DebugLog.trying("listChats", operation: { try await store.listChats() }) else { return }
         chats = updatedChats
