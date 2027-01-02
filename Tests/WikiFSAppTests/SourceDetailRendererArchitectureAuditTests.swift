@@ -55,13 +55,13 @@ import Testing
         // default resolver.
         #expect(source.components(separatedBy: "installedRendererFactoryInputs: routedInstalledRendererFactoryInputs").count - 1 == 2)
 
-        let sourceRefreshStart = try #require(source.range(of: ".onChange(of: store.sources)"))
+        let sourceRefreshStart = try #require(source.range(of: ".onChange(of: store.sourcesVersion)"))
         let sourceRefreshEnd = try #require(source[sourceRefreshStart.lowerBound...].range(of: ".background"))
         let sourceRefresh = source[sourceRefreshStart.lowerBound..<sourceRefreshEnd.lowerBound]
-        let editingGuard = try #require(sourceRefresh.range(of: "if !isEditing"))
-        let refreshCall = try #require(sourceRefresh.range(of: "refreshRendererPresentation()"))
-        let editingGuardEnd = try #require(source[editingGuard.lowerBound...].range(of: "\n            }"))
-        #expect(editingGuard.lowerBound < refreshCall.lowerBound && refreshCall.lowerBound < editingGuardEnd.lowerBound,
+        let editingGuard = try #require(sourceRefresh.range(of: "guard !isEditing else { return }"))
+        let refreshTask = try #require(sourceRefresh.range(of: "Task {"))
+        let refreshCall = try #require(sourceRefresh.range(of: "await refreshRendererPresentation()"))
+        #expect(editingGuard.lowerBound < refreshTask.lowerBound && refreshTask.lowerBound < refreshCall.lowerBound,
                 "A source-list refresh must not recompute renderer presentation from an active editor buffer.")
     }
 
