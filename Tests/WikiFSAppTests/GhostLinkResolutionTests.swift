@@ -11,7 +11,7 @@ import WikiFSCore
 /// transcript heal depends on: an external write → `reloadFromStore()` →
 /// `renderContext().generation` advances.
 @MainActor
-@Suite("Ghost link resolution")
+@Suite("Ghost link resolution", .serialized, .timeLimit(.minutes(2)))
 struct GhostLinkResolutionTests {
 
     private func tempURL() -> URL {
@@ -35,6 +35,22 @@ struct GhostLinkResolutionTests {
         return components.url!
     }
 
+    private struct ProjectionLoadTimedOut: Error {}
+
+    private func awaitLoadedProjection(_ model: WikiStoreModel) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await model.bootstrapFromStore()
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(5))
+                throw ProjectionLoadTimedOut()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
     // MARK: - selection(for:store:)
 
     @Test func ghostSourceLinkResolvesOnceTheSourceExists() async throws {
@@ -42,6 +58,7 @@ struct GhostLinkResolutionTests {
         let summary = try store.addSource(
             filename: "The higher order approach",
             data: Data("# Paper".utf8))
+        try await awaitLoadedProjection(model)
 
         let selection = WikiLinkMenuNSItems.selection(
             for: ghostURL("The higher order approach"), store: model)
@@ -51,6 +68,7 @@ struct GhostLinkResolutionTests {
     @Test func ghostPageLinkResolvesOnceThePageExists() async throws {
         let (model, store) = try makeModel()
         let page = try store.createPage(title: "Signal Detection Theory")
+        try await awaitLoadedProjection(model)
 
         let selection = WikiLinkMenuNSItems.selection(
             for: ghostURL("Signal Detection Theory"), store: model)
