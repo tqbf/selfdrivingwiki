@@ -165,6 +165,61 @@ struct GRPCStoreDispatchTests {
         #expect(mapped[16].item == .turnFailure(.init(failureID: "f-transport", turnID: "t", category: .transportError, message: "Transport", createdAt: date)))
     }
 
+    @Test func recentLogEntriesMapAllKindsAndWrapperFields() throws {
+        let date = Date(timeIntervalSince1970: 1_735_689_600)
+        let entries: [DaemonLogEntry] = [
+            .init(id: "log-ingest", timestamp: date, kind: .ingest, title: "Ingested", note: "Added source"),
+            .init(id: "log-query", timestamp: date, kind: .query, title: "Queried", note: nil),
+            .init(id: "log-lint", timestamp: date, kind: .lint, title: "Linted", note: "No issues"),
+        ]
+        let reply = try GRPCStoreMapping.listProto(DaemonRecentLogEntriesReply(
+            entries: entries,
+            cursor: .init(pageToken: "log-next", nextAvailable: true, accumulatedEncodedByteCount: 12)))
+
+        #expect(reply.entries.count == 3)
+        #expect(reply.entries[0].id.value == "log-ingest")
+        #expect(reply.entries[0].timestamp.date == date)
+        #expect(reply.entries[0].kind == .ingest)
+        #expect(reply.entries[0].title == "Ingested")
+        #expect(reply.entries[0].note == "Added source")
+        #expect(reply.entries[1].kind == .query)
+        #expect(reply.entries[1].hasNote == false)
+        #expect(reply.entries[2].kind == .lint)
+        #expect(reply.entries[2].note == "No issues")
+        #expect(reply.nextPageToken == "log-next")
+    }
+
+    @Test func clientBridgeMapsAllLogEntryEnumsAndOptionalFields() throws {
+        let date = Date(timeIntervalSince1970: 1_735_689_600)
+        let wire: [AppDaemonLogEntry] = [
+            .with { $0.id.value = "log-ingest"; $0.timestamp = .init(date: date); $0.kind = .ingest; $0.title = "Ingested"; $0.note = "Added source" },
+            .with { $0.id.value = "log-query"; $0.timestamp = .init(date: date); $0.kind = .query; $0.title = "Queried" },
+            .with { $0.id.value = "log-lint"; $0.timestamp = .init(date: date); $0.kind = .lint; $0.title = "Linted"; $0.note = "No issues" },
+        ]
+
+        let mapped = try wire.map(GRPCStoreTransport.storeLogEntry)
+        #expect(mapped == [
+            .init(id: "log-ingest", timestamp: date, kind: .ingest, title: "Ingested", note: "Added source"),
+            .init(id: "log-query", timestamp: date, kind: .query, title: "Queried", note: nil),
+            .init(id: "log-lint", timestamp: date, kind: .lint, title: "Linted", note: "No issues"),
+        ])
+
+        let unspecified = AppDaemonLogEntry.with {
+            $0.id.value = "log-unspecified"
+            $0.timestamp = .init(date: date)
+            $0.title = "Unspecified"
+        }
+        #expect(throws: (any Error).self) { try GRPCStoreTransport.storeLogEntry(unspecified) }
+
+        var unknown = AppDaemonLogEntry.with {
+            $0.id.value = "log-unknown"
+            $0.timestamp = .init(date: date)
+            $0.title = "Unknown"
+        }
+        unknown.kind = .UNRECOGNIZED(99)
+        #expect(throws: (any Error).self) { try GRPCStoreTransport.storeLogEntry(unknown) }
+    }
+
     @Test func dedupReplyMapsEveryField() {
         let stamp = DaemonMutationStamp(requestID: "01JGFJJ4ZJ5C3KM2K7JQWD4Z3A", expectedEpoch: 9)
         let reply = GRPCStoreMapping.blobMap(DaemonDedupProcessedMarkdownReply(

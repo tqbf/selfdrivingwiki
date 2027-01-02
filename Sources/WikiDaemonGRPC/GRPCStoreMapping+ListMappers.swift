@@ -134,12 +134,17 @@ extension GRPCStoreMapping {
             message: "bookmark node mapping pending wire fields (step-3 parity)")
     }
     private static func logEntry(_ value: DaemonLogEntry) throws -> AppDaemonLogEntry {
-        // Pinned parity gap (review): the log-entry kind enum has no proto
-        // mapping table, so any non-default kind would be silently flattened
-        // to unspecified. Refuse until mapped — loud, never silent loss.
-        throw AppDaemonFailure(
-            code: .operationFailed,
-            message: "log entry kind mapping pending (step-3 parity)")
+        .with {
+            $0.id = .with { $0.value = value.id }
+            $0.timestamp = .init(date: value.timestamp)
+            switch value.kind {
+            case .ingest: $0.kind = .ingest
+            case .query: $0.kind = .query
+            case .lint: $0.kind = .lint
+            }
+            $0.title = value.title
+            if let note = value.note { $0.note = note }
+        }
     }
     private static func workspaceRef(_ value: DaemonWorkspaceRef) -> AppDaemonWorkspaceRef { .with { $0.workspaceID = .with { $0.value = value.workspaceID }; $0.ownerID = .with { $0.value = value.ownerID }; if let v = value.baseVersionID { $0.baseVersionID = .with { $0.value = v } }; if let v = value.versionID { $0.versionID = .with { $0.value = v } }; if let v = value.blobHash { $0.blobHash = v }; if let v = value.title { $0.title = v }; $0.updatedAt = .init(date: value.updatedAt) } }
     private static func workspaceConflict(_ value: DaemonWorkspaceConflict) -> AppDaemonWorkspaceConflict { var r = AppDaemonWorkspaceConflict(); r.workspaceID = .with { $0.value = value.workspaceID }; r.pageID = .with { $0.value = value.pageID }; if let v = value.baseVersionID { r.baseVersionID = .with { $0.value = v } }; if let v = value.mainVersionID { r.mainVersionID = .with { $0.value = v } }; r.createdAt = .init(date: value.createdAt); return r }

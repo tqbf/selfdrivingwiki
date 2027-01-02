@@ -175,9 +175,8 @@ extension GRPCStoreTransport {
             let input = try decode(DaemonRecentLogEntriesRequest.self)
             let count = input.limit
             guard case .recentLogEntries(let r) = try await call(.recentLogEntries(.with { $0.limit = try limit(count) })) else { throw listReplyFailure }
-            // Deferred: the daemon refuses to serialize log entry kinds.
-            guard r.entries.isEmpty else { throw AppDaemonFailure(code: .operationFailed, message: "Log entry mapping is deferred") }
-            return try encode(DaemonRecentLogEntriesReply(entries: [], cursor: cursor(r.nextPageToken)))
+            let entries = try r.entries.map(storeLogEntry)
+            return try encode(DaemonRecentLogEntriesReply(entries: entries, cursor: cursor(r.nextPageToken)))
         case .siblingImageResolvers:
             guard case .siblingImageResolvers(let r) = try await call(.siblingImageResolvers(.init())) else { throw listReplyFailure }
             return try encode(DaemonSiblingImageResolversReply(entries: r.entries.map { entry in
@@ -246,6 +245,22 @@ extension GRPCStoreTransport {
         // The current daemon omits this required target.
         case nil: throw AppDaemonFailure(code: .storeUnexpected, message: "Workspace conflict reply is missing its target")
         }
+    }
+
+    static func storeLogEntry(_ value: AppDaemonLogEntry) throws -> DaemonLogEntry {
+        guard value.hasID, value.hasTimestamp else { throw listReplyFailure }
+        let kind: DaemonLogEntry.Kind = switch value.kind {
+        case .ingest: .ingest
+        case .query: .query
+        case .lint: .lint
+        case .unspecified, .UNRECOGNIZED(_): throw listReplyFailure
+        }
+        return .init(
+            id: value.id.value,
+            timestamp: value.timestamp.date,
+            kind: kind,
+            title: value.title,
+            note: value.hasNote ? value.note : nil)
     }
 
     static func storePersistedTranscriptItem(
