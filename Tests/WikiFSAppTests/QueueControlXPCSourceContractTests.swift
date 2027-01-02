@@ -8,9 +8,8 @@ import Testing
 /// and no longer reference the XPC workload client. Assertions run on
 /// comment-stripped source, so a matching line cannot live in a comment.
 ///
-/// The XPC workload client itself stays: `waitForCompletion` still rides it
-/// (the event-stream slice owns that seam), so the contract also pins that
-/// the remaining call is the wait, not a regression of a lane control.
+/// The queue engine proxy owns the completion wait through its event stream,
+/// so the contract pins exactly one wait call on that affected path.
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct QueueControlXPCSourceContractTests {
 
@@ -58,14 +57,14 @@ struct QueueControlXPCSourceContractTests {
         #expect(!source.contains("workloadClient.halt"))
     }
 
-    @Test func workloadClientKeepsOnlyTheCompletionWait() throws {
+    @Test func queueEngineProxyKeepsOneCompletionWait() throws {
         let source = try Self.proxySource()
-        // The completion wait stays on the XPC workload client (the
-        // event-stream slice owns moving it).
-        #expect(source.contains("workloadClient.waitForCompletion"))
-        // And nothing else on the proxy calls the workload client: the
-        // count of workload-client call sites is exactly the wait.
-        let callSites = source.matches(of: /workloadClient\.[A-Za-z]+/).count
+        // The proxy's gRPC event-stream wait resolves the item's completion.
+        #expect(source.contains("func waitForCompletion(of id: QueueItem.ID) async throws"))
+        #expect(source.contains("for await event in stream"))
+        // The affected path has one call to the completion wait; the deadline
+        // overload delegates to it rather than adding another wait mechanism.
+        let callSites = source.matches(of: /waitForCompletion\(of: id\)/).count
         #expect(callSites == 1)
     }
 }
