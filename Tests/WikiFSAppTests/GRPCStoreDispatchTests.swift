@@ -59,6 +59,112 @@ struct GRPCStoreDispatchTests {
 
     private struct Timeout: Error {}
 
+    @Test func transcriptPageMapsAllItemKindsAndWrapperFields() throws {
+        let date = Date(timeIntervalSince1970: 1_735_689_600)
+        let cursor = DaemonChatTranscriptCursor(rawValue: 41)
+        let items: [DaemonPersistedChatTranscriptItem] = [
+            .init(cursor: cursor, item: .message(.init(messageID: "message-user", turnID: "turn-1", role: .user, text: "Question", createdAt: date)), projectedEventJSON: "{\\\"kind\\\":\\\"user\\\"}", projectedPlainText: "Question", createdAt: date, summary: "User message"),
+            .init(cursor: .init(rawValue: 42), item: .message(.init(messageID: "message-assistant", turnID: "turn-1", role: .assistant, text: "Answer", createdAt: date)), projectedEventJSON: nil, projectedPlainText: "Answer", createdAt: date, summary: nil),
+            .init(cursor: .init(rawValue: 43), item: .message(.init(messageID: "message-reasoning", turnID: "turn-1", role: .reasoning, text: "Thinking", createdAt: date)), projectedEventJSON: nil, projectedPlainText: "Thinking", createdAt: date, summary: nil),
+            .init(cursor: .init(rawValue: 44), item: .toolCall(.init(toolCallID: "tool-pending", turnID: "turn-1", toolName: "search", status: .pending, detail: nil, output: nil, permissionRequestID: nil, updatedAt: date)), projectedEventJSON: nil, projectedPlainText: "Pending", createdAt: date, summary: nil),
+            .init(cursor: .init(rawValue: 45), item: .toolCall(.init(toolCallID: "tool-running", turnID: "turn-1", toolName: "search", status: .running, detail: "Working", output: nil, permissionRequestID: "permission-1", updatedAt: date)), projectedEventJSON: nil, projectedPlainText: "Running", createdAt: date, summary: nil),
+            .init(cursor: .init(rawValue: 46), item: .toolCall(.init(toolCallID: "tool-completed", turnID: "turn-1", toolName: "search", status: .completed, detail: nil, output: "Found it", permissionRequestID: nil, updatedAt: date)), projectedEventJSON: nil, projectedPlainText: "Done", createdAt: date, summary: nil),
+            .init(cursor: .init(rawValue: 47), item: .toolCall(.init(toolCallID: "tool-failed", turnID: "turn-1", toolName: "search", status: .failed, detail: "Failed", output: nil, permissionRequestID: nil, updatedAt: date)), projectedEventJSON: nil, projectedPlainText: "Failed", createdAt: date, summary: nil),
+            .init(cursor: .init(rawValue: 48), item: .toolCall(.init(toolCallID: "tool-cancelled", turnID: "turn-1", toolName: "search", status: .cancelled, detail: nil, output: nil, permissionRequestID: nil, updatedAt: date)), projectedEventJSON: nil, projectedPlainText: "Cancelled", createdAt: date, summary: nil),
+            .init(cursor: .init(rawValue: 49), item: .systemNotice(.init(noticeID: "notice-session", turnID: "turn-1", kind: .session, title: "Session", message: "Started", createdAt: date)), projectedEventJSON: nil, projectedPlainText: "Session", createdAt: date, summary: nil),
+            .init(cursor: .init(rawValue: 50), item: .systemNotice(.init(noticeID: "notice-recovery", turnID: nil, kind: .recovery, title: "Recovery", message: "Recovered", createdAt: date)), projectedEventJSON: nil, projectedPlainText: "Recovery", createdAt: date, summary: nil),
+            .init(cursor: .init(rawValue: 51), item: .systemNotice(.init(noticeID: "notice-queue", turnID: nil, kind: .queue, title: "Queue", message: "Queued", createdAt: date)), projectedEventJSON: nil, projectedPlainText: "Queue", createdAt: date, summary: nil),
+            .init(cursor: .init(rawValue: 52), item: .systemNotice(.init(noticeID: "notice-diagnostics", turnID: nil, kind: .diagnostics, title: "Diagnostics", message: "Info", createdAt: date)), projectedEventJSON: nil, projectedPlainText: "Diagnostics", createdAt: date, summary: nil),
+            .init(cursor: .init(rawValue: 53), item: .turnFailure(.init(failureID: "failure-cancelled", turnID: "turn-1", category: .cancelled, message: "Cancelled", createdAt: date)), projectedEventJSON: nil, projectedPlainText: "Cancelled", createdAt: date, summary: nil),
+            .init(cursor: .init(rawValue: 54), item: .turnFailure(.init(failureID: "failure-interrupted", turnID: "turn-1", category: .interrupted, message: "Interrupted", createdAt: date)), projectedEventJSON: nil, projectedPlainText: "Interrupted", createdAt: date, summary: nil),
+            .init(cursor: .init(rawValue: 55), item: .turnFailure(.init(failureID: "failure-runtime", turnID: "turn-1", category: .runtimeError, message: "Runtime", createdAt: date)), projectedEventJSON: nil, projectedPlainText: "Runtime", createdAt: date, summary: nil),
+            .init(cursor: .init(rawValue: 56), item: .turnFailure(.init(failureID: "failure-permission", turnID: "turn-1", category: .permissionDenied, message: "Denied", createdAt: date)), projectedEventJSON: nil, projectedPlainText: "Denied", createdAt: date, summary: nil),
+            .init(cursor: .init(rawValue: 57), item: .turnFailure(.init(failureID: "failure-transport", turnID: "turn-1", category: .transportError, message: "Transport", createdAt: date)), projectedEventJSON: nil, projectedPlainText: "Transport", createdAt: date, summary: nil),
+        ]
+        let reply = try GRPCStoreMapping.listProto(DaemonReadChatTranscriptPageReply(
+            page: .init(items: items, checkpoint: .init(rawValue: 60), nextCursor: .init(rawValue: 58)),
+            cursor: .init(pageToken: "transcript-next", nextAvailable: true, accumulatedEncodedByteCount: 17)))
+
+        #expect(reply.page.items.count == items.count)
+        #expect(reply.page.items[0].cursor.rawValue == 41)
+        #expect(reply.page.items[0].projectedEventJson == "{\\\"kind\\\":\\\"user\\\"}")
+        #expect(reply.page.items[0].projectedPlainText == "Question")
+        #expect(reply.page.items[0].summary == "User message")
+        #expect(reply.page.items[1].hasProjectedEventJson == false)
+        #expect(reply.page.items[1].hasSummary == false)
+        #expect(reply.page.checkpoint.rawValue == 60)
+        #expect(reply.page.nextCursor.rawValue == 58)
+        #expect(reply.nextPageToken == "transcript-next")
+        #expect(reply.page.items[0].item.message.role == .user)
+        #expect(reply.page.items[1].item.message.role == .assistant)
+        #expect(reply.page.items[2].item.message.role == .reasoning)
+        #expect(reply.page.items[3].item.toolCall.status == .pending)
+        #expect(reply.page.items[4].item.toolCall.permissionRequestID == "permission-1")
+        #expect(reply.page.items[5].item.toolCall.status == .completed)
+        #expect(reply.page.items[6].item.toolCall.status == .failed)
+        #expect(reply.page.items[7].item.toolCall.status == .cancelled)
+        #expect(reply.page.items[8].item.systemNotice.kind == .session)
+        #expect(reply.page.items[9].item.systemNotice.hasTurnID == false)
+        #expect(reply.page.items[10].item.systemNotice.kind == .queue)
+        #expect(reply.page.items[11].item.systemNotice.kind == .diagnostics)
+        #expect(reply.page.items[12].item.turnFailure.category == .cancelled)
+        #expect(reply.page.items[13].item.turnFailure.category == .interrupted)
+        #expect(reply.page.items[14].item.turnFailure.category == .runtimeError)
+        #expect(reply.page.items[15].item.turnFailure.category == .permissionDenied)
+        #expect(reply.page.items[16].item.turnFailure.category == .transportError)
+    }
+
+    @Test func clientBridgeMapsAllTranscriptEnumsAndOptionalFields() throws {
+        let date = Date(timeIntervalSince1970: 1_735_689_600)
+        let wire: [AppDaemonChatTranscriptItem] = [
+            .with { $0.message = .with { $0.messageID = "m-user"; $0.turnID.value = "t"; $0.role = .user; $0.text = "User"; $0.createdAt = .init(date: date) } },
+            .with { $0.message = .with { $0.messageID = "m-assistant"; $0.turnID.value = "t"; $0.role = .assistant; $0.text = "Assistant"; $0.createdAt = .init(date: date) } },
+            .with { $0.message = .with { $0.messageID = "m-reasoning"; $0.turnID.value = "t"; $0.role = .reasoning; $0.text = "Reasoning"; $0.createdAt = .init(date: date) } },
+            .with { $0.toolCall = .with { $0.toolCallID = "tc-pending"; $0.turnID.value = "t"; $0.toolName = "search"; $0.status = .pending; $0.updatedAt = .init(date: date) } },
+            .with { $0.toolCall = .with { $0.toolCallID = "tc-running"; $0.turnID.value = "t"; $0.toolName = "search"; $0.status = .running; $0.detail = "Working"; $0.permissionRequestID = "p"; $0.updatedAt = .init(date: date) } },
+            .with { $0.toolCall = .with { $0.toolCallID = "tc-completed"; $0.turnID.value = "t"; $0.toolName = "search"; $0.status = .completed; $0.output = "Found"; $0.updatedAt = .init(date: date) } },
+            .with { $0.toolCall = .with { $0.toolCallID = "tc-failed"; $0.turnID.value = "t"; $0.toolName = "search"; $0.status = .failed; $0.updatedAt = .init(date: date) } },
+            .with { $0.toolCall = .with { $0.toolCallID = "tc-cancelled"; $0.turnID.value = "t"; $0.toolName = "search"; $0.status = .cancelled; $0.updatedAt = .init(date: date) } },
+            .with { $0.systemNotice = .with { $0.noticeID = "n-session"; $0.turnID.value = "t"; $0.kind = .session; $0.title = "Session"; $0.message = "Started"; $0.createdAt = .init(date: date) } },
+            .with { $0.systemNotice = .with { $0.noticeID = "n-recovery"; $0.kind = .recovery; $0.title = "Recovery"; $0.message = "Recovered"; $0.createdAt = .init(date: date) } },
+            .with { $0.systemNotice = .with { $0.noticeID = "n-queue"; $0.kind = .queue; $0.title = "Queue"; $0.message = "Queued"; $0.createdAt = .init(date: date) } },
+            .with { $0.systemNotice = .with { $0.noticeID = "n-diagnostics"; $0.kind = .diagnostics; $0.title = "Diagnostics"; $0.message = "Info"; $0.createdAt = .init(date: date) } },
+            .with { $0.turnFailure = .with { $0.failureID = "f-cancelled"; $0.turnID.value = "t"; $0.category = .cancelled; $0.message = "Cancelled"; $0.createdAt = .init(date: date) } },
+            .with { $0.turnFailure = .with { $0.failureID = "f-interrupted"; $0.turnID.value = "t"; $0.category = .interrupted; $0.message = "Interrupted"; $0.createdAt = .init(date: date) } },
+            .with { $0.turnFailure = .with { $0.failureID = "f-runtime"; $0.turnID.value = "t"; $0.category = .runtimeError; $0.message = "Runtime"; $0.createdAt = .init(date: date) } },
+            .with { $0.turnFailure = .with { $0.failureID = "f-permission"; $0.turnID.value = "t"; $0.category = .permissionDenied; $0.message = "Denied"; $0.createdAt = .init(date: date) } },
+            .with { $0.turnFailure = .with { $0.failureID = "f-transport"; $0.turnID.value = "t"; $0.category = .transportError; $0.message = "Transport"; $0.createdAt = .init(date: date) } },
+        ]
+        let mapped = try wire.enumerated().map { index, item in
+            try GRPCStoreTransport.storePersistedTranscriptItem(.with {
+                $0.cursor.rawValue = Int64(index + 1)
+                $0.item = item
+                $0.projectedPlainText = "projected"
+                $0.createdAt = .init(date: date)
+            })
+        }
+        #expect(mapped.count == 17)
+        #expect(mapped[0].cursor.rawValue == 1)
+        #expect(mapped[0].projectedPlainText == "projected")
+        #expect(mapped[0].item == .message(.init(messageID: "m-user", turnID: "t", role: .user, text: "User", createdAt: date)))
+        #expect(mapped[1].item == .message(.init(messageID: "m-assistant", turnID: "t", role: .assistant, text: "Assistant", createdAt: date)))
+        #expect(mapped[2].item == .message(.init(messageID: "m-reasoning", turnID: "t", role: .reasoning, text: "Reasoning", createdAt: date)))
+        #expect(mapped[3].item == .toolCall(.init(toolCallID: "tc-pending", turnID: "t", toolName: "search", status: .pending, detail: nil, output: nil, permissionRequestID: nil, updatedAt: date)))
+        #expect(mapped[4].item == .toolCall(.init(toolCallID: "tc-running", turnID: "t", toolName: "search", status: .running, detail: "Working", output: nil, permissionRequestID: "p", updatedAt: date)))
+        #expect(mapped[5].item == .toolCall(.init(toolCallID: "tc-completed", turnID: "t", toolName: "search", status: .completed, detail: nil, output: "Found", permissionRequestID: nil, updatedAt: date)))
+        #expect(mapped[6].item == .toolCall(.init(toolCallID: "tc-failed", turnID: "t", toolName: "search", status: .failed, detail: nil, output: nil, permissionRequestID: nil, updatedAt: date)))
+        #expect(mapped[7].item == .toolCall(.init(toolCallID: "tc-cancelled", turnID: "t", toolName: "search", status: .cancelled, detail: nil, output: nil, permissionRequestID: nil, updatedAt: date)))
+        #expect(mapped[8].item == .systemNotice(.init(noticeID: "n-session", turnID: "t", kind: .session, title: "Session", message: "Started", createdAt: date)))
+        #expect(mapped[9].item == .systemNotice(.init(noticeID: "n-recovery", turnID: nil, kind: .recovery, title: "Recovery", message: "Recovered", createdAt: date)))
+        #expect(mapped[10].item == .systemNotice(.init(noticeID: "n-queue", turnID: nil, kind: .queue, title: "Queue", message: "Queued", createdAt: date)))
+        #expect(mapped[11].item == .systemNotice(.init(noticeID: "n-diagnostics", turnID: nil, kind: .diagnostics, title: "Diagnostics", message: "Info", createdAt: date)))
+        #expect(mapped[12].item == .turnFailure(.init(failureID: "f-cancelled", turnID: "t", category: .cancelled, message: "Cancelled", createdAt: date)))
+        #expect(mapped[13].item == .turnFailure(.init(failureID: "f-interrupted", turnID: "t", category: .interrupted, message: "Interrupted", createdAt: date)))
+        #expect(mapped[14].item == .turnFailure(.init(failureID: "f-runtime", turnID: "t", category: .runtimeError, message: "Runtime", createdAt: date)))
+        #expect(mapped[15].item == .turnFailure(.init(failureID: "f-permission", turnID: "t", category: .permissionDenied, message: "Denied", createdAt: date)))
+        #expect(mapped[16].item == .turnFailure(.init(failureID: "f-transport", turnID: "t", category: .transportError, message: "Transport", createdAt: date)))
+    }
+
     @Test func dedupReplyMapsEveryField() {
         let stamp = DaemonMutationStamp(requestID: "01JGFJJ4ZJ5C3KM2K7JQWD4Z3A", expectedEpoch: 9)
         let reply = GRPCStoreMapping.blobMap(DaemonDedupProcessedMarkdownReply(
